@@ -8,7 +8,7 @@
  * account's numbers). Here we mock `usage-target` to drive the resolved install
  * directly.
  */
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, cleanup } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Controllable target store standing in for the real derived one.
@@ -20,6 +20,7 @@ function setTarget(v: string | null) {
 }
 let _deviceName: string | null = null;
 vi.mock('$lib/stores/usage-target', () => ({
+	UNLISTED_OWNER: '__unlisted_owner__',
 	usageTargetInstance: {
 		get current() {
 			return _target;
@@ -42,14 +43,15 @@ vi.mock('$lib/stores/usage-target', () => ({
 }));
 
 import ContextUsageBar from './ContextUsageBar.svelte';
+import { activeSession } from '$lib/stores/active-session';
 import { rateLimit } from '$lib/stores/rate-limit';
-import { usageSections } from '$lib/stores/expansion-preferences';
+import { allAccounts, hero, limits, metaLine, openAccount, panel, pressRing, text } from '$lib/test-stubs/usage-panel';
 
 const future = () => new Date(Date.now() + 3_600_000).toISOString();
 
-function openPopover(container: HTMLElement) {
-	const pill = container.querySelector('.usage-indicator') as HTMLButtonElement;
-	return fireEvent.click(pill);
+function openPopover() {
+	render(ContextUsageBar);
+	return pressRing();
 }
 
 function twoInstallSnapshot() {
@@ -76,11 +78,11 @@ function twoInstallSnapshot() {
 
 beforeEach(() => {
 	setTarget(null);
+	// Another worker's default model is not known here, so the chat names its own.
+	activeSession.setModelOverride('opus');
 	_deviceName = null;
 	localStorage.clear();
 	rateLimit.__resetForTests();
-	// Both usage groups open, so the tests read the sections inside them.
-	usageSections.set({ 'group:subscriptions': true, 'group:api': true });
 });
 
 describe('ContextUsageBar — resolved target', () => {
@@ -88,36 +90,25 @@ describe('ContextUsageBar — resolved target', () => {
 		twoInstallSnapshot();
 
 		setTarget('worker');
-		const remote = render(ContextUsageBar);
-		await openPopover(remote.container);
-		expect(remote.container.querySelector('.popover-row .row-pct')?.textContent).toBe('88% left');
+		await openPopover();
+		expect(hero()).toContain('88% left');
 		cleanup();
 
 		setTarget(null); // self → primary
-		const local = render(ContextUsageBar);
-		await openPopover(local.container);
-		expect(local.container.querySelector('.popover-row .row-pct')?.textContent).toBe('12% left');
+		await openPopover();
+		expect(hero()).toContain('12% left');
 	});
 
-	it('popover shows ONLY the remote install for a remote target', async () => {
+	it('shows ONLY the remote install for a remote target, named', async () => {
 		twoInstallSnapshot();
 		setTarget('worker');
-		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		// A single section + row for the resolved remote install — never the self one.
-		expect(container.querySelectorAll('.popover-section').length).toBe(1);
-		// One reported row; the weekly row keeps its place as a placeholder.
-		expect(container.querySelectorAll('.popover-row:not(.placeholder)').length).toBe(1);
-		// Header is the fixed "Claude" label + the resolved install's device name;
-		// the account email never appears (ChatGPT-provider parity).
-		expect(container.querySelector('.section-device')?.textContent).toBe('Claude');
-		expect(container.querySelector('.section-account')?.textContent).toBe('Worker');
-		expect(container.textContent).not.toContain('b@example.com');
-		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('88% left');
-		// The self install (Studio / a@example.com / 12% left) must NOT appear.
-		expect(container.textContent).not.toContain('Studio');
-		expect(container.textContent).not.toContain('a@example.com');
-		expect(container.textContent).not.toContain('12%');
+		await openPopover();
+		expect(hero()).toMatch(/^Claude Worker 88% left/);
+		expect(await allAccounts()).toEqual(['Claude Worker In this chat 88% left']);
+		await openAccount('Claude');
+		// One reported window; the weekly one keeps its place.
+		expect(limits()).toEqual([expect.stringMatching(/^5-hour limit: 88% left/), 'Weekly (all models): not reported yet']);
+		expect(text(panel())).not.toMatch(/Studio|12%/);
 	});
 
 	it('keeps Claude visible, unreported, for a remote target with no account snapshot', async () => {
@@ -139,19 +130,13 @@ describe('ContextUsageBar — resolved target', () => {
 		});
 		setTarget('ghost-worker');
 		_deviceName = 'ServerWorker';
-		const { container } = render(ContextUsageBar);
-		// The pill is always present now.
-		expect(container.querySelector('.usage-indicator')).not.toBeNull();
-		await openPopover(container);
-		expect(container.querySelector('.section-device')?.textContent).toBe('Claude');
-		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Not reported from ServerWorker yet');
-		// Same skeleton as a reported section: placeholder rows, no figures.
-		expect(container.querySelectorAll('.popover-row:not(.placeholder)').length).toBe(0);
-		expect(container.querySelectorAll('.popover-row.placeholder').length).toBe(2);
-		// Never borrow the self install's window/label.
-		expect(container.textContent).not.toContain('Studio');
-		expect(container.textContent).not.toContain('12%');
-		expect(container.textContent).not.toContain('88%');
+		await openPopover();
+		expect(hero()).toBe('Claude ServerWorker No reading yet Not reported from ServerWorker yet');
+		const details = await openAccount('Claude');
+		expect(metaLine()).toBe('Not reported from ServerWorker yet');
+		// Same rows as a reported account, with no figures, and never the self install's.
+		expect(limits()).toHaveLength(2);
+		expect(details).not.toMatch(/%|Studio/);
 	});
 
 	it('hides the Claude section for a remote install whose CLI has reported no usage', async () => {
@@ -161,10 +146,8 @@ describe('ContextUsageBar — resolved target', () => {
 			{ instance_id: 'worker', available: false, windows: [] },
 		] });
 		setTarget('worker');
-		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		expect(container.querySelector('.section-device')).toBeNull();
-		expect(container.textContent).not.toContain('No usage data yet');
+		await openPopover();
+		expect(panel().querySelector('[aria-label="Plan usage"]')).toBeNull();
 	});
 });
 
@@ -189,11 +172,10 @@ describe('ContextUsageBar — installs sharing one Claude account (#1980)', () =
 	it('a new chat shows the fresher reading and names the install it came from', async () => {
 		sharedAccount();
 		setTarget(null);
-		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('35% left');
-		const meta = container.querySelector('.usage-meta-text');
-		expect(meta?.textContent).toBe('Checked 2m ago · from Worker');
-		expect(meta?.getAttribute('title')).toContain('5-hour limit: reported from Worker 2m ago');
+		await openPopover();
+		expect(hero()).toContain('35% left');
+		await openAccount('Claude');
+		expect(metaLine()).toBe('Checked 2m ago, from Worker');
+		expect(panel().querySelector('.meta-text')?.getAttribute('title')).toContain('5-hour limit: reported from Worker 2m ago');
 	});
 });

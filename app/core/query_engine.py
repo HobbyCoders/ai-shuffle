@@ -560,7 +560,8 @@ _QUERY_REPLAY_NOTES = frozenset({
 async def _record_query_message(recorder, message, tool_names: Optional[Dict[str, str]] = None):
     """Record full HTTP/headless blocks plus the controls that govern replay.
 
-    Partial StreamEvents mirror these blocks and must not be recorded again.
+    Partial StreamEvents mirror these blocks and must not be recorded again;
+    ``tool_started`` is the one that mirrors nothing.
     Native blocks arrive before the end-of-call sanitization notice, so quote
     their model-authored control markers before they reach the durable log.
     ``tool_names`` (one dict per query) carries each tool use's name to its
@@ -587,6 +588,9 @@ async def _record_query_message(recorder, message, tool_names: Optional[Dict[str
                                          "is_error": block.is_error})
         if isinstance(message, AssistantMessage) and message.usage:
             await recorder.on_event({"type": "turn_usage", "usage": message.usage})
+    elif isinstance(message, StreamEvent):
+        if message.event.get("type") == "tool_started":
+            await recorder.on_event(message.event)
     elif isinstance(message, SystemMessage) and message.subtype in _QUERY_REPLAY_NOTES:
         await recorder.on_event({"type": "system", "subtype": message.subtype, "data": message.data})
     elif isinstance(message, ResultMessage):
@@ -2904,7 +2908,7 @@ async def _stream_to_websocket_turn(
                             return result
                         if talk_control.current(_sid) is not None:
                             return PermissionResultDeny(message="The desktop session changed.")
-                        if first_use:
+                        if first_use and not chat_control.was_direct(_sid, request_id):
                             cu_access.confirm_first_use(_sid)
                         return PermissionResultAllow()
                     # All other computer-use actions: access is gated by request_access.
@@ -2933,6 +2937,19 @@ async def _stream_to_websocket_turn(
                         )
                         if rule is not None and rule.decision == PermissionDecision.DENY:
                             return PermissionResultDeny(message="Denied by saved rule")
+                    return PermissionResultAllow(updated_input=tool_input)
+
+                # A Gmail draft in the owner agent's own conversation needs no
+                # card; sending it does (the action card). A prompt that an ask
+                # rule or a hook raised never gets here: the adapter flags it
+                # for the owner (``_prompt_needs_owner``), handled above.
+                if await _bp.agent_may_draft(
+                        tool_name, tool_input, _sid, source=getattr(context, "tool_source", None)):
+                    rule = await async_database.run_sync(
+                        permission_handler.saved_rule, _sid, _profile_id, tool_name, tool_input,
+                    )
+                    if rule is not None and rule.decision == PermissionDecision.DENY:
+                        return PermissionResultDeny(message="Denied by saved rule")
                     return PermissionResultAllow(updated_input=tool_input)
 
                 # Every other tool: Ask routes it through the permission
@@ -3741,6 +3758,12 @@ async def _stream_to_websocket_turn(
                     yield {
                         "type": "provider_alive",
                         "signal": event.get("signal"),
+                    }
+
+                elif event_type == "tool_started":
+                    yield {
+                        "type": "tool_started",
+                        "tool_use_id": event.get("tool_use_id"),
                     }
 
                 elif event_type == "content_block_start":

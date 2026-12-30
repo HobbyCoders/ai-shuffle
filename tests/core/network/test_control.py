@@ -485,6 +485,28 @@ async def test_create_remote_session_serializes_database_timestamps(workers, mon
         assert received["branch"] == "fix/remote-dates"
 
 
+async def test_the_owner_stores_and_confirms_away_with_the_create(workers, monkeypatch):
+    a, b = workers("a"), workers("b")
+    _served_client(monkeypatch, a)
+    with a.active():
+        engine.create_network("Home", device_name="A")
+    join(a, b)
+    with b.active():
+        store.touch_member(a.device_id, endpoints=["http://a.local:8000"])
+        for session_id, away in (("away-chat", True), ("plain-chat", None)):
+            result = await control.create_session(
+                a.device_id, {"id": session_id, "profile_id": "default", "title": "t", "away_mode": away}, None)
+            assert result["away_mode"] is bool(away)
+        # Only a boolean turns it on: the text "false" is refused, not read as true.
+        with pytest.raises(control.ControlRefused, match="away_mode"):
+            await control.create_session(
+                a.device_id, {"id": "odd-chat", "profile_id": "default", "title": "t", "away_mode": "false"}, None)
+    with a.active():
+        assert database.get_session("away-chat")["away_mode"]
+        assert not database.get_session("plain-chat")["away_mode"]
+        assert database.get_session("odd-chat") is None
+
+
 def test_fork_here_seeds_a_local_session_from_the_mirror(workers):
     a, b = workers("a"), workers("b")
     with a.active():
@@ -1074,6 +1096,32 @@ async def test_remote_turn_refuses_missing_upload_bytes_before_enqueue(workers, 
             await control.handle("turns", {"session_id": "upload-session", "source": "user", "prompt": "file",
                                            "payload": {"upload_blob_ids": ["missing"]}}, from_device="peer")
         submit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("waited,dated", [(None, 5000.0), ("9", 5000.0), (-3, 5000.0)])
+async def test_a_forwarded_message_keeps_the_time_it_was_received(workers, monkeypatch, waited, dated):
+    """As an age: the two workers' clocks may differ."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.core import turn_manager
+    a = workers("receipt")
+    with a.active():
+        engine.create_network("Receipts")
+        database.create_session(session_id="receipt-session", profile_id="default", title="Receipts")
+        submit = AsyncMock(return_value="turn-1")
+        monkeypatch.setattr(turn_manager, "submit_async", submit)
+        call = AsyncMock(return_value={})
+        monkeypatch.setattr(control, "call", call)
+        monkeypatch.setattr(control, "refuse_incapable", AsyncMock())
+        monkeypatch.setattr(control, "time", SimpleNamespace(time=lambda: 100.0))
+        await control.submit_turn("owner", "receipt-session", prompt="stop", received_at=88.0)
+        body = call.await_args.args[2]
+        monkeypatch.setattr(control, "time", SimpleNamespace(time=lambda: 5000.0))
+        await control.handle("turns", body, from_device="peer")
+        assert submit.await_args.kwargs["received_at"] == 4988.0
+        await control.handle("turns", {**body, "waited": waited}, from_device="peer")
+        assert submit.await_args.kwargs["received_at"] == dated
 
 
 @pytest.mark.parametrize("source", [None, "", 7])

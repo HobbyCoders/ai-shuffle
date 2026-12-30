@@ -173,26 +173,25 @@
 		<div class="st-acts"><button class="st-btn" type="button" onclick={refresh}>Check again</button></div>
 	{:else if !snapshot}
 		<p class="st-note" role="status">Checking Live…</p>
-	{:else if !snapshot.active}
+	{:else if !snapshot.active && busy !== 'open'}
 		{#if !snapshot.available}
 			<p class="st-msg" role="status">{snapshot.reason || 'Choose a Windows worker with an interactive desktop.'}</p>
 		{:else}
 			<div class="st-acts">
 				<span class="st-left">{snapshot.model}</span>
-				<button type="button" class="st-btn primary" disabled={!!busy} onclick={() => update({ action: 'open' })}>
-					{busy ? 'Opening…' : 'Open Live bar'}
-				</button>
+				<button type="button" class="st-btn primary" onclick={() => update({ action: 'open' })}>Open Live bar</button>
 			</div>
 		{/if}
 	{:else}
+		<!-- Opening shows this layout at once: the page below must not move when the PC answers. -->
 		{@const { session, revision, phase } = snapshot}
 		<div class="st-acts bar">
 			<p class="st-note">Leaving these controls keeps the bar open on the PC.</p>
-			<button type="button" class="st-btn" disabled={busy === 'close'} onclick={() => update({ action: 'close', session })}>Close bar</button>
+			<button type="button" class="st-btn" disabled={busy === 'close' || busy === 'open'} onclick={() => update({ action: 'close', session })}>Close bar</button>
 		</div>
 		<div class="request">
 			<div class="response" role="status">
-				<strong>{phases[phase]}</strong>{#if pinned}{' · '}<bdi>{snapshot.target}</bdi>{/if}
+				<strong>{busy === 'open' ? 'Opening…' : phases[phase]}</strong>{#if pinned}{' · '}<bdi>{snapshot.target}</bdi>{/if}
 				{#if snapshot.message}<p>{snapshot.message}</p>{/if}
 				{#if phase === 'approval'}<p>Confirm this input on the PC or decline it here.</p>{/if}
 			</div>

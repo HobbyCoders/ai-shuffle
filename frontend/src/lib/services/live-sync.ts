@@ -9,7 +9,6 @@ import '$lib/stores/modelFavorites.svelte';
 import '$lib/stores/files.svelte';
 import '$lib/stores/groups.svelte';
 import '$lib/stores/layout.svelte';
-import '$lib/stores/sidebar-prefs.svelte';
 import '$lib/stores/expansion-preferences';
 import '$lib/stores/install-prompt-preference.svelte';
 import '$lib/stores/sessionMode.svelte';
@@ -40,7 +39,8 @@ const FIRST_SYNC_READS: Record<string, string> = {
  settings: '/models',
  notifications: '/notifications',
  away_mode: '/away-mode',
- owner_agent: '/owner/agent'
+ owner_agent: '/owner/agent',
+ updates: '/settings/application-updates/workers'
 };
 
 /** A hide at least this long refreshes every resource on return, as the

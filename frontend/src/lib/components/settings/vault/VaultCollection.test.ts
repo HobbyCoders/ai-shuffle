@@ -128,10 +128,9 @@ describe('Settings > Vault is not shown where a secret would be unsafe', () => {
 		secure(false);
 		const reason = await blocked();
 		expect(reason).toContain('not available on this connection');
-		// It names places that work, never the address no browser can sign in at (#2264).
+		// It names every place that works, the remote access address included (#2264).
 		expect(reason).toContain("the Android app signed in to the worker's HobbyCoders account");
-		expect(reason).toContain('Docker without Android: use the desktop app on another computer');
-		expect(reason).not.toContain('remote access address');
+		expect(reason).toContain("any browser at this worker's remote access address");
 		expect(api.get).not.toHaveBeenCalled();
 		expect(button('Add sign-in').disabled).toBe(true);
 	});

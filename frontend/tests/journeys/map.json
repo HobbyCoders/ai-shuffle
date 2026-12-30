@@ -137,7 +137,7 @@
 		{
 			"why": "a Settings collection too narrow for list and detail shows one pane, keeps a way back and shows list actions' results",
 			"journeys": ["settings-narrow-collection"],
-			"globs": ["frontend/tests/journeys/settings-narrow-collection.journey.mjs", "frontend/src/lib/components/settings/shell/CollectionPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/settings.css", "frontend/src/lib/components/settings/shell/EmptyDetail.svelte", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/settings/list-width.ts", "frontend/src/lib/components/settings/logs/LogsCollection.svelte"]
+			"globs": ["frontend/src/lib/components/layout/view/page.css", "frontend/tests/journeys/settings-narrow-collection.journey.mjs", "frontend/src/lib/components/settings/shell/CollectionPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/settings.css", "frontend/src/lib/components/settings/shell/EmptyDetail.svelte", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/settings/list-width.ts", "frontend/src/lib/components/settings/logs/LogsCollection.svelte"]
 		},
 		{
 			"why": "a Settings item added from a draft form takes the draft's phone Back step, so Back returns to its list",
@@ -145,9 +145,9 @@
 			"globs": ["frontend/tests/journeys/settings-draft-save-back.journey.mjs", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/mcp/McpServerDetail.svelte", "frontend/src/lib/components/settings/hooks/HookDetail.svelte", "frontend/src/lib/components/settings/integrations/ApiUserDetail.svelte", "frontend/src/lib/components/settings/providers/DraftDetail.svelte"]
 		},
 		{
-			"why": "Model tuning persists the supported speed tiers as defaults for new chats; at phone width, after a reload onto a model and a New chat, reopened Settings' Back returns to the model list",
+			"why": "Model tuning persists the supported speed tiers as defaults for new chats; the bolt on the phone's effort bar steps through them on one spot; at phone width, after a reload onto a model and a New chat, reopened Settings' Back returns to the model list",
 			"journeys": ["model-tuning-speed"],
-			"globs": ["frontend/tests/journeys/model-tuning-speed.journey.mjs", "frontend/src/lib/components/settings/tuning/**", "frontend/src/lib/stores/composer-preferences.ts", "frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/SettingsShell.svelte"]
+			"globs": ["frontend/tests/journeys/model-tuning-speed.journey.mjs", "frontend/src/lib/components/chat/SpeedBolt.svelte", "frontend/src/lib/components/chat/speed-energy.css", "frontend/src/lib/components/chat/phone/ComposerLine.svelte", "frontend/src/lib/components/chat/phone/EffortControl.svelte", "frontend/src/lib/components/settings/tuning/**", "frontend/src/lib/stores/composer-preferences.ts", "frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/SettingsShell.svelte"]
 		},
 		{
 			"why": "Settings > Memory lists, edits and deletes saved memories without losing a draft",
@@ -158,6 +158,11 @@
 			"why": "Owner adds and deletes a behaviour rule and switches the learner off and on; fresh chat prompts carry the saved rule and drop it after deletion",
 			"journeys": ["settings-learned-behaviour"],
 			"globs": ["frontend/tests/journeys/settings-learned-behaviour.journey.mjs", "frontend/src/lib/components/settings/learning/**", "frontend/src/lib/settings/entries/learning.ts", "app/api/learner.py", "app/core/owner_settings.py", "fluid/fluid/codemode/behavior.py", "fluid/fluid/codemode/skills.py"]
+		},
+		{
+			"why": "The page is one card beside the sidebar, top bar included, in the desktop app's window and in a browser",
+			"journeys": ["app-window-card"],
+			"globs": ["frontend/src/lib/components/layout/ChatEdge.svelte", "frontend/src/lib/components/layout/SessionSidePanel.svelte", "frontend/src/lib/components/layout/chat-frame.svelte.ts", "frontend/src/lib/components/chat/phone/ProjectNames.svelte", "frontend/src/lib/components/chat/phone/desktop-composer.css", "frontend/tests/journeys/app-window-card.journey.mjs", "frontend/src/app.css", "frontend/src/lib/components/layout/AppLayout.svelte", "frontend/src/lib/components/layout/StudioTopBar.svelte", "frontend/src/lib/components/layout/shell-motion.ts", "frontend/src/lib/services/desktop.ts"]
 		},
 		{
 			"why": "Desktop startup is discoverable in Settings only with a capable native shell",
@@ -173,6 +178,11 @@
 			"why": "Settings > Vault on a phone: an added sign-in leaves Back on the list, then on Settings",
 			"journeys": ["settings-vault"],
 			"globs": ["frontend/tests/journeys/settings-vault.journey.mjs", "frontend/src/lib/components/settings/vault/**", "frontend/src/lib/settings/entries/vault.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "app/api/vault.py"]
+		},
+		{
+			"why": "A browser signs in with the account at the remote access address, waits for approval, and an owner allows it in Settings > Devices, as it allows a new phone",
+			"journeys": ["browser-sign-in"],
+			"globs": ["frontend/tests/journeys/browser-sign-in.journey.mjs", "frontend/src/lib/components/AccountSignIn.svelte", "frontend/src/lib/components/OwnerAccessGate.svelte", "frontend/src/lib/stores/browser-sign-in.svelte.ts", "frontend/src/lib/api/browser-sign-in.ts", "frontend/src/lib/api/worker-device-confirmations.ts", "frontend/src/lib/components/settings/devices/RequestDetail.svelte", "frontend/src/lib/components/settings/devices/DevicesCollection.svelte", "frontend/src/lib/components/settings/devices/device-requests.svelte.ts", "app/api/browser_signin.py", "app/api/mobile_hub.py", "app/api/mobile.py", "app/core/browser_signin.py", "app/db/browser_signins.py", "app/db/mobile_hub.py"]
 		},
 		{
 			"why": "Settings deep links show the requested phone detail and preserve both Back steps",
@@ -195,9 +205,14 @@
 			]
 		},
 		{
+			"why": "the Stats lists stay readable at phone widths, measured on the rendered page",
+			"journeys": ["stats-phone-rows"],
+			"globs": ["frontend/src/lib/components/deck/cards/StatsCard.svelte", "frontend/src/lib/components/deck/cards/statsProviders.ts", "frontend/src/lib/components/deck/cards/statsChart.ts", "frontend/tests/journeys/stats-phone-rows.journey.mjs"]
+		},
+		{
 			"why": "note writing, autosave, Preview and moved actions remain reachable in responsive and native shells",
 			"journeys": ["notes-writing"],
-			"globs": ["frontend/src/lib/components/deck/cards/NotesCard.svelte", "frontend/tests/journeys/notes-writing.journey.mjs"]
+			"globs": ["frontend/src/lib/components/layout/view/page.css", "frontend/src/lib/components/deck/cards/NotesCard.svelte", "frontend/tests/journeys/notes-writing.journey.mjs"]
 		},
 		{
 			"why": "every history entry the app writes (chats, Settings, the sidebar drawer, the phone sheet, feature details) goes through one history service, so every journey that presses Back depends on it",
@@ -207,7 +222,7 @@
 		{
 			"why": "Back from the sidebar drawer, a composer sheet or the Rewind confirmation keeps the chat, and Back from Settings returns to the chat it was opened over, in both shells; the phone app's menu and its worker switch",
 			"journeys": ["back-navigation"],
-			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "frontend/src/lib/components/chat/MessageActions.svelte", "mobile/src/shell/AppTopBar.svelte", "mobile/src/shell/MobileAppLayout.svelte", "mobile/src/shell/ThumbBar.svelte", "mobile/src/shell/PlacesSheet.svelte", "mobile/src/shell/menu-slide*", "mobile/src/shell/place-facts*", "mobile/src/shell/WorkerName.svelte", "mobile/src/shell/WorkerSwitcher.svelte", "mobile/src/shell/worker-connection*", "frontend/src/lib/api/native-shell.ts", "frontend/src/lib/stores/session/draft-persistence.ts", "frontend/src/lib/components/ui/PhoneSheet.svelte", "frontend/src/lib/components/ui/phone-sheet.css"]
+			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "frontend/src/lib/components/chat/MessageActions.svelte", "mobile/src/shell/AppTopBar.svelte", "mobile/src/shell/MobileAppLayout.svelte", "mobile/src/shell/ThumbBar.svelte", "mobile/src/shell/PlacesSheet.svelte", "frontend/src/lib/components/layout/places/**", "mobile/src/shell/WorkerSwitcher.svelte", "mobile/src/shell/worker-connection*", "mobile/src/shell/worker-updates*", "mobile/src/shell/UpdateChoices.svelte", "frontend/src/lib/api/native-shell.ts", "frontend/src/lib/stores/session/draft-persistence.ts", "frontend/src/lib/components/ui/PhoneSheet.svelte", "frontend/src/lib/components/ui/phone-sheet.css"]
 		},
 		{
 			"why": "every Settings page has an address (?settings=<page>): it follows the page, a reload or a link opens that page again, Back after a reload or a link stays in the app, and ?session= links still open their chat",
@@ -390,9 +405,11 @@
 				]
 			},
 		{
-				"why": "a worktree chat's first message with an attachment: the prompt keeps the words and the chip apart, and the branch and chat title come from the typed words only (#1654)",
+				"why": "a worktree chat's first message with an attachment: the prompt keeps the words and the chip apart, and the branch and chat title come from the typed words only (#1654); a settled worktree chat takes an attachment and Send restores its worktree",
 				"journeys": ["new-worktree-session"],
 				"globs": [
+					"app/core/upload_transfer.py",
+					"app/api/sessions_uploads.py",
 					"app/core/session_title.py",
 					"frontend/src/lib/components/chat/tiptap/serialization.ts",
 					"frontend/src/lib/utils/message-presentation.ts",
@@ -446,7 +463,7 @@
 			]
 		},
 		{
-			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move, rename or delete, its post card with Show the work, a task's progress card updated in place with its file chips, and the approval cards in its posts with the waiting strip above its composer",
+			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move or delete, renaming it from the title menu, its post card with Show the work, a task's progress card updated in place with its file chips, and the approval cards in its posts with the waiting strip above its composer",
 			"journeys": ["agent-row", "agent-post", "agent-progress", "agent-actions"],
 			"globs": [
 				"frontend/tests/journeys/lib/owner-agent.mjs",
@@ -513,6 +530,8 @@
 				"frontend/src/lib/stores/project-setup*",
 				"frontend/src/lib/components/deck/cards/ProjectCard.svelte",
 				"frontend/src/lib/components/deck/cards/ProjectWorker*",
+				"frontend/src/lib/components/deck/cards/ProjectChatsTab.svelte",
+				"frontend/src/lib/components/layout/chat-standing*",
 				"frontend/src/lib/components/deck/cards/ProjectResourcesTab.svelte",
 				"frontend/src/lib/components/deck/cards/ProjectSettingsTab.svelte",
 				"frontend/src/lib/components/deck/cards/project-tabs.css",
@@ -532,7 +551,9 @@
 				"frontend/src/lib/stores/session/session-switcher.ts",
 				"frontend/src/lib/services/project-picker.ts",
 				"frontend/src/lib/components/GroupedSelector.svelte",
-				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
+				"frontend/src/lib/components/chat/phone/NewChatStart.svelte",
+				"frontend/src/lib/components/chat/phone/ProjectNames.svelte",
+				"frontend/src/lib/components/chat/phone/new-chat-projects*",
 				"frontend/src/lib/components/layout/WorkspaceSelector.svelte",
 				"frontend/src/lib/components/chat/WorkspaceFolderSelector.svelte"
 			]
@@ -567,6 +588,7 @@
 			"why": "the approval prompt: it says in plain words what will run, shows the exact input, and Approve and Deny work",
 			"journeys": ["approval-prompt"],
 			"globs": [
+				"frontend/src/lib/components/chat/phone/card-motion*",
 				"frontend/src/lib/components/PermissionRequest.svelte",
 				"frontend/src/lib/components/PermissionQueue.svelte",
 				"frontend/src/lib/components/permission-summary.ts",
@@ -578,6 +600,7 @@
 			"why": "asking a chat for a watch: the app's checked scope heads the prompt whole at desktop and phone widths, the agent's words after it; Approve creates the watch with its next check, Deny creates none; Allow All skips a queued watch and leaves it for its own card; on a call the voice sends the caller to the card, which comes up after the call",
 			"journeys": ["watch-confirm"],
 			"globs": [
+				"frontend/src/lib/components/chat/phone/card-motion*",
 				"app/core/watches.py",
 				"app/core/watch_sources.py",
 				"app/core/voice_approval.py",
@@ -642,7 +665,7 @@
 		{
 			"why": "the composer's action row holds no empty seat for Send or Stop, a double tap on Send never lands on the Stop that takes its place, a late tap never lands on a button that slid into a freed seat, and the phone slot keeps its height on the first send",
 			"journeys": ["composer-no-empty-seat"],
-			"globs": ["frontend/tests/journeys/composer-no-empty-seat.journey.mjs", "frontend/src/lib/components/chat/composer-wrap*", "frontend/src/lib/components/chat/phone/phone-composer.css", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/VoiceCallButton.svelte", "frontend/src/lib/components/chat/VoiceRecorder.svelte"]
+			"globs": ["frontend/src/lib/components/chat/phone/desktop-composer.css", "frontend/tests/journeys/composer-no-empty-seat.journey.mjs", "frontend/src/lib/components/chat/composer-wrap*", "frontend/src/lib/components/chat/phone/phone-composer.css", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/VoiceCallButton.svelte", "frontend/src/lib/components/chat/VoiceRecorder.svelte"]
 		},
 		{
 			"why": "a message sent mid-turn: read before the agent starts its next step, or at once with Send now, in the same turn; skipped and stopped calls never read as failures",
@@ -705,12 +728,40 @@
 				"frontend/src/lib/components/layout/sidebar/**",
 				"frontend/src/lib/components/layout/SessionCard*",
 				"frontend/src/lib/components/layout/session-card-data*",
-				"frontend/src/lib/components/layout/NewSessionHero*",
-				"frontend/src/lib/components/layout/NewSessionSentence*",
+				"frontend/src/lib/components/chat/phone/NewChatStart*",
 				"frontend/src/lib/components/layout/SessionBreadcrumbs*",
 				"frontend/src/lib/components/chat/scroll-*",
 				"frontend/src/lib/stores/device-id*"
 			]
+		},
+		{
+			"why": "the shell around every page: the pill that stands in for a hidden panel, the page menu, and the pages' own lists and headers",
+			"journeys": ["app-window-card", "back-navigation", "docs-viewer", "keyboard-nav", "project-workers", "side-panels"],
+			"globs": [
+				"frontend/src/lib/components/layout/PanelControl.svelte",
+				"frontend/src/lib/components/layout/places/**",
+				"frontend/src/lib/components/layout/view/**"
+			]
+		},
+		{
+			"why": "what the page menu says about Automations, and the Automations page itself",
+			"journeys": ["back-navigation", "settings-detail-link"],
+			"globs": ["frontend/src/lib/components/deck/cards/automations/**"]
+		},
+		{
+			"why": "the chat's title in the transcript, the small one after scrolling, and the room the latest prompt rests under",
+			"journeys": ["chat-position-stability", "long-chat", "reader-scroll", "switch-chats", "tool-close-scroll"],
+			"globs": [
+				"frontend/src/lib/components/layout/ChatHead.svelte",
+				"frontend/src/lib/components/layout/ChatEdge.svelte",
+				"frontend/src/lib/components/layout/chat-frame*",
+				"frontend/src/lib/components/layout/parent-chat*"
+			]
+		},
+		{
+			"why": "where the keyboard goes when a prompt opens over the composer and when it is answered",
+			"journeys": ["approval-prompt", "question-tray"],
+			"globs": ["frontend/src/lib/components/chat/prompt-focus.ts"]
 		},
 		{
 			"why": "clearing a chat",
@@ -751,10 +802,29 @@
 				"frontend/src/lib/components/layout/RunsOnPicker*",
 				"frontend/src/lib/components/GroupedSelector*",
 				"frontend/src/lib/components/ui/**",
+				"frontend/src/lib/components/chat/UsagePanel.svelte",
 				"frontend/src/lib/components/chat/VoiceRecorder.svelte",
+				"frontend/src/lib/components/chat/ColdSendCard.svelte",
 				"frontend/src/lib/components/chat/phone/phone-composer.css",
-				"frontend/src/lib/components/chat/phone/ComposerContextLine*",
+				"frontend/src/lib/components/chat/phone/desktop-composer.css",
+				"frontend/src/lib/components/chat/phone/menu-room*",
+				"frontend/src/lib/components/chat/phone/NewChatStart*",
+				"frontend/src/lib/components/chat/phone/ForkLine*",
+				"frontend/src/lib/components/chat/phone/ProjectNames*",
+				"frontend/src/lib/components/chat/phone/new-chat-projects*",
 				"frontend/src/lib/components/chat/phone/context-line*"
+			]
+		},
+		{
+			"why": "the phone composer's status line, tool button, panel and their motion: these journeys press them on the way to a sheet or a tool",
+			"journeys": ["phone-composer", "back-navigation", "model-picker-provider-artwork"],
+			"globs": [
+				"frontend/src/lib/components/chat/phone/ComposerLine*",
+				"frontend/src/lib/components/chat/phone/ComposerToolButton*",
+				"frontend/src/lib/components/chat/phone/ComposerPanel*",
+				"frontend/src/lib/components/chat/phone/picker-hosts*",
+				"frontend/src/lib/components/chat/phone/composer-tools*",
+				"frontend/src/lib/components/chat/phone/card-motion*"
 			]
 		},
 		{
@@ -813,7 +883,7 @@
 			]
 		},
 		{
-			"why": "a Claude subscription's models come from Claude Code: Settings lists every version, Mythos included, and a turn runs on exactly the picked version",
+			"why": "a Claude subscription's models come from Claude Code: Settings lists every version, Mythos included, a turn runs on exactly the picked version, and every reply names the version that answered",
 			"journeys": ["claude-cli-models"],
 			"globs": [
 				"frontend/tests/journeys/claude-cli-models.journey.mjs",
@@ -823,7 +893,8 @@
 				"frontend/src/lib/constants/models.svelte.ts",
 				"app/core/claude_cli_models.py",
 				"app/core/model_registry.py",
-				"app/api/model_registry.py"
+				"app/api/model_registry.py",
+				"fluid/fluid/engine/delegated_proto.py"
 			]
 		},
 		{
@@ -833,7 +904,8 @@
 				"frontend/tests/journeys/fast-midturn.journey.mjs",
 				"frontend/src/lib/constants/models.svelte.ts",
 				"frontend/src/lib/components/chat/ControlsDock.svelte",
-				"frontend/src/lib/components/chat/EffortPopoverCard.svelte",
+				"frontend/src/lib/components/chat/phone/EffortControl.svelte",
+				"frontend/src/lib/components/chat/SpeedBolt.svelte",
 				"frontend/src/lib/components/SystemMessage.svelte",
 				"frontend/src/lib/utils/fast-outcome.ts",
 				"app/api/sessions_permissions.py",
@@ -875,7 +947,53 @@
 				"scripts/devloop/fake_claude/cli.py",
 				"frontend/src/lib/stores/rate-limit.ts",
 				"frontend/src/lib/components/chat/ContextUsageBar.svelte",
+				"frontend/src/lib/components/chat/UsagePanel.svelte",
+				"frontend/src/lib/components/chat/UsagePopover.svelte",
+				"frontend/src/lib/components/chat/usage-account.ts",
 				"frontend/src/lib/components/settings/pages/usage/ClaudeUsage.svelte"
+			]
+		},
+		{
+			"why": "the transcript goes where the reader puts it, and a chat opens on its messages",
+			"journeys": ["reader-scroll"],
+			"globs": [
+				"frontend/tests/journeys/reader-scroll*",
+				"scripts/devloop/scenarios/html-then-reply.json",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/WorkLogGroup.svelte",
+				"frontend/src/lib/components/chat/HtmlPreview.svelte",
+				"frontend/src/lib/components/chat/HtmlArtifactFrame.svelte",
+				"frontend/src/lib/utils/htmlPreview.ts"
+			]
+		},
+		{
+			"why": "opening and closing transcript rows gives their room back",
+			"journeys": ["tool-close-scroll"],
+			"globs": [
+				"frontend/tests/journeys/tool-close-scroll*",
+				"scripts/devloop/scenarios/tool-tall*.json",
+				"frontend/src/lib/components/chat/reader-disclosure*",
+				"frontend/src/lib/components/chat/WorkLogGroup*",
+				"frontend/src/lib/components/chat/ToolUseMessage*",
+				"frontend/src/lib/components/chat/ThinkingBlock*"
+			]
+		},
+		{
+			"why": "the running turn's one pill, and the live thought it opens",
+			"journeys": ["thinking-pill"],
+			"globs": [
+				"frontend/tests/journeys/thinking-pill*",
+				"scripts/devloop/scenarios/thinking-turn.json",
+				"scripts/devloop/scenarios/short-thought.json",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/thoughts.svelte.ts",
+				"frontend/src/lib/stores/session/thought-choices*",
+				"frontend/src/lib/components/chat/transcript-window*",
+				"frontend/src/lib/stores/session/gap-indicator.ts",
+				"frontend/src/lib/components/chat/TurnActivity*",
+				"frontend/src/lib/components/chat/LivePill*",
+				"frontend/src/lib/components/chat/ThinkingBlock*",
+				"frontend/src/lib/components/chat/WorkLogGroup*"
 			]
 		},
 		{
@@ -909,6 +1027,7 @@
 			"journeys": ["git-sync"],
 			"globs": [
 				"frontend/src/lib/components/git/GitHeaderActions*",
+				"frontend/src/lib/stores/pr-checks*",
 				"frontend/src/lib/components/git/GitProgressPopover*",
 				"frontend/src/lib/components/layout/git-pull-notification*",
 				"frontend/src/lib/stores/git*",

@@ -201,7 +201,7 @@ key/button counts as input, so a refusal that drops a cross-call drag reports
 `partial`, not `rejected`. Codes are listed in
 `app/mcp/computer_use/errors.py`: `STALE_OBSERVATION`, `TARGET_NOT_FOUND`,
 `TARGET_CHANGED`, `FOCUS_BLOCKED`, `POINTER_MISMATCH`, `USER_INTERRUPTED`, `DESKTOP_LOCKED`,
-`PERMISSION_REQUIRED`, `DESKTOP_BUSY`, `USER_BUSY`, `NOT_CONFIRMED`, `UNSUPPORTED_CAPABILITY`,
+`PERMISSION_REQUIRED`, `DESKTOP_BUSY`, `USER_BUSY`, `FULL_SCREEN_APP`, `NOT_CONFIRMED`, `UNSUPPORTED_CAPABILITY`,
 `INVALID_ARGUMENT`, `EXECUTION_OUTCOME_UNKNOWN`, `ACTION_FAILED`. A failed
 `computer_batch` step also reports `action_index`, `completed_actions` and
 `not_run`. Success results are unchanged.
@@ -270,6 +270,51 @@ Live also keeps foreground targeting. Only direct calls may pass `app` to a batc
 input hook fails at startup, chat actions report `mode=foreground` and use
 foreground control too.
 
+### When the owner takes over
+
+During direct control the owner's mouse or keyboard pauses the task
+(`safety.Takeover`). In a call and in a native chat any such input does. The
+rest of this section is about typed Claude chats (`safety.TypedTakeover`).
+
+There a click, a wheel turn, a key press or a push of the mouse takes over. A push is 12 pixels of travel in half a
+second. Less is noise: a mouse that nobody moves still reports steps of 0 to 2
+pixels. A pointer that the agent or an app placed adds no travel.
+
+The hand that answered the card is still on the mouse, so an approved task
+starts in a handoff. Its first action waits until the mouse and keyboard have
+been quiet for 0.6 seconds, and input before then only restarts that wait. After 15
+seconds the call fails with `USER_BUSY`; the approval holds and the agent can
+repeat the call. Until the first action the owner may switch to the app that Claude
+is about to use; that isn't a takeover. A follow-up message starts a new handoff. Esc and Stop
+work throughout. After a takeover the tools say so, and if the turn ends that
+way the stop reason is `takeover`.
+
+Only a message sent after the takeover began hands control back, however late it
+is delivered (`talk_control.Lease.take`). Input since then is the hand that typed
+it. A message counts from when the app got it, so one that waits for an upload,
+another worker or the queue keeps its place (`received_at`).
+
+### Direct control in Claude chats
+
+Typed Claude turns get the same card, foreground control, takeover and tools
+(`pc_surface.ClaudeSurface`). Only the owner's individual answer on this PC
+counts, and it covers the one `request_access` call it was shown for. Three
+things work differently because the Claude Code CLI builds its own requests:
+
+- **Rules.** The CLI's system prompt and tool list can't change during a turn.
+  The direct-control rules and the exact `computer_batch` and `zoom` schemas
+  arrive in the `request_access` result, and return after a compaction.
+- **Other tools.** Until the turn ends, a `PreToolUse` hook refuses the CLI's
+  own tools (`ToolSearch` may still load schemas) and the bridge refuses ours,
+  in every permission mode. Subagents are refused too. This continues after
+  Stop, Esc or a takeover. A CLI without the hook isn't offered the card.
+- **What the model sees.** Each action returns a picture. There are no live
+  frames between actions, so nothing is recorded for them. Older screenshots
+  stay in the CLI's history.
+
+The bridge starts in one turn and serves later ones. `talk_control.serving`
+runs each main-thread call in the live turn, so a later turn can be approved.
+
 For a granted window the host first tries a UI Automation pattern (`uia`).
 It uses `CUIAutomation8` with automatic focus disabled and finds controls by
 bounds within the target. Visible points must agree with the control under
@@ -311,7 +356,8 @@ steps in a batch or confirmed insertions. A missing read-back means
 `confirmed: false`, not permission to resend. Other actions get a short
 delivery interval. The host returns the pointer and foreground before settling.
 A `wait` ends the borrow. A full-screen app, presentation or full-screen game
-reported by Windows prevents borrowing. Keep menu picks and gestures together
+reported by Windows prevents borrowing. The step then reports `FULL_SCREEN_APP`,
+not `USER_BUSY`: the person isn't the cause. Keep menu picks and gestures together
 in one batch. Right-click followed by key navigation shares a 500 ms budget.
 If no popup or focused web menu appears, no navigation key is sent. A slow
 menu may still open and stay open. Observe again before deciding what to do.
@@ -518,6 +564,8 @@ batches, other platforms). To exercise real Windows input, select
 `tests/mcp/test_computer_use_speed_hardware.py` by name in a branch dispatch
 of `windows-suite.yml`. Only that opt-in on a GitHub-hosted Windows runner
 opens Notepad and measures launch, typing and settling. No image is published.
+Select `tests/mcp/test_claude_control_hardware.py` the same way to check a
+Claude chat's direct control against a real full-screen window.
 
 `test_computer_use_uia_hardware.py` is an opt-in check of the real comtypes
 backend on Windows (`COMPUTER_USE_UIA_SMOKE=1`). It opens its own WinForms

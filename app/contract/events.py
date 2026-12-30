@@ -156,6 +156,17 @@ class ToolUse(EventBase):
     timestamp: datetime | None = None  # preferred over created_at when stamping
 
 
+class ToolStarted(EventBase):
+    """A call announced by ``tool.use`` began running.
+
+    Recorded from fluid's ``ToolStarted``, by engines that know it. Until then
+    a call behind a running one of its batch is only waiting its turn.
+    """
+
+    type: Literal["tool.started"] = "tool.started"
+    tool_use_id: str
+
+
 class ToolInputDelta(EventBase):
     type: Literal["tool.input_delta"] = "tool.input_delta"
     tool_use_id: str
@@ -393,6 +404,7 @@ SessionEvent = Annotated[
         TranscriptRewound,
         ArtifactCreated,
         TurnProviderAlive,
+        ToolStarted,
         QueuedMessageWithdrawn,
     ],
     Field(discriminator="type"),
@@ -430,5 +442,6 @@ EVENT_TYPES: tuple[str, ...] = (
     "transcript.rewound",
     "artifact.created",
     "turn.provider_alive",
+    "tool.started",
     "queued_message.withdrawn",
 )

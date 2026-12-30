@@ -36,6 +36,7 @@
 	import type { ChatMessage } from '$lib/stores/types';
 	import MediaGallery from './MediaGallery.svelte';
 	import BoundedTranscriptRows from './BoundedTranscriptRows.svelte';
+	import { DISCLOSURE_CLOSED } from './reader-disclosure';
 	import { trackRunHeader } from './run-header-placement';
 	import { play, settled } from '$lib/motion/move';
 	import { reducedMotion } from '$lib/motion/spring';
@@ -78,11 +79,14 @@
 		onBeforeToggle?: (event: MouseEvent) => boolean | void;
 		/** The live turn's status line ("Working for 12s"), drawn in the turn's action slot. */
 		activity?: Snippet;
-		/** `activity` has something to say now. Between tool calls it does; while
-		 *  a call runs, the call's own row stands on the same line instead. */
+		/** `activity` has something to say now: it does while the turn runs. */
 		activityShown?: boolean;
 		/** This group ends the transcript: it never gets shorter while it does. */
 		holdHeight?: boolean;
+		/** The thought `activity` speaks for, while it is closed: no row of its own. */
+		quietRowId?: string | null;
+		/** A thought opened there and not closed since: no fold hides it. */
+		keepsThought?: (id: string, mode: 'live' | 'settled') => boolean;
 	}
 
 	let {
@@ -106,6 +110,8 @@
 		activity,
 		activityShown = false,
 		holdHeight = false,
+		quietRowId = null,
+		keepsThought,
 		observeTurnAnchor = () => {}
 	}: Props = $props();
 	const gallerySources = $derived(new Set(gallery.map(item => item.src)));
@@ -142,13 +148,14 @@
 	});
 	// A long chat can open at a background task's wake, whose turn is then keyed
 	// by the wake. Loading the earlier messages brings the prompt that turn began
-	// with, and what the reader opened under the wake moves onto it. One string,
-	// so a streaming reply does not run this again.
+	// with, and what the reader opened under the wake moves onto it. Both inputs
+	// are derived strings, so a streaming reply does not run this again.
 	const wakeKeys = $derived(sequence.filter((entry) => isTaskWake(entry.message))
 		.map((entry) => entry.message.serverId ?? entry.message.id).join('\0'));
+	const turnKey = $derived(foldKey);
 	$effect.pre(() => {
-		if (!foldKey || !wakeKeys) return;
-		for (const wake of wakeKeys.split('\0')) folds.remap(wake, foldKey);
+		if (!turnKey || !wakeKeys) return;
+		for (const wake of wakeKeys.split('\0')) folds.remap(wake, turnKey);
 	});
 
 	let localOpen = $state(false);
@@ -269,7 +276,7 @@
 	// A settled turn with nothing to hide keeps its group (so settling does not
 	// remount its rows) but draws no disclosure.
 	const foldable = $derived(
-		sequence.some((entry) => entry.hiddenWhenCollapsed) || gallery.length > 1
+		sequence.some((entry) => entry.hiddenWhenCollapsed && !isKept(entry)) || gallery.length > 1
 	);
 
 	let previousMode = $state<'live' | 'settled' | null>(null);
@@ -374,6 +381,20 @@
 		return () => observer.disconnect();
 	});
 
+	// The room held above is what the turn's own work left. A row the reader
+	// closed leaves none: whatever it added to the held height goes with it.
+	$effect(() => {
+		const el = sectionEl;
+		if (!el) return;
+		const release = () => {
+			const height = contentEl?.getBoundingClientRect().height ?? 0;
+			if (reservedPx > height) setFloor(height);
+			measuredPx = height;
+		};
+		el.addEventListener(DISCLOSURE_CLOSED, release);
+		return () => el.removeEventListener(DISCLOSURE_CLOSED, release);
+	});
+
 	$effect(() => {
 		if (sequence.length > 0 ? !holdHeight : mode !== 'live') {
 			reservedPx = 0;
@@ -387,24 +408,35 @@
 	// is suddenly higher. It glides there from where it was, and a row that comes
 	// in under it rides along. An open run's header sticks and places itself, so it
 	// stays out. Started right after the commit: from a resize observer the rows
-	// would be painted at their new place for one frame first.
+	// would be painted at their new place for one frame first. Only a fold made
+	// here glides: a log that mounts with folded rows has moved nothing, and the
+	// scroll that opens its chat would read as one huge move, which drew the rows
+	// thousands of pixels low and took the chat's scroll end with them.
 	const foldedRows = $derived(mode === 'live' ? sequence.filter((entry) => entry.foldsInRun).length : 0);
+	let rowsFoldedBefore: number | null = null;
 	let gliding: (Animation | null)[] = [];
 	/** Places each open run's header again; it reads where the run's last row is drawn. */
 	const headerPlacers = new Set<() => void>();
 	$effect.pre(() => {
 		const el = contentEl;
-		if (!foldedRows || !el || reducedMotion()) return;
+		const count = foldedRows;
+		if (!el) return;
+		const before = rowsFoldedBefore;
+		rowsFoldedBefore = count;
+		if (before === null || count <= before || reducedMotion()) return;
 		const rows = () => [...el.querySelectorAll('.sequence-row:not([hidden]), [data-run-fold], [data-run-end], .action-slot')];
-		const was = new Map(rows().map((row) => [row, row.getBoundingClientRect().top]));
+		// A thought opened from the pill gains its header as it ends: its text is what must not jump.
+		const topOf = (row: Element) => (row.querySelector('.thinking-content.boxed') ?? row).getBoundingClientRect().top;
+		const was = new Map(rows().map((row) => [row, topOf(row)]));
 		void tick().then(() => {
 			for (const glide of gliding) glide?.cancel();
 			const moves: [Element, number][] = [];
 			let by = 0;
 			for (const row of rows()) {
-				const before = was.get(row);
-				if (before !== undefined) by = before - row.getBoundingClientRect().top;
-				if (Math.abs(by) > 1) moves.push([row, by]);
+				const top = was.get(row);
+				if (top !== undefined) by = top - topOf(row);
+				// Further than a screen is a scroll in the same commit, not the fold.
+				if (Math.abs(by) > 1 && Math.abs(by) < window.innerHeight) moves.push([row, by]);
 			}
 			gliding = moves.map(([row, from]) => play(row, [{ transform: `translateY(${from}px)` }, { transform: 'none' }]));
 			if (headerPlacers.size) void Promise.all(gliding.map(settled)).then(() => { for (const place of headerPlacers) place(); });
@@ -430,6 +462,7 @@
 	);
 
 	// Explicit input only: automatic reveal/promotion must not release following.
+	// MessageArea keeps the reader's place across the change (reader-disclosure.ts).
 	function toggleFromReader(event: MouseEvent, change: () => void) {
 		if (onBeforeToggle?.(event) !== false) change();
 	}
@@ -438,55 +471,6 @@
 	const headerLabel = $derived(
 		`Hide work details: ${collapsedLabel}${summary && mode === 'settled' ? `, ${summary}` : ''}`
 	);
-	/**
-	 * Collapse from the header. When the header was stuck (the group's top had
-	 * scrolled away), bring the collapsed group back to the top of the view so
-	 * the reader stays where they were rather than wherever the rows below
-	 * happen to land.
-	 *
-	 * Only the nearest scrolling ancestor moves, and only by the distance the
-	 * group's top sits above the line the header was stuck to. `scrollIntoView`
-	 * would also scroll overflow-hidden layout boxes around the transcript
-	 * (the chat column), shifting the whole conversation under the top bar.
-	 */
-	function collapseFromHeader(event: MouseEvent, close: () => void) {
-		if (onBeforeToggle?.(event) === false) return;
-		const header = event.currentTarget as HTMLElement;
-		const section = sectionEl;
-		const stuckAt = header.getBoundingClientRect().top;
-		const stuck = !!section && stuckAt - section.getBoundingClientRect().top > 1;
-		close();
-		if (stuck && section) landAt(section, () => section, stuckAt);
-	}
-
-	/**
-	 * Collapse an open live run from its header. When the header was stuck
-	 * (or being pushed off by the run's end), the collapsed run's fold row is
-	 * brought back to where the header was, so a long earlier run does not
-	 * collapse to a row far above the view. The origin is the run's own fold
-	 * row, not the section top.
-	 */
-	function collapseRunFromHeader(event: MouseEvent, run: WorkLogRun) {
-		if (onBeforeToggle?.(event) === false) return;
-		const header = event.currentTarget as HTMLElement;
-		const drawn = header.dataset.runRange;
-		const stuckAt = header.getBoundingClientRect().top;
-		const line = scrollParent(header)?.getBoundingClientRect().top;
-		const stuck = line !== undefined && stuckAt - line < 1;
-		setRunOpen(run, false, drawn);
-		if (stuck) landAt(header, () => sectionEl?.querySelector<HTMLElement>(`[data-run-fold="${run.index}"]`), stuckAt);
-	}
-
-	/** Scroll only the nearest scroller so `target()` lands at viewport y `at`. */
-	function landAt(from: HTMLElement, target: () => HTMLElement | null | undefined, at: number) {
-		const scroller = scrollParent(from);
-		if (!scroller) return;
-		requestAnimationFrame(() => {
-			const el = target();
-			if (el) scroller.scrollTop += el.getBoundingClientRect().top - at;
-		});
-	}
-
 	function scrollParent(el: HTMLElement): HTMLElement | null {
 		for (let node = el.parentElement; node; node = node.parentElement) {
 			const overflow = getComputedStyle(node).overflowY;
@@ -504,6 +488,8 @@
 		if (mode !== 'live') return { first, last };
 		sequence.forEach((entry, position) => {
 			if (!entry.foldsInRun || entry.run === undefined || !runByIndex.has(entry.run)) return;
+			// A fold of nothing but kept thoughts would open onto nothing.
+			if (isKept(entry) && !runOpen(runByIndex.get(entry.run)!)) return;
 			if (!first.has(entry.run)) first.set(entry.run, position);
 			last.set(entry.run, position);
 		});
@@ -564,7 +550,12 @@
 	function rowKey(entry: WorkLogEntry): string {
 		return entry.message.id ?? String(entry.index);
 	}
+	function isKept(entry: WorkLogEntry): boolean {
+		return entry.message.type === 'thinking' && !!keepsThought?.(entry.message.id, mode);
+	}
 	function rowVisible(entry: WorkLogSequenceEntry): boolean {
+		if (quietRowId && entry.message.id === quietRowId) return false;
+		if (isKept(entry)) return true;
 		if (mode === 'settled') return open || !entry.hiddenWhenCollapsed;
 		const run = entry.run === undefined ? undefined : runByIndex.get(entry.run);
 		return !entry.foldsInRun || !run || runOpen(run);
@@ -640,7 +631,7 @@
 					type="button"
 					class="wlrow fold"
 					data-fold-header
-					onclick={(event) => collapseFromHeader(event, () => setOpen(false))}
+					onclick={(event) => toggleFromReader(event, () => setOpen(false))}
 					aria-expanded="true"
 					aria-label={headerLabel}
 				>
@@ -688,7 +679,7 @@
 							data-run-header={run.index}
 							data-run-range={drawnRange(run)}
 							use:stickWithinRun={run.index}
-							onclick={(event) => collapseRunFromHeader(event, run)}
+							onclick={(event) => toggleFromReader(event, () => setRunOpen(run, false, drawnOf(event)))}
 							aria-expanded="true"
 							aria-label={`Hide work details: ${runLabel(run)}`}
 						>
@@ -732,6 +723,7 @@
 					<div
 						class="sequence-row"
 						class:is-prose={isAssistantProse(entry)}
+						data-row-run={run?.index}
 						hidden={!visible}
 						id={entry.message.id && isNavigableUserTurn(entry.message) ? turnAnchorId(entry.message.id) : undefined}
 						data-user-turn-id={entry.message.id && isNavigableUserTurn(entry.message) ? entry.message.id : undefined}
@@ -761,8 +753,7 @@
 			</button>
 		{/if}
 		{#if activity && activityShown}
-			<!-- The turn's action slot: the running call's row, or this line
-			     between calls, on the same line. -->
+			<!-- The turn's action slot, under its newest row. -->
 			<div class="action-slot">{@render activity()}</div>
 		{/if}
 	{:else if open}
@@ -771,7 +762,7 @@
 			type="button"
 			class="wlrow fold"
 			data-fold-header
-			onclick={(event) => collapseFromHeader(event, () => setOpen(false))}
+			onclick={(event) => toggleFromReader(event, () => setOpen(false))}
 			aria-expanded="true"
 			aria-label={headerLabel}
 		>

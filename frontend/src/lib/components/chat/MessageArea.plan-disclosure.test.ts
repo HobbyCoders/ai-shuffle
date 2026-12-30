@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveAnchoredTailReserve } from '$lib/stores/session/auto-scroll';
+import { promptRestOffset, resolveAnchoredTailReserve } from '$lib/stores/session/auto-scroll';
 
 const source = readFileSync(resolve(process.cwd(), 'src/lib/components/chat/MessageArea.svelte'), 'utf8');
 const start = source.indexOf('function handleReaderDisclosure(event: MouseEvent): boolean {');
@@ -42,7 +42,7 @@ function reserveFixture({ earlierTurn = false, clientHeight = 693, contentEnd = 
   latestTurnTailPx: initialReserve, transcript: { latestUserTurnId: 'latest-user' },
   MIN_TRANSCRIPT_TAIL_RESERVE: 24, turnAnchorId: (id: string) => id,
   transcriptContentEnd: () => contentEnd, readingFloorReserve: () => 0, shouldAutoScroll: true,
-  tailControlsExtent: () => controlsExtent, resolveAnchoredTailReserve,
+  tailControlsExtent: () => controlsExtent, roomUnderReserve: () => 0, resolveAnchoredTailReserve, restOffset: promptRestOffset,
   disengageAutoScroll: vi.fn()
  };
  const owner = new Function('scope', `with(scope) { ${tailOwner}; ${adapter}; return { latestTurnTailNow, handleReaderDisclosure }; }`)(scope);

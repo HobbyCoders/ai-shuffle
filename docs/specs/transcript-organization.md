@@ -23,12 +23,20 @@ Everything below is a rule the transcript builder (`frontend/src/lib/utils/work-
 **Now:** an unsettled turn renders every row flat (work-log.ts:607-622); `WorkLogGroup` live mode is dead code.
 
 **Rule:** the live turn is split into **runs** at every *protected* row (assistant prose, question, steer, worker card, failed tool, special tool). Within a run:
-- the **current** run (the one still receiving rows) folds as it goes: each row joins the run's live fold label the moment it completes, except the run's newest tool call, which keeps its own line under the label (running or finished) until the next tool call arrives and replaces it. Under the label the reader sees that last call plus whatever else is still running (streaming thinking, a screenshot or generated media that never folds);
+- the **current** run (the one still receiving rows) folds as it goes: each row joins the run's live fold label the moment it completes, except the run's newest tool call, which keeps its own line under the label (running or finished) until the next tool call arrives and replaces it. Under the label the reader sees that last call plus whatever else is still running (a screenshot or generated media that never folds). A streaming thought has no row there: the working pill speaks for it (below);
 - every **earlier** run collapses into the existing live fold label `+N tool calls · Read 3 · Ran 2` (WorkLogGroup:117-121), one click to open. Its protected row that ended the run stays visible under it.
 
 Opening the current run's label shows its finished rows, and rows that finish while it is open join it in place.
 
 So a 40-step turn reads as: `[+9 steps] finding · [+12 steps] worker card · [+3 steps] active command · Working…`. The same component tree is used for live and settled (one `WorkLogGroup` per run, `mode` flips), so per-row expansion survives the settle.
+
+**One pill for the running turn.** The pill under the transcript (`TurnActivity`) says "Working for 2m 30s", and "Thinking for 2m 30s" while the model thinks, on one clock that never restarts at a switch.
+- The word follows only after the change has held for 0.6 seconds, so a thought that is over at once, or a quick call between two, leaves it alone. It belongs to the open chat's running turn, not to the place the pill stands in: a new turn starts from "Working", and a chat opened (or reloaded) in the middle of a thought says "Thinking" at once, with its first transcript. The switch is not announced to screen readers.
+- A thought is live from its first text until the transcript reducer closes it. Another agent's message, a post or a row that lands behind it does not end it.
+- While it says Thinking and the thought has text, the pill opens it: the text is drawn where the thought ran, normally just above the pill, in a box that scrolls inside itself and follows its newest line until the reader scrolls up in it. Rows that landed behind the thought can have pushed that place off the screen: opening then goes to the text, and closing it from there comes back to the pill, and to following the end if the chat did. A reader who scrolled by hand in between stays where they are. The rows never change order for it. Scrolling up inside the box is not leaving the end of the chat, until it moves the chat itself. A provider's summary is labelled "Reasoning summary" there. A thought without text only changes the word. So does hidden thinking, and only when the provider sends a live estimate of it.
+- A thought that ends closed is an ordinary row and folds with its run. One that ends open gains the row's header while its text keeps its place on screen, its height and its scroll position. From then on it counts as a row the reader opened: the transcript stops following until they close it at the end, scroll down or jump to the latest. It joins the fold when closed, in a running turn too.
+- Open or closed is the reader's choice for each thought, so several can stay open. "Expand thinking by default" only decides for a thought they made no choice on: live thoughts open as they come, until the reader closes one of the running turn's (live or finished), also if they open it again. The thoughts the pill comes to speak for in the rest of that turn then start closed. One that came and ended while another chat was open follows the preference. Thoughts opened this way fold when the turn settles. "Show thinking summary" is for the rows of finished thoughts.
+- While the pill says something else (a compaction, a held turn) a streaming thought is an ordinary row. A failed compaction has the pill for the seconds its notice shows.
 
 ---
 
@@ -92,7 +100,8 @@ This transport does not introduce any new sanitization.
 | State | Where it lives | Survives |
 |---|---|---|
 | Fold open/closed per run | session store, keyed by turn id + run index | live→settled, window remount, session switch, reload |
-| Per-row expansion (tool, thinking, subagent) | same component instance (one tree for live and settled) | live→settled |
+| Per-row expansion (tool, subagent) | same component instance (one tree for live and settled) | live→settled |
+| Thought open/closed, and the turn in which the reader last closed one | in memory per chat, by message id (`stores/session/thought-choices.ts`), for the 100 chats seen last | live→settled, window remount, session switch, New chat and back; not a reload |
 | Detail level (Summary / Verbose) | `chatPrefs` (Verbose = today's `groupToolCalls=false` + thinking on) | everything |
 
 Fold keys use the **server** message id; an optimistic id is remapped, not re-keyed, so the group does not remount when the id arrives.

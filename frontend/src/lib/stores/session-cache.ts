@@ -45,8 +45,9 @@ export interface SessionEphemeral {
 	selectedWorktreeBranch: string | null;
 	worktreeMode: 'new' | 'existing';
 	worktreeCreateNewBranch?: boolean;
-	worktreeCheckoutPending?: boolean;
 	worktreeDeleted: boolean;
+	/** Away as picked for this new chat; a part of its draft. */
+	newChatAway?: boolean;
 }
 
 // ─── LRU Cache ───────────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ import {
 	supportCaps
 } from '$lib/stores/support-report.svelte';
 import type { SupportErrorInput } from '$lib/api/support';
+import { openSettings } from '$lib/settings/navigation.svelte';
 import { startFixChat, type FixWithAiError } from './fix-with-ai';
 
 export const SEND_REPORT_LABEL = 'Send report to support';
@@ -48,11 +49,14 @@ export function errorActions(err: FixWithAiError): {
  * cross the wire, so both the live `notification` WS event and the history
  * loaded after a reload rebuild them here, keyed on `category`: an
  * `api_error` that is not a warning gets "Send report to support" (and "Fix
- * with AI" on source checkouts). A warning (a 429) gets none.
+ * with AI" on source checkouts). A warning (a 429) gets none. A browser that
+ * waits for approval gets "Review", which opens Settings > Devices.
  */
 export function serverNotificationActions(
 	n: Pick<ServerNotificationRow, 'category' | 'severity' | 'message' | 'session_id' | 'action'>
 ): { action?: NotificationAction; secondaryAction?: NotificationAction } {
+	if (n.category === 'browser_sign_in')
+		return { action: { label: 'Review', onClick: () => openSettings({ category: 'devices' }) } };
 	if (n.category !== 'api_error' || n.severity === 'warning') return {};
 	const payload = n.action?.payload ?? {};
 	return errorActions({

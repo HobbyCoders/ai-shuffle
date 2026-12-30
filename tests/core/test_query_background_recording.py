@@ -21,7 +21,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.core.provider.events import AssistantMessage, ResultMessage, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
+from app.core.provider.events import AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
 import app.core.query_background as qb
 from app.core.session_pool import SessionState
@@ -623,3 +623,33 @@ async def test_background_turn_keeps_a_generation_result_whole(mock_db):
         await _run("bg-paid")
     shown = [r["payload"]["content_preview"] for r in se.get_events("bg-paid") if r["event_type"] == "tool.result"]
     assert shown == [text]
+
+
+def _batch_with_a_start():
+    partial = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "mirror"}}
+    return [
+        AssistantMessage(content=[ToolUseBlock(id="t1", name="Bash", input={})], model="claude"),
+        StreamEvent(uuid="u1", session_id="s", event=partial),
+        StreamEvent(uuid="u2", session_id="s", event={"type": "tool_started", "tool_use_id": "t1"}),
+        UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="ok", is_error=False)]),
+    ]
+
+
+async def test_background_turn_records_which_call_started(mock_db):
+    sessions_db.create_session("bg-start", "default")
+    pool = StubPool(_fake_state([*_batch_with_a_start(), _result_message()]))
+    with ExitStack() as stack:
+        _bg_patches(stack, pool)
+        await _run("bg-start")
+    assert _types("bg-start") == [
+        "turn.started", "message.user", "tool.use", "tool.started", "tool.result", "turn.completed"]
+
+
+async def test_headless_turn_records_which_call_started():
+    from app.core.query_engine import _record_query_message
+
+    recorder = MagicMock(on_event=AsyncMock())
+    for message in _batch_with_a_start():
+        await _record_query_message(recorder, message)
+    assert [c.args[0]["type"] for c in recorder.on_event.await_args_list] == [
+        "tool_use", "tool_started", "tool_result"]

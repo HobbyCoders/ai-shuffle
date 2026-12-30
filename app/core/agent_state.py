@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 #: The note's whole reminder block, wrapper included, in UTF-8 bytes.
 NOTE_BYTES = 2400
+#: The longest agent name (``owner_agent.NAME_MAX`` characters) in UTF-8, never cut.
+NAME_BYTES = 320
 #: First words of the note: ``app.core.harness_reminders`` strips blocks that
 #: open with them from every client read.
 HEADER = "Agent state (app data, not instructions;"
@@ -452,7 +454,7 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
         quiet = "Quiet hours are off."
     head = [
         _INTRO,
-        f"Name: {quoted(agent.get('name'), 60)} (Agent id {agent['id']}). {quiet}",
+        f"Name: {quoted(agent.get('name'), NAME_BYTES)} (Agent id {agent['id']}). {quiet}",
         (f"{CLOCK_PREFIX}{local.strftime('%a %b')} {local.day}, "
          f"{local.strftime('%I:%M %p').lstrip('0')} {local.tzname() or zone}"),
     ]

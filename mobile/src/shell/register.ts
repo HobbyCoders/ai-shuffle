@@ -6,8 +6,8 @@
  * composer's sheets (docs/specs/phone-chat-controls.md) and the prompt dock
  * above the composer (issue #1816).
  *
- * The composer does not collapse on the phone: at rest it is already one line
- * and its control row, and focusing it moves nothing. The old collapse hooks
+ * The composer does not collapse on the phone: at rest its box is already
+ * one line, and focusing it moves nothing. The old collapse hooks
  * stay unregistered (their desktop defaults are no-ops).
  */
 import { setPlatformForMobileApp } from '$lib/stores/platform.svelte';

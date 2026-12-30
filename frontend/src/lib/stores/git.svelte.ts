@@ -1720,6 +1720,9 @@ export const git = {
 			if (_shallowEqual(diffStats as unknown as Record<string, unknown>, _state.diffStats as unknown as Record<string, unknown>)) return;
 			_update((s) => ({ ...s, diffStats }));
 			_syncToCache({ diffStats });
+			// A listed file was edited again: its name is not new, so the status
+			// poll sees nothing, but its counts in the list are.
+			void git.refreshChangedFiles();
 		} catch (e) {
 			if (controller.signal.aborted) return; // Timeout or manual abort — silently skip
 			if (_loadedKey !== key) return;
@@ -2124,20 +2127,23 @@ function _applyMutationPayload(
 	// Inline payloads are built from git_service.get_status alone and carry no
 	// repository record, so preserve default_branch & friends.
 	const merged = status ? gitApi.mergeStatusRepoMeta(_state.status, status) : null;
+	// It brings no file list, and the polls that follow compare with THIS status,
+	// so they would find nothing new: a clean tree says the list itself, any
+	// other one leaves it owed to the next poll.
+	const changedFiles: gitApi.FileChangeInfo[] | null = merged && !merged.has_changes ? [] : null;
 	const fields: string[] = [];
 	if (merged) fields.push('status');
 	if (diffStats) fields.push('diffStats');
+	if (changedFiles) fields.push('changedFiles');
 	_claimSeq(...fields);
-	_update((s) => ({
-		...s,
+	if (merged && !changedFiles) _pollDetails = 'retry';
+	const patch = {
 		...(merged ? { status: merged } : {}),
 		...(diffStats ? { diffStats } : {}),
-		stale: false
-	}));
-	_syncToCache({
-		...(merged ? { status: merged } : {}),
-		...(diffStats ? { diffStats } : {})
-	});
+		...(changedFiles ? { changedFiles } : {})
+	};
+	_update((s) => ({ ...s, ...patch, stale: false }));
+	_syncToCache(patch);
 }
 
 // ============================================================================
@@ -2173,6 +2179,9 @@ export const githubFeaturesAvailable = createDerived(() => _state.githubAvailabl
  */
 export interface GitSnapshot {
 	contextKey: string | null;
+	/** Project, worktree and worker of a chat's or new chat's checkout. Unlike
+	 *  `contextKey` it stays the same when that checkout changes branch. */
+	checkoutKey: string;
 	status: gitApi.GitStatus | null;
 	branches: gitApi.Branch[];
 	diffStats: gitApi.DiffStats | null;
@@ -2208,6 +2217,7 @@ function _lastKnownPrFor(s: GitState): LastKnownPrView | null {
 
 export const gitSnapshot = createDerived<GitSnapshot>(() => ({
 	contextKey: _state.contextKey,
+	checkoutKey: JSON.stringify([_state.projectId, _state.worktreeId, _state.workerTarget?.workerId ?? 'local', _state.workerTarget?.branch ?? null]),
 	status: _state.status,
 	branches: _state.branches,
 	diffStats: _state.diffStats,

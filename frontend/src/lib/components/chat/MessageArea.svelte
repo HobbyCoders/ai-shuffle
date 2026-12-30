@@ -46,6 +46,7 @@
 	import { TRANSCRIPT_PRESENTATION, TRANSCRIPT_ACTIONS, type TranscriptPresentation, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import TranscriptLoadingSkeleton from './TranscriptLoadingSkeleton.svelte';
 	import { sessionEphemeralCache } from '$lib/stores/session-cache';
+	import { DISCLOSURE_CLOSED, disclosureControl, disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
 	import { createScrollTopPersist, readLeavingScrollTop } from './scroll-top-persist';
 	import { vaultPending } from '$lib/stores/vault';
 	import { proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -68,9 +69,11 @@
 	import AgentMessage from './AgentMessage.svelte';
 	import { clearOfActions } from './clear-of-actions';
 	import AssistantMessage from './AssistantMessage.svelte';
-	import TurnActivity from './TurnActivity.svelte';
+	import TurnActivity, { compactionVisible, THINKING_FRESH_MS } from './TurnActivity.svelte';
+	import { createThoughts } from './thoughts.svelte';
+	import { createTurnClock } from './turn-clock';
 	import TurnNavigator from './TurnNavigator.svelte';
-	import { streamingAnchorId, shouldShowGapIndicator, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
+	import { liveThought, streamingAnchorId, workingLineShown, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
 	import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
 	import {
 		JUMP_TO_LATEST_DELAY_MS,
@@ -81,10 +84,12 @@
 		isScrollUpKey,
 		isUserScrollUpGesture,
 		nextStickToBottom,
+		promptRestOffset,
 		readingAnchorOf,
 		resolveAnchoredRevealDelta,
 		resolveAnchoredTailReserve,
 		resolveCurrentTurnAnchorScrollTop,
+		resolveDisclosureScrollTop,
 		resolveReadingAnchorDelta,
 		type ReadingAnchor,
 		shouldAutoScrollOnChange,
@@ -103,10 +108,13 @@
 	import { HANDOFF_PROGRESS_POLL_MS, progressForEpisode } from '$lib/utils/handoff-progress';
 	import WorkLogGroup from './WorkLogGroup.svelte';
 	import TurnSpeaker from './TurnSpeaker.svelte';
+	import ChatHead from '$lib/components/layout/ChatHead.svelte';
+	import { CHAT_FRAME, type ChatFrame } from '$lib/components/layout/chat-frame.svelte';
 	import {
 		createTranscriptModelBuilder,
 		createLatestTurnKeyTracker,
 		hasLinkedSubagent as hasLinkedSubagentIn,
+		latestTurnKey,
 		type DisplayItem,
 		type TranscriptModel
 	} from '$lib/utils/work-log';
@@ -118,6 +126,8 @@
 		jumpTargetMounted,
 		transcriptItemCost,
 		TRANSCRIPT_CONTENT_BUDGET,
+		pagingLead,
+		rowsAround,
 		classifyTurnEntry,
 		settleSkippedTurns,
 		turnTopsFromVisibility,
@@ -134,7 +144,6 @@
 		deriveUserTurnNavigationItems,
 		isNavigableUserTurn,
 		resolveCurrentTurnIndex,
-		resolveLiveTurnStartedAt,
 		turnAnchorId,
 		needsYouTurnIds
 	} from '$lib/utils/transcript-navigation';
@@ -154,7 +163,7 @@
 	import NotesList from '$lib/components/NotesList.svelte';
 	import { notesFromToolMessage } from '$lib/utils/note-tool';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
-	import { runningToolName } from '$lib/utils/tool-preview';
+	import { callStatus, runningToolName } from '$lib/utils/tool-preview';
 	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import MediaLightbox from './MediaLightbox.svelte';
 	import PendingMessages from './PendingMessages.svelte';
@@ -173,6 +182,10 @@
 	// persistence still address the real incoming session below.
 	const activeSession = getContext<TranscriptPresentation>(TRANSCRIPT_PRESENTATION) ?? liveActiveSession;
 	const transcriptActions = getContext<TranscriptActions>(TRANSCRIPT_ACTIONS);
+	/** The desktop chat has no bar: its title starts the transcript, and small
+	 *  things lie over the transcript's top edge (chat-frame.svelte.ts). */
+	const chatFrame = getContext<ChatFrame | undefined>(CHAT_FRAME);
+	const framed = $derived(!!chatFrame?.active);
 
 	/** Exhaustive keyed identity for every presentation-model variant. */
 	function displayItemKey(item: DisplayItem): string {
@@ -350,7 +363,9 @@
 			scrollToBottom();
 			armSettleIdleTimer();
 		});
-		settleObserver.observe(content);
+		// border-box: the reserve is the column's padding, and the opening scroll
+		// owes its room as much as it does a late row.
+		settleObserver.observe(content, { box: 'border-box' });
 		armSettleIdleTimer();
 	}
 
@@ -432,7 +447,7 @@
 	// synthetic phantom, re-appended by the WS-merge) is skipped so it can't
 	// steal the anchor from a real streaming message; with no real streaming
 	// message it returns -1, letting the phantom render invisibly and the bottom
-	// gap indicator take over. See gap-indicator.ts, and streamingAnchor below.
+	// working line say it. See gap-indicator.ts, and streamingAnchor below.
 
 	// Show the streaming indicator at the bottom of the conversation whenever the
 	// turn is still active (isStreaming) but nothing else is currently signaling
@@ -481,16 +496,10 @@
 	const assistantQuestion = $derived(currentAssistantQuestion($activeSession.pendingPermissions ?? []));
 	const activeApprovalId = $derived(assistantQuestion?.request.request_id ?? null);
 
-	// A request waiting on the owner stands in for the dots while it waits.
 	/** The inline tasks list is on screen: its rule is the line under the turn. */
 	let tasksListShown = $state(false);
-	const showGapIndicator = $derived(
-		!assistantQuestion
-		&& shouldShowGapIndicator(
-			notSentHold.messages,
-			$activeSession.isStreaming,
-			chatPrefs?.showThinkingBlocks !== false
-		)
+	const showWorkingLine = $derived(
+		workingLineShown(notSentHold.messages, $activeSession.isStreaming, !!assistantQuestion)
 	);
 
 	// Launch tool_use ids of background tasks the registry reports as currently
@@ -739,10 +748,63 @@
 	// the session's own queues and prose question.
 	const openSessionId = $derived($activeSession.sessionId);
 	const openRow = $derived(openSessionId ? $sessions.find((s) => s.id === openSessionId) ?? null : null);
-	/** The turn's status line has something to say: working, queued or compacting. */
-	const turnStatusShown = $derived(
-		!!$activeSession.liveCompaction || showGapIndicator || !!openRow?.start_queued
+	/** The moment the status line speaks for, once a second while it is up. It
+	 *  also ends what the line shows only for a while. */
+	let clock = $state(Date.now());
+	/** The compaction that has the line. One that failed gives it back after a few seconds. */
+	const shownCompaction = $derived(
+		$activeSession.liveCompaction && compactionVisible($activeSession.liveCompaction, clock) ? $activeSession.liveCompaction : null
 	);
+	const turnHeld = $derived(!!openRow?.start_queued);
+	/** The turn's status line has something to say: working, queued or compacting. */
+	const turnStatusShown = $derived(!!shownCompaction || showWorkingLine || turnHeld);
+	$effect.pre(() => {
+		if (!turnStatusShown) return;
+		clock = Date.now();
+		const timer = setInterval(() => { clock = Date.now(); }, 1000);
+		return () => clearInterval(timer);
+	});
+
+	// ── The thought the pill speaks for ───────────────────────────────────
+	// While the model thinks, the pill says so and the thought has no row. The
+	// reader opens it there: its row is then drawn just above the pill, and stays
+	// open in that place when the thought ends, so the text being read never goes
+	// away under them. It folds with the rest of the turn once they close it.
+	const streamingThought = $derived(liveThought(projectedMessages, $activeSession.liveThoughtId));
+	const shownThought = $derived(chatPrefs?.showThinkingBlocks !== false ? streamingThought : null);
+	const thoughtReadable = $derived(!!shownThought?.content?.trim());
+	/** Null when the pill says something else: the thought then has a row as usual. */
+	const pillThoughtId = $derived(showWorkingLine && !shownCompaction && !turnHeld ? shownThought?.id ?? null : null);
+	/** An estimate outlives its thought by seconds: not once the answer is being written. */
+	const thinkingEstimate = $derived.by(() => {
+		const live = $activeSession.liveThinking;
+		return live && live.sessionId === $activeSession.sessionId && clock - live.at < THINKING_FRESH_MS &&
+			(streamingThought || !streamingAnchor) ? live : null;
+	});
+	const thinkingNow = $derived(!!shownThought || !!thinkingEstimate);
+	const liveTurnId = $derived($activeSession.liveTurnId);
+	const thoughts = createThoughts({
+		get chat() { return activeSessionId; },
+		get loaded() { return transcriptRender === 'transcript'; },
+		get turn() { return liveTurnId; },
+		get thinking() { return thinkingNow; },
+		get readable() { return thoughtReadable; },
+		get pillThought() { return pillThoughtId; },
+		get expand() { return !!chatPrefs?.thinkingStartExpanded; }
+	});
+	const quietThoughtId = $derived(thoughts.liveOpen ? null : pillThoughtId);
+
+	function thoughtTextId(id: string): string {
+		return `thought-${id}`;
+	}
+	function toggleThoughtRow(id: string, event: MouseEvent) {
+		const open = !thoughts.isOpen(id);
+		const control = disclosureControl(event.currentTarget as HTMLElement);
+		const rows = projectedMessages.map((message) => message.id);
+		thoughts.toggleRow(id, open, rows.indexOf(id) >= rows.indexOf(latestTurnKey(projectedMessages) ?? ''));
+		// Its row can go behind a fold as it closes, and focus with it.
+		if (!open) void tick().then(() => control()?.focus({ preventScroll: true }));
+	}
 	// Each hand-off renders as one row on its first record (handoff-episodes.ts);
 	// later records patch the episode, so only the anchor rows re-read this.
 	// The source worker never sees `moved`: the session row CHANGING to the
@@ -829,6 +891,12 @@
 		if (reading !== null) readingTranscriptKey = displayItemKey(displayItems[reading]);
 		return reading;
 	}
+	/** The rows on screen and close to it, which paging must not take away. */
+	function visibleTranscriptRange(): TranscriptRange | null {
+		if (!containerRef || !chatColumnRef) return null;
+		return rowsAround(chatColumnRef.querySelectorAll<HTMLElement>(':scope > [data-transcript-key]'),
+			containerRef.getBoundingClientRect(), transcriptIndexOfRow);
+	}
 	// One lazy capture when a sheet opens, before its coverage is registered.
 	// Full-screen covers reuse this stable key; no scroll/token observer is added.
 	onMount(() => beforeTranscriptCovered(() => {
@@ -842,7 +910,8 @@
 			? (index) => transcriptItemCost(displayItems[index]) : undefined,
 		budget: TRANSCRIPT_CONTENT_BUDGET,
 		getPinnedRange: pinnedTranscriptRange,
-		getReadingIndex: readingTranscriptIndex
+		getReadingIndex: readingTranscriptIndex,
+		getVisibleRange: visibleTranscriptRange
 	});
 	let selectionBlocksNavigation = $state(false);
 	$effect(() => {
@@ -865,8 +934,7 @@
 	const earlierShown = $derived(mountedStart > 0 || !!$activeSession.olderHistory);
 	/** The turn that ends the transcript, when it is on screen and drawn as
 	 *  runs. It keeps its height while it is last, and the turn's status line
-	 *  ("Working for 12s") is drawn in its action slot, where the running call's
-	 *  row stands while a call runs. */
+	 *  ("Working for 12s") is drawn in its action slot, under its newest row. */
 	const tailWorkLogKey = $derived.by(() => {
 		if (mountedEnd < displayItems.length) return null;
 		const last = displayItems[displayItems.length - 1];
@@ -883,22 +951,42 @@
 	let leadingGap = $state(0);
 	let earlierRowRef = $state<HTMLDivElement | null>(null);
 
-	/** Bring in the turns this chat left out when it opened. True once they are
-	 *  in and the same chat is still on screen. */
-	async function bringOlderTurns(): Promise<boolean> {
+	/** The large title's box. Its height never changes with what it says, and it
+	 *  keeps its room while there are turns above the first mounted row, so
+	 *  neither a new title nor a page of older turns moves the reader. */
+	let headRef = $state<HTMLElement | null>(null);
+	const headHeight = () => headRef?.offsetHeight ?? 0;
+	/** Where a prompt at this place in the transcript rests below the view's top. */
+	function restOffset(anchorTop: number): number {
+		if (!framed) return promptRestOffset(anchorTop);
+		const head = earlierShown ? 0 : headHeight();
+		// The first row follows it after the column's gap.
+		return promptRestOffset(anchorTop, chatFrame!.topRoom, head && head + 32);
+	}
+
+	/** Bring in the page of turns before the ones this chat holds. True once they
+	 *  are in and the same chat is still on screen. */
+	async function bringOlderTurns(automatic = false): Promise<boolean> {
 		const sessionId = $activeSession.sessionId;
 		if (!sessionId || sessionId !== $liveActiveSession.sessionId) return false;
-		if (!(await liveActiveSession.loadFullHistory())) return false;
+		if (!(await liveActiveSession.loadOlderPage({ automatic }))) return false;
 		await tick();
 		return !!containerRef && sessionId === $activeSession.sessionId;
 	}
-	/** Page up once the older turns are in, if the reader still waits at the top. */
-	function pageOlderOnceLoaded(page: () => void) {
+	/** Mount them once they are in, if the reader still waits at the top. A page
+	 *  that shows nothing (all of it folded away) goes on to the one before. */
+	function pageOlderOnceLoaded(automatic: boolean) {
 		if ($activeSession.olderHistory === 'loading') return;
-		void bringOlderTurns().then((loaded) => {
-			if (loaded && mountedStart > 0 && !windowShifting && !shouldAutoScroll &&
-				olderEdgeDistance(containerRef!.scrollTop) < 900) page();
+		void bringOlderTurns(automatic).then((loaded) => {
+			if (loaded && earlierShown && !windowShifting && !shouldAutoScroll &&
+				olderEdgeDistance(containerRef!.scrollTop) < pagingLead(containerRef!.clientHeight)) loadOlderItems(automatic);
 		});
+	}
+	/** With fewer rows than this left above, a reader on the way up will want the
+	 *  page of turns before them: read it now, so they never wait for it. */
+	const OLDER_TURNS_LEAD = 24;
+	function bringOlderTurnsAhead() {
+		if ($activeSession.olderHistory && mountedStart <= OLDER_TURNS_LEAD) pageOlderOnceLoaded(true);
 	}
 
 	/** The saved range, where its rows are now: older turns may have come in
@@ -1085,22 +1173,13 @@
 		});
 	}
 
-	function loadOlderItems() {
+	/** Rows above the first mounted one, with the reader's own staying where they
+	 *  are. Scrolling and "Show earlier messages" do the same thing. */
+	function loadOlderItems(automatic = false) {
 		disengageAutoScroll();
-		if (mountedStart === 0) return pageOlderOnceLoaded(loadOlderItems);
+		if (mountedStart === 0) return pageOlderOnceLoaded(automatic);
 		applyMountedRange(transcriptWindow.loadOlder());
-	}
-	function loadOlderItemsAutomatically() {
-		disengageAutoScroll();
-		if (mountedStart === 0) {
-			// After a failure the button asks again; scrolling does not.
-			if ($activeSession.olderHistory !== 'failed') pageOlderOnceLoaded(loadOlderItemsAutomatically);
-			return;
-		}
-		// Near-edge scrolls (including unmarked browser/layout scrolls) must not
-		// undo a reprice by evicting the dominant reply still in the viewport.
-		// The explicit earlier button above remains free to navigate away.
-		applyMountedRange(transcriptWindow.loadOlder({ preserveReading: true }));
+		bringOlderTurnsAhead();
 	}
 	function loadNewerItems() {
 		applyMountedRange(transcriptWindow.extendNewer());
@@ -1122,7 +1201,7 @@
 	/** What the last run of the effect below saw, to tell when turns were added
 	 *  in FRONT of the ones on screen. */
 	let seenItems: DisplayItem[] = [];
-	let seenWithoutOlder = false;
+	let seenStart: number | null = null;
 	/** Set with that: the added rows are not new messages to follow. */
 	let olderTurnsArrived = false;
 
@@ -1141,12 +1220,12 @@
 		const items = displayItems;
 		const count = items.length;
 		const streaming = $activeSession.isStreaming;
-		const withoutOlder = !!$activeSession.olderHistory;
+		const historyStart = $activeSession.historyStart ?? null;
 		untrack(() => {
 			const isNewSession = sessionKey !== windowSessionKey;
-			const added = !isNewSession && seenWithoutOlder && !withoutOlder ? itemsAddedInFront(seenItems) : 0;
+			const added = !isNewSession && seenStart !== null && (historyStart ?? 0) < seenStart ? itemsAddedInFront(seenItems) : 0;
 			seenItems = items;
-			seenWithoutOlder = withoutOlder;
+			seenStart = historyStart;
 			if (added > 0) {
 				// The older turns of a long chat came in above. The mounted rows are
 				// the same keyed DOM under new indices, so nothing on screen moves.
@@ -1181,11 +1260,12 @@
 	let settleSessionId: string | null | undefined = undefined;
 	let wasLatestTurnUnsettled = false;
 
-	// Anchored to the prompt that OPENED the live turn: a message steered into a
-	// turn already running must not restart its clock.
-	const liveTurnStartedAt = $derived.by(() => {
+	// Working time since the owner's last message: neither a wake nor a message
+	// steered into the running turn restarts it (turn-clock.ts).
+	const turnClock = createTurnClock();
+	const turnElapsedAt = $derived.by(() => {
 		if (!$activeSession.isStreaming) return null;
-		return resolveLiveTurnStartedAt($activeSession.messages, $activeSession.liveTurnId);
+		return turnClock($activeSession.messages, openRow, $activeSession.liveTurnId);
 	});
 
 	// ── Turn tracking (PERFORMANCE_REVIEW §3.2 R12) ────────────────────────
@@ -1331,15 +1411,17 @@
 			const anchorTop = containerRef.scrollTop + anchorBox.top - containerBox.top;
 			const contentEnd = transcriptContentEnd();
 			const desired = resolveAnchoredTailReserve({
-				clientHeight: containerRef.clientHeight,
-				contentAfterAnchor: Math.max(0, contentEnd - anchorTop)
+				clientHeight: containerRef.clientHeight - roomUnderReserve(),
+				contentAfterAnchor: Math.max(0, contentEnd - anchorTop),
+				anchorOffset: restOffset(anchorTop)
 			}) + tailControlsExtent();
 			if (desired > Math.max(tailReservePx, latestTurnTailPx)) {
 				latestTurnTailPx = desired;
 				needsNewestTickRoom = true;
 			}
 		}
-		const top = containerRef.scrollTop + anchorBox.top - containerBox.top - 24;
+		const turnTop = containerRef.scrollTop + anchorBox.top - containerBox.top;
+		const top = turnTop - (framed ? restOffset(turnTop) : 24);
 		const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		const applyScroll = () => {
 			containerRef?.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? 'auto' : 'smooth' });
@@ -1351,7 +1433,8 @@
 	/** The rail asked for a turn before the first one it shows. */
 	async function navigateToOlderTurn(first: boolean) {
 		const from = turnNavigationItems[0]?.id;
-		if (!(await bringOlderTurns())) return;
+		if (first ? !(await liveActiveSession.loadFullHistory()) : !(await bringOlderTurns())) return;
+		await tick();
 		const index = turnNavigationItems.findIndex((item) => item.id === from);
 		await navigateToTurn(first ? 0 : Math.max(0, index - 1));
 	}
@@ -1596,6 +1679,11 @@
 		return Math.max(0, containerRef.clientHeight - floor - errorHeight);
 	}
 
+	/** What the column's padding adds under the reserve: the safe-area inset and call room. */
+	function roomUnderReserve(): number {
+		return tailSpacerRef ? parseFloat(getComputedStyle(tailSpacerRef).scrollMarginBottom) || 0 : 0;
+	}
+
 	function rowGapPx(): number {
 		return chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).rowGap) || 0 : 0;
 	}
@@ -1610,7 +1698,7 @@
 		if (!containerRef) return 0;
 		// Call room stays held after hangup so the transcript does not move.
 		// Use that same room for both control placement and the followed edge.
-		const callRoom = chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).getPropertyValue('--call-dock-reserve')) || 0 : 0;
+		const callRoom = callRoomPx();
 		// An error-owned slot with no bubble left is not a visible control.
 		const emptySlot = !!tailQueueSlotPx && !handoffSlotPx && !tailControlsRef?.querySelector('.pending-messages')?.firstElementChild;
 		const controls = [tailControlsRef, tailErrorRef].filter((el): el is HTMLDivElement =>
@@ -1623,9 +1711,18 @@
 				+ (el === tailErrorRef ? tailErrorOffsetPx : 0))) + MIN_TRANSCRIPT_TAIL_RESERVE + callRoom;
 			return containerRef.scrollTop + end - containerRef.getBoundingClientRect().top;
 		}
-		// Keep prose (and the working line in its existing 24px tail) above
-		// the held call room, without changing the zero-room follow coordinates.
+		return proseFollowEnd();
+	}
+
+	/** Keep prose (and the working line in its existing 24px tail) above the
+	 * held call room, without changing the zero-room follow coordinates. */
+	function proseFollowEnd(): number {
+		const callRoom = callRoomPx();
 		return transcriptContentEnd() + (callRoom > 0 ? callRoom + MIN_TRANSCRIPT_TAIL_RESERVE : 0);
+	}
+
+	function callRoomPx(): number {
+		return chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).getPropertyValue('--call-dock-reserve')) || 0 : 0;
 	}
 
 	/**
@@ -1649,8 +1746,9 @@
 	 * scrollTop. It may grow freely. The floor is read from painted geometry, not
 	 * from any remembered share, so repeated passes over one layout cannot give the
 	 * same room up twice. Once following resumes, the plain followed value applies.
-	 * Like the followed floor it counts from the prose end, so the safe-area inset
-	 * and call room the padding adds come on top: it can over-hold, never under.
+	 * Both floors leave out the safe-area inset and call room, which the padding
+	 * adds under the reserve. Counting that room as reserve let a follower scroll
+	 * into it and be owed it again, one inset further down on every pass.
 	 * A zero-height pane has no view to measure, so it holds the applied reserve.
 	 */
 	function readingFloorReserve(): number {
@@ -1664,7 +1762,7 @@
 		const owedEnd = shouldAutoScroll
 			? followedViewportEnd - Math.max(0, followedProseEnd - proseEnd)
 			: Math.max(containerRef.scrollTop, restoring) + containerRef.clientHeight;
-		return Math.max(0, owedEnd - reserveStart);
+		return Math.max(0, owedEnd - reserveStart - roomUnderReserve());
 	}
 
 	/**
@@ -1713,9 +1811,15 @@
 		const anchorTop = containerRef.scrollTop + anchor.getBoundingClientRect().top - containerBox.top;
 		const contentEnd = transcriptContentEnd();
 		const contentAfterAnchor = Math.max(0, contentEnd - anchorTop);
+		// As in refreshLatestTurnTailReserve: a clamp that the reserve is about to
+		// grow back under must not read as the reader moving up (followGrowthNow).
+		// lastKnownScrollTop stays: it is the place to restore (beforeShrink).
+		const clamped = followerClamp();
+		if (clamped) lastScrollMetrics = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
-			clientHeight: containerRef.clientHeight,
-			contentAfterAnchor
+			clientHeight: containerRef.clientHeight - roomUnderReserve(),
+			contentAfterAnchor,
+			anchorOffset: restOffset(anchorTop)
 		}) + tailControlsExtent());
 		// Once this anchor has measured, a passive reserve measured before it (a
 		// taller queue, say) has no owner left to shrink it.
@@ -1725,7 +1829,7 @@
 			|| maintainedWindowVersion !== windowShiftVersion || windowShifting) return;
 
 		if (initial) {
-			setProgrammaticScrollTop(resolveCurrentTurnAnchorScrollTop(anchorTop));
+			setProgrammaticScrollTop(resolveCurrentTurnAnchorScrollTop(anchorTop, restOffset(anchorTop)));
 		} else {
 			// A tail control can leave before its replacement arrives (queue,
 			// error, Stop). Give back its room and undo any browser clamp in this
@@ -1760,6 +1864,15 @@
 		// Error row (#1341) still leaves that slot docked at the bottom.
 		if (restingOnNotSentRows(notSentHold.messages) && !$activeSession.error) return;
 		if (!currentTurnAnchorId && !shouldAutoScroll) return;
+		// The transcript moved up and nothing in it changed size: the reader did
+		// that (Tab to a button above, find in page), and its scroll event is still
+		// to come. Following now would undo the move before anything saw it.
+		const metrics = readScrollMetrics();
+		if (metrics && lastScrollMetrics && !windowShifting && !pendingScrollToBottom &&
+			!nextStickToBottom(true, lastScrollMetrics, metrics)) {
+			readerMoved = true; // handleScroll saves the place and pages for it.
+			return disengageAutoScroll();
+		}
 		const contentEnd = renderedFollowEnd();
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
@@ -1824,8 +1937,9 @@
 				+ (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
 		}
 		return Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
-			clientHeight: containerRef.clientHeight,
-			contentAfterAnchor: Math.max(0, contentEnd - anchorTop - removedHeight)
+			clientHeight: containerRef.clientHeight - roomUnderReserve(),
+			contentAfterAnchor: Math.max(0, contentEnd - anchorTop - removedHeight),
+			anchorOffset: restOffset(anchorTop)
 		}) + tailControlsExtent());
 	}
 
@@ -1833,13 +1947,19 @@
 		// Content that shrank may have clamped a follower to the new bottom. Take
 		// that as the baseline before the reserve grows back under it, or the
 		// clamp's own scroll event would read as the reader moving up.
-		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
-		if (metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1) {
-			lastKnownScrollTop = metrics.scrollTop;
-			lastScrollMetrics = metrics;
+		const clamped = followerClamp();
+		if (clamped) {
+			lastKnownScrollTop = clamped.scrollTop;
+			lastScrollMetrics = clamped;
 		}
 		const tail = latestTurnTailNow();
 		if (tail !== null && tail !== latestTurnTailPx) latestTurnTailPx = tail;
+	}
+
+	/** Where shrinking content left a follower: at the new bottom, above their place. */
+	function followerClamp(): ScrollMetrics | null {
+		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
+		return metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1 ? metrics : null;
 	}
 
 	function scheduleLatestTurnTailRefresh() {
@@ -1922,6 +2042,16 @@
 		}));
 	}
 
+	/** The end of the transcript as laid out. A row drawn below its place (a
+	 *  glide's transform) stretches scrollHeight for as long as it plays; going
+	 *  to the bottom then left the reader on blank space, which the floors kept. */
+	function transcriptEnd(): number {
+		if (!containerRef) return 0;
+		if (!chatColumnRef) return containerRef.scrollHeight;
+		const end = containerRef.scrollTop + chatColumnRef.getBoundingClientRect().bottom - containerRef.getBoundingClientRect().top;
+		return Math.min(containerRef.scrollHeight, Math.ceil(end));
+	}
+
 	function scrollToBottom() {
 		// Deferred mount/resize/settle callbacks may outlive the user's release.
 		if (selectionBlocksNavigation || (!shouldAutoScroll && !pendingScrollToBottom)) return;
@@ -1939,7 +2069,7 @@
 			const staleTail = tailNow === null
 				? 0
 				: Math.max(0, Math.max(tailReservePx, latestTurnTailPx) - Math.max(tailReservePx, tailNow));
-			containerRef.scrollTop = containerRef.scrollHeight - containerRef.clientHeight - staleTail;
+			containerRef.scrollTop = transcriptEnd() - containerRef.clientHeight - staleTail;
 			lastKnownScrollTop = containerRef.scrollTop;
 			// Refresh the scroll-direction baseline so a later genuine user scroll
 			// is measured against where WE left the viewport (the bottom), not a
@@ -2091,12 +2221,13 @@
 	// Retained space is outside the mounted history. Reader paging approaches
 	// that content edge, not document zero; use it for scroll and intent fallbacks.
 	function olderEdgeDistance(scrollTop: number) {
-		return scrollTop - leadingGap;
+		return scrollTop - leadingGap - headHeight();
 	}
 
 	// Scrollbar drags, scroll keys and middle-click autoscroll emit no wheel or
-	// touch event. Note that one is in progress, so handleScroll can tell the
-	// upward move it makes from our own scrolling and layout.
+	// touch event, and one over an open thought may only scroll its box. Note that
+	// one is in progress, so handleScroll can tell the upward move it makes from
+	// our own scrolling and layout.
 	let pointerScrolling = false;
 	let keyScrollingUntil = 0;
 	/** An upward move by the reader that the next scroll frame still has to handle. */
@@ -2105,6 +2236,16 @@
 	const KEY_SCROLL_MS = 1000;
 	function readerIsScrolling(): boolean {
 		return pointerScrolling || performance.now() < keyScrollingUntil;
+	}
+	/**
+	 * An open thought scrolls inside its own box, and scrolling up in there is not
+	 * leaving the end of the chat. Past its top the browser moves the chat instead,
+	 * at once or with the next gesture: handleScroll sees that move, as for a key.
+	 */
+	function overOpenThought(target: EventTarget | null): boolean {
+		if (!(target instanceof Element) || !target.closest('.thinking-content.boxed')) return false;
+		keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
+		return true;
 	}
 	$effect(() => {
 		if (!isMounted) return;
@@ -2186,10 +2327,11 @@
 			// anchor restoration or a rail jump.
 			if (!windowShifting && Date.now() >= manualNavigationReleaseUntil) {
 				const previousTop = lastScrollMetrics?.scrollTop ?? currentScrollTop;
-				if (currentScrollTop < previousTop && earlierShown && olderEdgeDistance(currentScrollTop) < 900) {
-					loadOlderItemsAutomatically();
+				const lead = pagingLead(containerRef.clientHeight);
+				if (currentScrollTop < previousTop && earlierShown && olderEdgeDistance(currentScrollTop) < lead) {
+					loadOlderItems(true);
 				} else if (currentScrollTop > previousTop && mountedEnd < displayItems.length &&
-					containerRef.scrollHeight - currentScrollTop - containerRef.clientHeight < 900) {
+					containerRef.scrollHeight - currentScrollTop - containerRef.clientHeight < lead) {
 					loadNewerItems();
 				}
 			}
@@ -2200,6 +2342,8 @@
 			// per frame: every write publishes a new active-session object to all
 			// of its subscribers (#1282). Restores read the cache above first.
 			scrollTopPersist.schedule(cacheKey, currentScrollTop);
+			// The reader has moved on from where the pill took them.
+			if (pillReveal?.sessionId === $activeSession.sessionId) pillReveal = null;
 
 			// Decide the next stick-to-bottom flag via the pure, unit-tested helper.
 			// It enables when the user is at/near the bottom, disables on a
@@ -2291,10 +2435,11 @@
 	// Wheel/trackpad: an upward wheel is an unambiguous intent to read earlier
 	// content. Passive — we never preventDefault, just observe direction.
 	function handleWheel(e: WheelEvent) {
+		if (overOpenThought(e.target)) return;
 		if (isUserScrollUpGesture(e.deltaY, 0)) disengageAutoScroll();
 		// At the boundary the browser cannot emit another scroll event. This
 		// also covers a gesture arriving during the last programmatic frame.
-		if (e.deltaY < 0 && containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItemsAutomatically();
+		if (e.deltaY < 0 && containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItems(true);
 	}
 
 	// Touch: accumulate downward travel from the gesture's lowest clientY.
@@ -2308,9 +2453,10 @@
 		const y = e.touches[0]?.clientY ?? touchLastY;
 		const touchDeltaY = y - touchLastY; // finger moved down (>0) ⇒ scrolling up
 		touchLastY = Math.min(touchLastY, y);
+		if (overOpenThought(e.target)) return;
 		if (isUserScrollUpGesture(0, touchDeltaY)) {
 			disengageAutoScroll();
-			if (containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItemsAutomatically();
+			if (containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItems(true);
 			touchLastY = y;
 		}
 	}
@@ -2364,6 +2510,243 @@
 			});
 		});
 	}
+
+	// Any row the reader opens or closes (reader-disclosure.ts). Opening one
+	// releases following, like a fold, and the row stays where it was pressed.
+	// Closing one gives its room back: without this the reading floor owed the
+	// closed row's height to a reader who had scrolled into it, and left the
+	// chat resting on blank space with the latest prompt out of place.
+	let readerDisclosure: {
+		toggle: HTMLElement; log: HTMLElement | null; edge: () => number | null; edgeAt: number; wasOpen: boolean;
+		pastPrompt: boolean; sessionId: string | null; version: number;
+	} | null = null;
+	/** The chat was following when a disclosure released it; closing back at the end resumes. */
+	let followedBeforeDisclosure: { sessionId: string | null } | null = null;
+
+	function latestPromptTop(): number | null {
+		const id = transcript.latestUserTurnId;
+		const prompt = id ? document.getElementById(turnAnchorId(id)) : null;
+		if (!prompt || !containerRef?.contains(prompt)) return null;
+		return containerRef.scrollTop + prompt.getBoundingClientRect().top - containerRef.getBoundingClientRect().top;
+	}
+
+	/** Before the row changes: where the toggle is, and whether the reader was following. */
+	function noteReaderDisclosure(event: MouseEvent) {
+		const toggle = containerRef && disclosureToggle(event.target, containerRef);
+		const sessionId = $activeSession.sessionId;
+		if (!containerRef || !toggle || sessionId !== $liveActiveSession.sessionId ||
+			(transcriptActions && !transcriptActions.isCurrent(sessionId))) return;
+		const promptTop = latestPromptTop();
+		// A pill off the screen whose thought is below the view, too: nothing the
+		// reader sees moves as it closes, so there is no edge to hold.
+		const thought = toggle.matches('.open-thought') && document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+		const below = thought && thought.getBoundingClientRect().top >= containerRef.getBoundingClientRect().bottom;
+		const edge = below ? () => null : disclosureEdge(toggle);
+		const noted = readerDisclosure = {
+			toggle, log: toggle.closest<HTMLElement>('.worklog'), wasOpen: disclosureOpen(toggle),
+			edge, edgeAt: edge() ?? 0,
+			pastPrompt: promptTop !== null && containerRef.scrollTop >= resolveCurrentTurnAnchorScrollTop(promptTop, restOffset(promptTop)) - 1,
+			sessionId, version: windowShiftVersion
+		};
+		// The running-tasks row below the transcript is a control: opening it
+		// keeps the follower, whose view shows the list as it grows. So is the
+		// pill, which opens a thought that is still growing.
+		if (toggle.closest('[data-transcript-key]') && !toggle.closest('.action-slot')) {
+			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
+			disengageAutoScroll();
+		}
+		// The change lands before the next paint; a click that changed nothing expires.
+		requestAnimationFrame(() => requestAnimationFrame(() => { if (readerDisclosure === noted) readerDisclosure = null; }));
+	}
+
+	/** In the commit that opened or closed the row. True once it has taken the pass over. */
+	function settleReaderDisclosure(): boolean {
+		const noted = readerDisclosure;
+		if (!noted || !containerRef || (noted.toggle.isConnected && disclosureOpen(noted.toggle) === noted.wasOpen)) return false;
+		readerDisclosure = null;
+		if (noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion) return false;
+		if (noted.wasOpen) {
+			followedViewportEnd = followedProseEnd = 0;
+			noted.log?.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
+		}
+		// A follower (the running-tasks row) is placed by the ordinary pass.
+		if (shouldAutoScroll || currentTurnAnchorId) return false;
+		void placeAfterDisclosure(noted);
+		return true;
+	}
+
+	/**
+	 * Following again would show the reader nothing new. Docked bubbles and an
+	 * error end their own margin past the reveal, so with them the test is that
+	 * they are in view where they are drawn, not where the reply leaves room: a
+	 * reader who moved up has them below the fold and stays put.
+	 */
+	function nothingLeftToReveal(): boolean {
+		const metrics = readScrollMetrics();
+		if (!metrics) return false;
+		return distanceFromBottom(metrics) <= 1 ||
+			resolveAnchoredRevealDelta(metrics.scrollTop, metrics.clientHeight, renderedFollowEnd()) <= 1 ||
+			(tailControlsExtent() > 0 &&
+				renderedFollowEnd() - MIN_TRANSCRIPT_TAIL_RESERVE <= metrics.scrollTop + metrics.clientHeight + 1);
+	}
+
+	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
+		if (!containerRef) return;
+		const promptTop = latestPromptTop();
+		const top = resolveDisclosureScrollTop({
+			scrollTop: containerRef.scrollTop,
+			edgeShift: (noted.edge() ?? noted.edgeAt) - noted.edgeAt,
+			closed: noted.wasOpen,
+			clientHeight: containerRef.clientHeight,
+			contentEnd: proseFollowEnd(),
+			promptTop,
+			pastPrompt: noted.pastPrompt,
+			anchorOffset: promptTop === null ? undefined : restOffset(promptTop)
+		});
+		// The reserve owes a reader their view, so move them off the closed row's
+		// room before it is measured.
+		if (top < containerRef.scrollTop) setProgrammaticScrollTop(top);
+		const tail = latestTurnTailNow();
+		if (tail !== null) latestTurnTailPx = tail;
+		await tick();
+		if (!containerRef || noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion || windowShifting) return;
+		setProgrammaticScrollTop(top);
+		if (noted.wasOpen && followedBeforeDisclosure?.sessionId === noted.sessionId && nothingLeftToReveal() &&
+			mountedEnd >= displayItems.length && pinnedTranscriptRange() === null) {
+			followedBeforeDisclosure = null;
+			shouldAutoScroll = true;
+		}
+		saveOwnMove();
+		updateJumpToLatestVisibility();
+		updateCurrentTurnIndex();
+	}
+
+	/** Our own move: handleScroll does not save it, and the old place belongs to another view. */
+	function saveOwnMove() {
+		if (!containerRef) return;
+		const cacheKey = $activeSession.sessionId ?? 'new';
+		scrollPositionCache.set(cacheKey, containerRef.scrollTop);
+		scrollTopPersist.schedule(cacheKey, containerRef.scrollTop);
+		scheduleReadingAnchorCapture();
+	}
+
+	/** How much of an element the reader can see. */
+	function heightInView(element: Element | null | undefined): number {
+		if (!element || !containerRef) return 0;
+		const view = containerRef.getBoundingClientRect(), box = element.getBoundingClientRect();
+		return Math.max(0, Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top));
+	}
+
+	/** Where the pill took the reader, until they scroll by hand; `followed`: away from the live edge. */
+	let pillReveal: { sessionId: string | null; id: string; followed: boolean } | null = null;
+
+	/**
+	 * The pill opens the thought where it ran. Rows that landed behind it since (a
+	 * long post of another agent) can have pushed that off the screen: opening it
+	 * then goes to the text, and closing it from there comes back to the pill, and
+	 * to following if that is what the reader did.
+	 */
+	async function toggleLiveThought(event: MouseEvent) {
+		const id = pillThoughtId;
+		if (!id) return;
+		const pill = event.currentTarget as HTMLElement;
+		const sessionId = $activeSession.sessionId;
+		thoughts.toggleLive();
+		const opened = thoughts.liveOpen;
+		await tick();
+		if (opened && !document.getElementById(thoughtTextId(id))) {
+			// Outside the slice of a long run the reader has paged: mount it there.
+			// Only once, or the run would open again when this thought folds.
+			revealedTurnId = id;
+			await tick();
+			revealedTurnId = null;
+		}
+		// Once the passes this set off have placed the rows, before the next paint.
+		requestAnimationFrame(() => {
+			if (!containerRef || sessionId !== $activeSession.sessionId) return;
+			if (!opened) {
+				const from = pillReveal;
+				pillReveal = null;
+				if (from?.sessionId === sessionId && from.id === id && (from.followed || !heightInView(pill))) jumpToLatest();
+				return;
+			}
+			const text = document.getElementById(thoughtTextId(id));
+			if (!text) return;
+			const view = containerRef.getBoundingClientRect(), box = text.getBoundingClientRect();
+			if (heightInView(text) >= Math.min(box.height, view.height) / 2) return;
+			pillReveal = { sessionId, id, followed: shouldAutoScroll };
+			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
+			disengageAutoScroll();
+			setProgrammaticScrollTop(containerRef.scrollTop + box.top - view.top - 16 - (framed ? chatFrame!.topRoom : 0));
+			saveOwnMove();
+		});
+	}
+
+	// A thought opened from the pill is being read. When it ends it becomes a row
+	// the reader opened, so it releases following as any other does. And while
+	// they do not follow, the text in view stays where it is as headers arrive and
+	// rows around it fold.
+	const streamingThoughtId = $derived(streamingThought?.id ?? null);
+	/** The thought of the last pass and its chat: ending is a change within one chat, whatever the pill says. */
+	let lastThought: { chat: string | null | undefined; id: string } | null = null;
+	let thoughtPlace: { text: HTMLElement; top: number } | null = null;
+	$effect.pre(() => {
+		void displayItems;
+		const chat = activeSessionId;
+		const id = streamingThoughtId;
+		untrack(() => {
+			const was = lastThought;
+			lastThought = id ? { chat, id } : null;
+			thoughtPlace = null;
+			// A dropped connection takes its thought back: that one did not end.
+			const ended = was && was.chat === chat && was.id !== id && thoughts.isRead(was.id) &&
+				!!liveThought(projectedMessages, was.id);
+			const container = containerRef;
+			if (!container || (shouldAutoScroll && !ended)) return;
+			const inView = (text: HTMLElement | null) => heightInView(text) > 0;
+			const endedText = ended ? document.getElementById(thoughtTextId(was.id)) : null;
+			const reading = inView(endedText) ? endedText : null;
+			if (reading) {
+				if (shouldAutoScroll) followedBeforeDisclosure = { sessionId: $activeSession.sessionId };
+				disengageAutoScroll();
+			}
+			if (shouldAutoScroll) return;
+			const text = reading ?? [...container.querySelectorAll<HTMLElement>('.thinking-content.boxed')].find(inView);
+			if (text) thoughtPlace = { text, top: text.getBoundingClientRect().top };
+		});
+	});
+	$effect(() => {
+		void displayItems;
+		void streamingThoughtId;
+		untrack(() => {
+			const place = thoughtPlace;
+			thoughtPlace = null;
+			if (!place) return;
+			// A dropped connection took back a thought that had ended: nothing is left to hold.
+			if (!place.text.isConnected && followedBeforeDisclosure?.sessionId === $activeSession.sessionId &&
+				!projectedMessages.some((message) => thoughtTextId(message.id) === place.text.id)) {
+				followedBeforeDisclosure = null;
+				shouldAutoScroll = true;
+				return;
+			}
+			const hold = () => {
+				if (!place.text.isConnected || !containerRef || shouldAutoScroll || currentTurnAnchorId) return;
+				const shift = place.text.getBoundingClientRect().top - place.top;
+				if (Math.abs(shift) >= 1) setProgrammaticScrollTop(containerRef.scrollTop + shift);
+			};
+			hold();
+			// Again once the height a work log holds has settled, before the next paint.
+			void tick().then(hold);
+		});
+	});
+
+	$effect(() => {
+		const el = containerRef;
+		if (!el) return;
+		// Capture: before the row's own handler, wherever Svelte delegates it.
+		el.addEventListener('click', noteReaderDisclosure, true);
+		return () => el.removeEventListener('click', noteReaderDisclosure, true);
+	});
 
 	// Restore scroll position only on mount - not on every reactive update
 	onMount(() => {
@@ -2580,12 +2963,17 @@
 		// settling it is layout work against nothing, and pendingScrollToBottom
 		// already guarantees a settle once the transcript lands (S11). Sessions
 		// whose transcript is already in the store still settle immediately.
-		tick().then(() => {
+		tick().then(async () => {
 			if (!containerRef) return;
 			const state = $activeSession;
 			if (state.isLoadingSession || state.isRestoringSession || state.messages.length === 0) {
 				return;
 			}
+			// The reserve still fits the chat just left. Size it for this one first,
+			// or the chat opens above its bottom and hops down a frame later.
+			refreshLatestTurnTailReserve();
+			await tick();
+			if (!containerRef || $activeSession.sessionId !== currentId) return;
 			scrollToBottomUntilStable();
 			scheduleLatestTurnTailRefresh();
 		});
@@ -2730,6 +3118,8 @@
 	// its blank back itself, after its paint.
 	$effect(() => {
 		if (!shouldAutoScroll) return;
+		// Following again on its own ends what an open row had put on hold.
+		followedBeforeDisclosure = null;
 		untrack(() => {
 			if (handoffSlotPx) return;
 			if (currentTurnAnchorId) scheduleCurrentTurnAnchorMaintenance();
@@ -2858,7 +3248,7 @@
 	$effect(() => {
 		if (!chatColumnRef) return;
 		const observer = new MutationObserver(() => {
-			if (windowShifting) return;
+			if (windowShifting || settleReaderDisclosure()) return;
 			// Size controls for scrolled-up readers too, without moving them.
 			if (!currentTurnAnchorId) refreshLatestTurnTailReserve();
 			if (!shouldAutoScroll) return;
@@ -2905,24 +3295,13 @@
 		};
 	});
 
-	// Keep the bottom gap indicator in view when it appears.
-	//
-	// The gap dots render BELOW the last message, and they appear on transitions
-	// the content-scroll effect does NOT track as a "content change" — most often a
-	// tail tool flipping running→complete (its toolInput, the tracked signal, is
-	// unchanged; toolStatus is not tracked) or a trailing empty phantom clearing.
-	// So no scrollToBottom() fires for that transition and the freshly-shown dots
-	// land ~one indicator-height below the fold: they ARE in the DOM but sit just
-	// past the viewport bottom (captured live as ~30px short of true bottom). A
-	// page refresh re-pins to the true bottom, which is why "refresh brings the
-	// indicator back" — the dots were never missing, just off-screen.
-	//
-	// When the indicator is showing and we're still stuck to the bottom, pin across
-	// two frames (the activity pill can lay out a frame late) so its
-	// full height is revealed. Gated on shouldAutoScroll so a user who scrolled up
-	// to read is not yanked back down.
+	// Keep the working line in view when it appears. It stands below the last
+	// message and is no content change, so the content-scroll effect does not
+	// follow it and it would land just past the viewport's end. While following,
+	// pin across two frames: the pill can lay out a frame late. A reader who
+	// scrolled up is left where they are.
 	$effect(() => {
-		if (!showGapIndicator || !containerRef || !isMounted) return;
+		if (!showWorkingLine || !containerRef || !isMounted) return;
 		if (!shouldAutoScroll) return;
 		if (currentTurnAnchorId) {
 			tick().then(() => scheduleCurrentTurnAnchorMaintenance());
@@ -3121,7 +3500,20 @@
 			if (wasPending) {
 				// Session switch: use aggressive scroll that retries until DOM is stable.
 				// Large content (tables, code blocks) may take multiple frames to render.
-				tick().then(() => scrollToBottomUntilStable());
+				tick().then(async () => {
+					// A desktop prompt can shrink the pane before this row lands and
+					// before the pane's own resize is seen. The room below is still the
+					// taller pane's then, and its bottom is blank: fit it first.
+					if (!platform.isMobile && containerRef) {
+						followPaneHeight();
+						// It misses a shrink that a scroll event measured before it.
+						followedViewportEnd = Math.min(followedViewportEnd, containerRef.scrollTop + containerRef.clientHeight);
+						if (currentTurnAnchorId) await maintainCurrentTurnAnchor();
+						else refreshLatestTurnTailReserve();
+						await tick();
+					}
+					scrollToBottomUntilStable();
+				});
 			} else if (newUserMessage) {
 				// The newly-sent prompt owns a stable top anchor. Its responsive tail
 				// reserve leaves the response room to grow beneath it.
@@ -3202,6 +3594,7 @@
 	aria-label="Conversation messages"
 	aria-busy={$activeSession.isStreaming}
 	class="msg-scroll flex-1 overflow-y-auto overscroll-contain"
+	class:framed
 	style:overflow-anchor={shouldAutoScroll ? 'none' : 'auto'}
 >
 	{#if transcriptRender === 'skeleton'}
@@ -3250,12 +3643,16 @@
 			style:--transcript-tail-reserve={`calc(${Math.max(tailReservePx, latestTurnTailPx)}px + env(safe-area-inset-bottom, 0px) + var(--call-dock-reserve, 0px))`}
 			style:padding-bottom="var(--transcript-tail-reserve)"
 		>
+			{#if framed}
+				<ChatHead frame={chatFrame!} sessionId={$activeSession.sessionId ?? null} title={$activeSession.title}
+					atStart={!earlierShown} bind:element={headRef} />
+			{/if}
 			<!-- Measure out of flow before the first eviction; expose the same paging
 			     control once older rows exist, without changing the retained origin. -->
 			<div class="earlier-row" class:earlier-measure={!earlierShown} bind:this={earlierRowRef}
 				inert={!earlierShown} aria-hidden={!earlierShown}
 				style:margin-top={leadingGap ? `${leadingGap}px` : undefined}>
-				<button type="button" class="earlier-button" onclick={loadOlderItems}>
+				<button type="button" class="earlier-button" onclick={() => loadOlderItems()}>
 					<span aria-live="polite">{mountedStart > 0 ? 'Show earlier messages'
 						: $activeSession.olderHistory === 'loading' ? 'Loading earlier messages…'
 						: $activeSession.olderHistory === 'failed' ? 'Could not load earlier messages. Try again'
@@ -3269,6 +3666,7 @@
 					data-transcript-index={mountedStart + i}
 					data-transcript-key={displayItemKey(item)}
 					data-ui-row={item.kind === 'message' ? item.message.id || undefined : displayItemKey(item)}
+					hidden={item.kind === 'message' && !!quietThoughtId && item.message.id === quietThoughtId}
 					use:observeTurnAnchor
 					use:arrive={item.kind === 'message' && item.message.role === 'user' ? item.message.content : null}
 					id={item.kind === 'message' && item.message.id && isNavigableUserTurn(item.message) ? turnAnchorId(item.message.id) : undefined}
@@ -3297,6 +3695,8 @@
 						holdHeight={displayItemKey(item) === tailWorkLogKey}
 						activity={turnStatus}
 						activityShown={displayItemKey(item) === tailWorkLogKey && turnStatusShown}
+						quietRowId={quietThoughtId}
+						keepsThought={thoughts.keeps}
 						{observeTurnAnchor}
 					/>
 				{:else if item.kind === 'system_group'}
@@ -3317,38 +3717,31 @@
 
 			<!-- The turn's status line. It has one place at a time, and none of them
 			     comes and goes as a row of its own:
-			     - in the last turn's action slot, where the running call's row
-			       stands while a call runs;
+			     - in the last turn's action slot, under its newest row;
 			     - with no such turn on screen, above the tasks list's rule, in room
 			       the list keeps whether or not the line shows;
 			     - with neither, in the trailing breathing room, out of flow. -->
-			{#snippet workingLine()}
-				{#if showGapIndicator || openRow?.start_queued}
-					<TurnActivity
-						startedAt={liveTurnStartedAt}
-						queued={!!openRow?.start_queued}
-						thinking={$activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}					/>
-				{/if}
-			{/snippet}
 			{#snippet turnStatus()}
-				{#if $activeSession.liveCompaction}
+				{#if turnStatusShown}
 					<TurnActivity
-						startedAt={liveTurnStartedAt}
-						compaction={$activeSession.liveCompaction ?? null}
-						working={showGapIndicator}					/>
-				{:else}
-					{@render workingLine()}
+						now={clock}
+						elapsedAt={turnElapsedAt}
+						compaction={shownCompaction}
+						queued={turnHeld}
+						thinking={thoughts.thinking}
+						tokens={shownThought ? null : thinkingEstimate?.tokens}
+						opens={thoughts.opens}
+						thought={pillThoughtId && thoughtReadable ? {
+							open: thoughts.liveOpen,
+							summary: shownThought?.thinkingSubtype === 'reasoning_summary',
+							textId: thoughtTextId(pillThoughtId)
+						} : null}
+						onToggleThought={toggleLiveThought}
+					/>
 				{/if}
 			{/snippet}
 
-			<!-- The gap predicate guarantees this does not duplicate a prose cursor,
-			     running-tool spinner, visible thinking state, or active subagent row. -->
-			{#if $activeSession.liveCompaction && !tailWorkLogKey}
-				<TurnActivity
-					startedAt={liveTurnStartedAt}
-					compaction={$activeSession.liveCompaction ?? null}
-					working={showGapIndicator}				/>
-			{/if}
+			{#if shownCompaction && !tailWorkLogKey}{@render turnStatus()}{/if}
 
 			<!-- In-flight background work pinned to the history tail: agents (swarms
 			     as one expandable row) and shell tasks, grouped, each with stop and,
@@ -3359,7 +3752,7 @@
 				sessionId={$activeSession.sessionId}
 				presentation={$activeSession}
 				variant="inline"
-				lead={!tailWorkLogKey && !$activeSession.liveCompaction ? workingLine : undefined}
+				lead={!tailWorkLogKey && !shownCompaction ? turnStatus : undefined}
 				bind:listed={tasksListShown}
 			/>
 
@@ -3368,10 +3761,10 @@
 				bind:this={tailSpacerRef}
 				class="transcript-tail-spacer"
 			>
-				{#if (showGapIndicator || openRow?.start_queued) && !$activeSession.liveCompaction && !tasksListShown && !tailWorkLogKey}
+				{#if turnStatusShown && !shownCompaction && !tasksListShown && !tailWorkLogKey}
 					<!-- Working occupies existing trailing breathing room, not a
 					     new 30px row + 18px gap that disappears at completion. -->
-					<div class="tail-activity">{@render workingLine()}</div>
+					<div class="tail-activity">{@render turnStatus()}</div>
 				{/if}
 				<div class="tail-controls" bind:this={tailControlsRef} style:min-height={`${tailQueueSlotPx}px`}>
 					{#if pendingMessages.length > 0}
@@ -3501,6 +3894,11 @@
 		<ThinkingBlock
 			content={message.content}
 			streaming={message.streaming}
+			live={message.id === pillThoughtId}
+			expanded={thoughts.isOpen(message.id)}
+			boxed={thoughts.isBoxed(message.id)}
+			textId={thoughtTextId(message.id)}
+			onToggle={(event) => toggleThoughtRow(message.id, event)}
 			profileName={getProfileName(message)}
 			subtype={message.thinkingSubtype}
 		/>
@@ -3511,7 +3909,7 @@
 		     post-tool think-gaps and while parked on a subagent; when it is not
 		     the streaming anchor it renders only a bare "Name • time" header —
 		     no body, no indicator — the confusing empty "Principal Engineer …"
-		     bubble. The single activity signal is the bottom gap dots or the
+		     bubble. The activity signal is the working line or the
 		     real streaming message's own inline cursor. -->
 		{#if shouldRenderAssistantText(message.content, isStreamAnchor)}
 			<AssistantMessage
@@ -3606,7 +4004,7 @@
 				input={message.toolInput}
 				partialInput={message.partialToolInput}
 				result={message.toolResult}
-				status={message.toolStatus || 'running'}
+				status={callStatus(message)}
 				streaming={message.streaming}
 				sessionId={activeSessionId}
 				serverSide={message.serverSide ?? message.server_side ?? false}
@@ -3696,11 +4094,15 @@
 		overflow-anchor: auto;
 		scroll-padding-block: 24px;
 	}
+	/* What takes the focus must not stop under the chat's top edge. */
+	.msg-scroll.framed { scroll-padding-top: calc(var(--chat-top-room, 0px) + 16px); }
 
 	/* The reading column, shared with the composer. A fixed measure keeps prose
 	   at a comfortable line length no matter how wide the window gets, and every
 	   transcript element (bubbles, work-log rows, subagent cards) aligns to it.
-	   The cap includes the 24px gutters, so the content is the column's width. */
+	   The cap includes the 24px gutters, so the content is the column's width.
+	   The composer has the same ones, so the two share their edges at every
+	   width; the turn rail stands in the left one (TurnNavigator). */
 	.chat-column {
 		max-width: calc(var(--column-width) + 48px);
 		margin: 0 auto;
@@ -3716,17 +4118,8 @@
 			gap: 24px;
 		}
 	}
-
-	/* Reserve the rail lane from the first turn, not when the second queued
-	   prompt creates its ticks. Changing this width reflows already-read prose
-	   at handoff (a 14px horizontal shift in the real mobile shell). */
-	@media (min-width: 640px) and (pointer: fine) {
-		.chat-column {
-			width: calc(100% - 40px);
-			margin-left: max(40px, calc((100% - var(--column-width) - 48px) / 2));
-			padding-left: 24px;
-		}
-	}
+	/* The large title brings its own room above it. */
+	.framed > .chat-column { padding-top: 0; }
 
 	/* A touch tablet keeps the text clear of TurnNavigator's narrower rail, and
 	   reserves that lane from the first turn so prose never reflows when the
@@ -3782,6 +4175,8 @@
 		flex: 0 0 0;
 		height: 0;
 		pointer-events: none;
+		/* No layout: the room under the reserve, in px for roomUnderReserve(). */
+		scroll-margin-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--call-dock-reserve, 0px));
 	}
 
 	/* Restore call room after subtracting the full reserve. It stays held on

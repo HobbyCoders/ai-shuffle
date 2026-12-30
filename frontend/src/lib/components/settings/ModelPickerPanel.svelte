@@ -25,7 +25,7 @@
 	 */
 	import Slider from '$lib/components/ui/Slider.svelte';
 	import { Check, Lock, Search, Star } from 'lucide-svelte';
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import ProviderGlyph from './ProviderGlyph.svelte';
 	import type { PickerGroup, PickerOption } from '$lib/constants/model-picker';
 	import { matchesPickerQuery } from '$lib/constants/model-picker';
@@ -91,9 +91,9 @@
 		/**
 		 * The phone's Model sheet: the panel is part of one scrolling body
 		 * (`scrollRoot`). Its height limit is lifted and its list does not scroll
-		 * by itself or open on the model in use; the search row holds to the top
-		 * and carries a jump to Context limit, whose heading names the model; and
-		 * the row Enter will choose is outlined while a search is typed.
+		 * by itself: the body opens on the model in use. The search row holds to
+		 * the top and carries a jump to Context limit, whose heading names the
+		 * model; and the row Enter will choose is outlined while a search is typed.
 		 */
 		sheet?: boolean;
 		/** With `sheet`: the element that scrolls the panel. */
@@ -209,8 +209,7 @@
 	const visibleLeading = $derived(isSearching ? [] : leadingRows);
 	const visibleTrailing = $derived(isSearching ? [] : trailingRows);
 
-	// The list opens on the current model, wherever it sits. In a sheet the body
-	// opens on what is above the picker, and the list starts at its first row.
+	// The list opens on the current model, wherever it sits (a sheet: below).
 	$effect(() => {
 		if (!listEl || sheet) return;
 		const row = listEl.querySelector<HTMLElement>('[aria-selected="true"]');
@@ -252,9 +251,13 @@
 		const next = (idx + delta + rowValues.length) % rowValues.length;
 		highlighted = rowValues[next];
 		keyboardCursor = true;
+		await revealHighlighted();
+	}
+
+	async function revealHighlighted() {
 		await tick();
 		[...(listEl?.querySelectorAll<HTMLElement>('[data-value]') ?? [])]
-			.find((row) => row.dataset.value === highlighted)
+			.find((row) => row.dataset.value === effectiveHighlighted)
 			?.scrollIntoView?.({ block: 'nearest' });
 	}
 
@@ -290,6 +293,41 @@
 	const currentLabel = $derived(options.find((o) => o.value === value)?.label ?? 'this model');
 	/** The picker shows a Context limit section (the markup's own condition). */
 	const contextShown = $derived(!!(contextControl && contextChoice && onContextChoiceSelect) || !!modelWindow);
+
+	/** Height of the search row that holds to the top, where the rows go under it. */
+	const stuckHeight = () => panelEl?.querySelector<HTMLElement>('.mpp-search')?.offsetHeight ?? 0;
+
+	/**
+	 * The sheet opens on the model in use: out of view, it is brought to the
+	 * middle. Once, as soon as the catalog has it; a star or a pick never moves
+	 * the list afterwards. A search does, only to show the row Enter will choose.
+	 */
+	let openedOnModel = false;
+	$effect(() => {
+		if (!sheet || openedOnModel || !scrollRoot || !listEl || !visibleOptions.length) return;
+		openedOnModel = true;
+		const row = listEl.querySelector<HTMLElement>('[aria-selected="true"]');
+		if (!row) return;
+		const body = scrollRoot.getBoundingClientRect();
+		const box = row.getBoundingClientRect();
+		const top = body.top + stuckHeight();
+		if (box.top >= top && box.bottom <= body.bottom) return;
+		scrollRoot.scrollTop += (box.top + box.bottom) / 2 - (top + body.bottom) / 2;
+	});
+
+	$effect(() => {
+		if (sheet && query.trim()) void untrack(revealHighlighted);
+	});
+
+	// Large text puts the jump on a line of its own: what is scrolled to still
+	// lands below the search row, whatever its height.
+	$effect(() => {
+		const search = sheet ? panelEl?.querySelector('.mpp-search') : null;
+		if (!search || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => panelEl?.style.setProperty('--mpp-stuck', `${stuckHeight()}px`));
+		observer.observe(search);
+		return () => observer.disconnect();
+	});
 
 	/** A tap on the search box brings it to the top of the sheet, results under it. */
 	function bringSearchToTop() {
@@ -667,6 +705,7 @@
 				bind:this={searchEl}
 				bind:value={query}
 				type="text"
+				size={sheet ? 8 : undefined}
 				class="mpp-search-inp"
 				placeholder="Search models"
 				aria-label="Search models"
@@ -724,7 +763,7 @@
 							<div class="mpp-row-copy">
 								<div class="mpp-row-label model-identity">
 									<ProviderGlyph kind={glyph} size={16} />
-									<span class="model-name">{o.label}</span>
+									<span class="model-name">{o.label}{#if sheet && value === o.value}{@render nameCheck()}{/if}</span>
 									<span class="model-provider" id={providerId}>{provider}</span>
 								</div>
 							</div>
@@ -740,7 +779,7 @@
 								<Star size={16} strokeWidth={1.75} />
 							</button>
 							{/if}
-							<span class="mpp-check" aria-hidden="true">{#if value === o.value}<Check size={16} />{/if}</span>
+							{#if !sheet}<span class="mpp-check" aria-hidden="true">{#if value === o.value}<Check size={16} />{/if}</span>{/if}
 						</div>
 					{/each}
 				</div>
@@ -775,7 +814,7 @@
 					type="button"
 					role="radio"
 					aria-checked={contextChoice === 'standard'}
-					aria-label="{formatContextTokens(shownCap)} · Standard"
+					aria-label="{formatContextTokens(shownCap)} · Standard{sheet && capRaised ? ' · raised' : ''}"
 					tabindex={contextChoice === 'standard' ? 0 : -1}
 					data-context-choice="standard"
 					class:on={contextChoice === 'standard'}
@@ -812,7 +851,10 @@
 
 			<div class="mpp-cap-summary" data-context-summary>
 				<p aria-live="polite">
-					{#if contextChoice === '1m'}
+					{#if sheet}
+						{contextChoice === '1m' ? `Compacts near the full ${contextControl.extendedLabel}`
+							: `Compacts near ${formatContextTokens(shownCap)}${capRaised ? ` · was ${contextControl.standardLabel}` : ''}`}
+					{:else if contextChoice === '1m'}
 						Uses the full <strong>{contextControl.extendedLabel}</strong> window before compacting
 					{:else}
 						Compacts near <strong>~{formatContextTokens(shownCap)}</strong> tokens{#if capRaised}<span class="mpp-cap-default">{` · default ${contextControl.standardLabel}`}</span>{/if}
@@ -914,12 +956,15 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex (-1: the sheet's "Context limit" link sends focus here) -->
 		<div class="mpp-context" data-model-context-control data-context-kind={modelWindow.kind} bind:this={contextEl} tabindex={sheet ? -1 : undefined}
 			aria-label={sheet ? `Context limit for ${currentLabel}` : undefined} role={sheet ? 'group' : undefined}>
+			{#if sheet}<div class="mpp-context-copy"><span>Context limit for {currentLabel}</span></div>{/if}
 			<div class="mpp-cap-summary" data-context-summary>
 				<p aria-live="polite">
-					{#if known}
-						{sheet ? `Context limit for ${currentLabel}` : 'Context limit'} <strong class:saving={winSaving}>{windowText}</strong><span class="mpp-cap-default">{'. The chat compacts near this limit.'}</span>{#if !winEditable}<span class="mpp-win-pointer">{' Change it in Settings → Providers.'}</span>{/if}
+					{#if sheet && known}
+						<span class:saving={winSaving}>Compacts near {windowText}</span>{#if !winEditable}{'. Change it in Settings → Providers.'}{/if}
+					{:else if known}
+						Context limit <strong class:saving={winSaving}>{windowText}</strong><span class="mpp-cap-default">{'. The chat compacts near this limit.'}</span>{#if !winEditable}<span class="mpp-win-pointer">{' Change it in Settings → Providers.'}</span>{/if}
 					{:else}
-						{sheet ? `${currentLabel} has no known context limit, so no usage percentage.` : 'No known limit, so no usage percentage.'}{#if !winEditable}{' Set one in Settings → Providers.'}{/if}
+						{sheet && winEditable ? 'No known limit, so no usage percentage' : 'No known limit, so no usage percentage.'}{#if !winEditable}{' Set one in Settings → Providers.'}{/if}
 					{/if}
 				</p>
 				{#if winEditable}
@@ -1008,11 +1053,14 @@
 		onmouseenter={() => { highlighted = r.value; keyboardCursor = false; }}
 	>
 		<div class="mpp-row-copy">
-			<div class="mpp-row-label">{r.label}</div>
+			<div class="mpp-row-label">{r.label}{#if sheet && value === r.value}{@render nameCheck()}{/if}</div>
 		</div>
-		<span class="mpp-check" aria-hidden="true">{#if value === r.value}<Check size={16} />{/if}</span>
+		{#if !sheet}<span class="mpp-check" aria-hidden="true">{#if value === r.value}<Check size={16} />{/if}</span>{/if}
 	</div>
 {/snippet}
+
+<!-- A sheet's check follows the name, so the stars keep the right edge to themselves. -->
+{#snippet nameCheck()}<span class="mpp-name-check" aria-hidden="true"><Check size={18} strokeWidth={2} /></span>{/snippet}
 
 <style>
 	.mpp {
@@ -1035,53 +1083,86 @@
 	/* ---- sheet mode: one scrolling body, owned by the host -------------------- */
 	.mpp.sheet { max-height: none; overflow: visible; background: transparent; font-size: 13px; }
 	.mpp.sheet .mpp-body { overflow: visible; flex: none; }
-	.mpp.sheet .mpp-list { flex: none; overflow: visible; padding-inline: 0; mask-image: none; }
-	/* The search row holds to the top once the list is scrolled under it. */
+	.mpp.sheet .mpp-list { flex: none; overflow: visible; padding: 0 0 6px; mask-image: none; }
+	/* The search row holds to the top once the list is scrolled under it. With
+	   large text the jump goes on a line of its own, and the box keeps its words. */
 	.mpp.sheet .mpp-search {
 		position: sticky;
 		top: 0;
 		z-index: 2;
-		margin: 0;
-		padding: 8px 8px 8px;
+		flex-wrap: wrap;
+		margin: 0 -8px;
+		padding: 8px;
+		border: 0;
 		background: var(--popover);
 	}
-	.mpp.sheet .mpp-search-inp { height: 28px; font-size: 16px; }
+	/* Rows fade out under it instead of being cut through a line of text. */
+	.mpp.sheet .mpp-search::after { content: ''; position: absolute; inset: 100% 0 auto; height: 10px; background: linear-gradient(var(--popover), transparent); pointer-events: none; }
+	.mpp.sheet .mpp-search-inp { flex: 1 1 auto; height: auto; min-height: 28px; font-size: 16px; }
 	.mpp.sheet .mpp-notice { margin-inline: 0; font-size: 12.5px; }
-	/* A row scrolled to by the arrows lands below the search row, never under it. */
-	.mpp.sheet .mpp-row { scroll-margin-top: 52px; }
+	/* What is scrolled to lands below the search row, never under it. */
+	.mpp.sheet :is(.mpp-row, .mpp-context) { scroll-margin-top: calc(var(--mpp-stuck, 44px) + 8px); }
+	.mpp.sheet .mpp-cap-field input { scroll-margin-block: calc(var(--mpp-stuck, 44px) + 16px) 24px; }
 	/* The row Enter will choose: the app's focus ring, not the 1px desktop outline. */
 	.mpp.sheet .mpp-row.highlighted { outline: 2px solid var(--ring); outline-offset: -2px; }
-	.mpp.sheet .mpp-context { scroll-margin-top: 52px; margin-inline: 0; outline: none; }
-	.mpp.sheet .mpp-cap-field input { scroll-margin-block: 60px 24px; }
+	.mpp.sheet .mpp-context { margin-inline: 0; outline: none; }
 	.mpp.sheet .mpp-context:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 6px; }
-	/* One name per row: the heading above already says whose model it is. */
-	.mpp.sheet .mpp-search { margin: 0 -8px; border: 0; }
-	.mpp.sheet .mpp-group-name { padding: 16px 0 2px; font-size: 15px; font-weight: 400; }
+	/* A heading stands 24px under the group above and 10px over its own models. */
+	.mpp.sheet .mpp-group-name { flex-wrap: wrap; padding: 14px 0 0; font-size: 15px; font-weight: 400; line-height: 1.35; }
+	.mpp.sheet .mpp-section:first-child .mpp-group-name { padding-top: 8px; }
 	.mpp.sheet .mpp-group-name small { font-size: 15px; }
-	.mpp.sheet .mpp-row { min-height: 52px; padding: 4px 0; border-radius: 10px; }
+	/* The ring stands 10px off the words; the words keep the sheet's own edge. */
+	.mpp.sheet .mpp-row { width: auto; min-height: 44px; margin-inline: -10px; padding: 4px 10px; border-radius: 10px; }
 	.mpp.sheet .mpp-row.selected { background: none; }
-	.mpp.sheet .mpp-row-label { font-size: 17px; line-height: 24px; }
-	.mpp.sheet .mpp-row.selected .mpp-row-label { font-weight: 600; }
+	.mpp.sheet .mpp-row-label { font-size: 17px; line-height: 1.4; }
+	.mpp.sheet :is(.mpp-row-label, .model-name) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+	.mpp.sheet .mpp-row.selected :is(.mpp-row-label, .model-name) { font-weight: 600; }
+	/* One name per row: the heading above already says whose model it is. */
 	.mpp.sheet .own-provider .model-identity { display: block; }
 	.mpp.sheet .own-provider .model-identity :global(.provider-glyph) { display: none; }
 	.mpp.sheet .own-provider .model-provider { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-	.mpp.sheet .model-provider { font-size: 15px; line-height: 20px; }
-	.mpp.sheet .mpp-context { gap: 8px; padding: 16px 0 8px; border: 0; }
-	.mpp.sheet :is(.mpp-context-copy, .mpp-context-caption, .mpp-context-toggle button, .mpp-cap-summary p, .mpp-cap-adjust, .mpp-win-note, .mpp-cap-chip, .mpp-cap-scale) { font-size: 15px; line-height: 21px; }
-	.mpp.sheet .mpp-context-toggle button { min-height: 60px; padding: 8px 12px; border-radius: 12px; }
-	.mpp.sheet .mpp-context-value { font-size: 17px; }
-	.mpp.sheet .mpp-context-toggle :global(.mpp-context-check) { width: 18px; height: 18px; color: var(--foreground); }
+	.mpp.sheet .model-provider { font-size: 15px; font-weight: 400; line-height: 1.35; }
+	/* The word joiner keeps the check on the line of the name's last word. */
+	.mpp-name-check::before { content: '\2060'; }
+	.mpp-name-check :global(svg) { display: inline-block; width: 1.06em; height: 1.06em; margin-left: 0.45em; vertical-align: -0.16em; }
+	/* 44px to tap, with the star itself on the sheet's right edge. */
+	.mpp.sheet .mpp-fav { width: 44px; height: 44px; margin: -4px -15px -4px 0; }
+	.mpp.sheet .mpp-empty { padding: 12px 0; font-size: 15px; text-align: left; }
+
+	.mpp.sheet .mpp-context { gap: 8px; padding: 14px 0 0; border: 0; }
+	.mpp.sheet .mpp-context[data-context-kind] { gap: 0; }
+	.mpp.sheet .mpp-context-copy > span { flex-shrink: 1; min-width: 0; overflow-wrap: anywhere; }
+	.mpp.sheet :is(.mpp-context-copy, .mpp-context-caption, .mpp-context-toggle button, .mpp-cap-summary p, .mpp-cap-adjust, .mpp-win-note, .mpp-cap-chip, .mpp-cap-scale) { font-size: 15px; line-height: 1.4; }
+	/* Side by side while the words fit, else one above the other. */
+	.mpp.sheet .mpp-context-toggle { display: flex; flex-wrap: wrap; }
+	.mpp.sheet .mpp-context-toggle button { display: grid; flex: 1 1 calc(50% - 2px); grid-template-columns: auto auto; align-content: center; gap: 2px 8px; min-width: min-content; min-height: 60px; padding: 8px 12px; border-radius: 12px; }
+	/* The check shares the size's line; the words have the whole card under it. */
+	.mpp.sheet .mpp-context-option-copy { display: contents; }
+	.mpp.sheet .mpp-context-caption { grid-area: 2 / 1 / auto / -1; }
+	.mpp.sheet .mpp-context-value { font-size: 17px; line-height: 1.3; }
+	.mpp.sheet .mpp-context-toggle :global(.mpp-context-check) { grid-area: 1 / 2; justify-self: end; width: 18px; height: 18px; color: var(--foreground); }
 	.mpp.sheet .mpp-context-caption :global(.mpp-context-lock) { display: none; }
-	.mpp.sheet .mpp-cap-adjust { height: 44px; padding: 0; border: 0; background: none; font-weight: 400; color: var(--muted-foreground); }
-	.mpp.sheet .mpp-cap { padding: 4px 0; border: 0; }
-	.mpp.sheet .mpp-cap-chip { height: 44px; border-radius: 12px; }
+	.mpp.sheet .mpp-context-raised { color: inherit; font-weight: inherit; }
+	/* A tap must not leave the other card lit as if both were chosen. */
+	@media (hover: none) {
+		.mpp.sheet .mpp-context-toggle button:not(.on):hover { background: transparent; color: var(--muted-foreground); }
+	}
+	.mpp.sheet .mpp-cap-summary { min-height: 44px; }
+	.mpp.sheet .mpp-cap-summary p { padding-block: 4px; text-wrap: balance; }
+	.mpp.sheet .mpp-cap-adjust { height: auto; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; font-weight: 400; color: var(--muted-foreground); text-align: right; }
+	.mpp.sheet .mpp-cap { padding: 0 0 4px; border: 0; }
+	.mpp.sheet .mpp-cap-scale { margin-top: 2px; }
+	/* One line while the sizes fit, else as many as large text needs. */
+	.mpp.sheet .mpp-cap-presets { flex-wrap: wrap; }
+	.mpp.sheet .mpp-cap-chip { min-width: min-content; height: 44px; border-radius: 12px; }
+	.mpp.sheet .mpp-cap-field { height: 44px; border-radius: 12px; }
 	.mpp-jump {
 		flex: none;
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
 		min-height: 44px;
-		margin: -8px -6px -8px 0;
+		margin: -8px -6px -8px auto;
 		padding: 0 6px;
 		border: 0;
 		border-radius: 8px;
@@ -1416,7 +1497,7 @@
 		opacity: 0.75;
 	}
 
-	.mpp-cap-summary strong.saving {
+	.mpp-cap-summary .saving {
 		animation: mpp-win-saving 0.9s ease-in-out infinite alternate;
 	}
 	@keyframes mpp-win-saving {

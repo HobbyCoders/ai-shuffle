@@ -320,21 +320,21 @@ async def test_first_safe_contact_transfers_only_the_offline_delta_in_one_exchan
     bulk = []
     freshness = []
     insert = store.insert_event_batch
-    def capture(cursor, coll, rows, envelopes, hashes):
+    def capture(cursor, coll, rows, envelopes, hashes, *superseded):
         assert engine.applying_batch()
         freshness.append(transport.owner_sync_status(b.device_id))
         bulk.append(len(rows))
-        return insert(cursor, coll, rows, envelopes, hashes)
+        return insert(cursor, coll, rows, envelopes, hashes, *superseded)
     monkeypatch.setattr(store, "insert_event_batch", capture)
     result = await _dial(caller, server.device_id, served.base_url)
     # The offline user events carry one additional session revision envelope.
     assert result["received" if direction == "inbound" else "sent"] == 401
     transfers = [request for request in served.requests if request[1].endswith(("/peer/exchange", "/peer/ops"))]
     assert len(transfers) == (1 if direction == "inbound" else 2)
-    assert bulk == [engine.EVENT_APPLY_CHUNK, 400 - engine.EVENT_APPLY_CHUNK]  # session row is outside transcript bulk chunks
+    assert bulk == [400]  # the chat's row and its events share one transaction
     assert all(status["state"] == "syncing" for status in freshness)
     if direction == "inbound":
-        assert [status["pending_updates"] for status in freshness] == list(range(400, 0, -engine.EVENT_APPLY_CHUNK))
+        assert [status["pending_updates"] for status in freshness] == [400]
     else:
         # The first request advertised the held journal backlog, not its newly
         # allocated op frontier. A fresh comparison confirms it has drained.

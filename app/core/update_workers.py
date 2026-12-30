@@ -1,5 +1,9 @@
 """One-shot update fanout over the existing authenticated worker network.
 
+An all-worker request also tells every worker that something changed, and the
+install it started, so the update shown on each of them is the same one. That
+message never asks a worker to do anything.
+
 No synced command rows, offline queues, URLs, shell commands or recursive fanout.
 Each recipient independently checks its own policy, phase and live sessions.
 """
@@ -57,6 +61,11 @@ STOP_WAIT_SECONDS = 60
 FORCE_STOP_GRACE_SECONDS = 10
 _stop_tasks = set()
 _stop_result = None
+# The open screens' name for "read the updates again" (resource-sync.ts).
+RESOURCE = "updates"
+# How long a changed worker's own reading may hold up telling this worker's screens.
+CHANGE_READ_SECONDS = 2
+_change_tasks = set()
 logger = logging.getLogger(__name__)
 
 
@@ -514,6 +523,79 @@ def _build():
     return {"revision": None if revision == "unknown" else revision, "app_version": settings.version}
 
 
+def _in_background(coroutine):
+    task = asyncio.ensure_future(coroutine)
+    _change_tasks.add(task)
+
+    def done(finished):
+        _change_tasks.discard(finished)
+        if not finished.cancelled() and finished.exception() is not None:
+            logger.warning("Application update: could not show a change", exc_info=finished.exception())
+    task.add_done_callback(done)
+
+
+def _announce():
+    """Have the screens open on this worker read the updates again now."""
+    from app.core.global_events import global_events
+    try:
+        for kind in ("admin", "account", "paired"):
+            global_events.resources_changed(RESOURCE, user_type=kind)
+    except Exception:  # noqa: BLE001 - they also poll
+        logger.debug("Application update: announcement failed", exc_info=True)
+
+
+async def _tell_peers(**change):
+    """Tell every reachable worker what changed. Builds that predate this decline it."""
+    listing = await run_sync(runners.directory)
+    await asyncio.gather(*(_remote(row, {"operation": "changed", **change}) for row in listing["runners"]
+                           if not row["is_self"] and row["online"]))
+
+
+async def _tell_peers_install():
+    await _tell_peers(install=await run_sync(lambda: progress.shared(progress.load())))
+
+
+async def _follow(device_id, install, asked_at):
+    """Take over what a peer says about the all-worker install it started."""
+    def save():
+        if install is None:
+            progress.follow(device_id, None, {}, asked_at=asked_at)
+        elif updates.all_workers():
+            names = {row["device_id"]: "Current worker" if row["is_self"] else row["device_name"]
+                     for row in runners.directory()["runners"]}
+            progress.follow(device_id, install, names, asked_at=asked_at)
+    try:
+        await run_sync(save)
+    except Exception:  # noqa: BLE001 - display only: never fail the status or the action it came with.
+        logger.warning("Application update: could not follow the install of %s", device_id, exc_info=True)
+
+
+def _load_operation():
+    """The install to show and to wait for. A copy of a peer's counts only while
+    this worker takes part in all-worker updates."""
+    operation = progress.load()
+    return None if operation and operation.get("origin") and not updates.all_workers() else operation
+
+
+async def _show_change():
+    """Read every peer anew, then tell the open screens. A screen that read the
+    old phases would see nothing moving and wait a minute to look again."""
+    if await run_sync(updates.all_workers):
+        reads = set()
+        for row in (await run_sync(runners.directory))["runners"]:
+            if row["is_self"] or not row["online"]:
+                continue
+            # A read already under way may have been answered before the change.
+            _expire_peer(row["device_id"], accepted=False)
+            reads.add(asyncio.ensure_future(_peer_status_for(row["device_id"], fresh=True)))
+        if reads:
+            _, late = await asyncio.wait(reads, timeout=CHANGE_READ_SECONDS)
+            if late:
+                _announce()  # what is known now, then again with the slow answer
+                await asyncio.wait(late)
+    _announce()
+
+
 async def peer_action(body, from_device):
     context = engine.context()
     member = context.member(from_device) if context else None
@@ -529,7 +611,15 @@ async def peer_action(body, from_device):
     if body.get("operation") == "status":
         state = await run_sync(updates.status)
         return {**state, **await _async_waiting_status(state), **_build(), "deferred": _deferred is not None,
-                **await provider_updates.report(for_peer=True)}
+                **await provider_updates.report(for_peer=True),
+                "shared_install": await run_sync(lambda: progress.shared(progress.load()))}
+    if body.get("operation") == "changed":
+        if isinstance(body.get("discarded"), str):
+            await run_sync(progress.discard, body["discarded"])
+        if "install" in body:
+            await _follow(from_device, body["install"], time.time())
+        _in_background(_show_change())
+        return {"accepted": True, "reason": "Noted"}
     if body.get("operation") != "action":
         raise ValueError("Unknown update operation")
     if not isinstance(body.get("request_id"), str) or not body["request_id"]:
@@ -541,6 +631,11 @@ async def peer_action(body, from_device):
                                  for_peer=True)
     logger.info("Application update action=%s mode=%s scope=current requested by worker %s: %s",
                 body.get("action"), body.get("mode"), from_device, result["reason"])
+    if result.get("accepted"):
+        # Before this worker restarts: the install it is part of must outlive that.
+        if body.get("action") == "install" and body.get("install") and not result.get("deferred"):
+            await _follow(from_device, body["install"], time.time())
+        _announce()
     return result
 
 
@@ -552,7 +647,8 @@ async def _remote(row, body):
         fields = ("accepted", "reason", "supported", "allow_updates", "phase", "version", "running_version", "percent", "message", "error",
                   "request_pending", "checked_at", "channel", "release", "notes", "kind", "updater", "diagnostics",
                   "revision", "app_version", "busy", "deferred", "notice", "installer_newer", "retry_start", "installer_recommended",
-                  "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result")
+                  "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result",
+                  "shared_install")
         safe = updates.safe_update_metadata({key: result[key] for key in fields if key in result})
         if "providers" in result:  # peers that predate provider updates send none
             safe["providers"] = provider_updates.safe_rows(result["providers"])
@@ -589,7 +685,10 @@ def _expire_peer(device_id, accepted=True):
 
 async def _read_peer(device_id, entry):
     try:
+        asked_at = time.time()
         value = await _remote({"device_id": device_id}, {"operation": "status"})
+        if "shared_install" in value:
+            await _follow(device_id, value.pop("shared_install"), asked_at)
         entry.update(at=time.monotonic(), value=value, changed=False)
         return value
     finally:
@@ -845,7 +944,7 @@ async def snapshot(*, fresh=False):
     local = await run_sync(updates.status)
     listing = await run_sync(runners.directory)
     rows = [await _own_row(local, listing)]
-    operation = await run_sync(progress.load)
+    operation = await run_sync(_load_operation)
     # A completed install is terminal (progress.observe returns it as saved), so
     # its cohort no longer needs reading.
     tracked = ({row["device_id"] for row in operation["workers"]}
@@ -862,15 +961,19 @@ async def snapshot(*, fresh=False):
             return {**row, **await _peer_status_for(row["device_id"], fresh=fresh)}
         rows.extend(await asyncio.gather(*(read(row) for row in listing["runners"]
                                           if not row["is_self"] and (local["update_all_workers"] or row["device_id"] in tracked))))
+        # Those readings may have brought an install a peer started, or ended one.
+        operation = await run_sync(_load_operation)
+        verifying = _verifying(operation)
     # A peer's stop finishes after its action reply. Correlate the later status
     # receipt with this operation, never a historical failure or another sender.
     # record() fences the persisted write if a new dispatch races this snapshot.
     if operation:
         by_device = {row["device_id"]: row for row in rows}
+        origin = operation.get("origin") or listing.get("self_device_id") or "local"
         for target in operation["workers"]:
             row = by_device.get(target["device_id"], {})
             outcome = row.get("stop_result") or {}
-            expected = operation["id"] if row.get("is_self") else f"{listing.get('self_device_id') or 'local'}:{operation['id']}"
+            expected = operation["id"] if target["device_id"] == origin else f"{origin}:{operation['id']}"
             if outcome.get("request_id") == expected and outcome.get("accepted") is False and target.get("accepted") is not False:
                 await run_sync(progress.record, operation["id"], target["device_id"], result=outcome)
                 target.update(accepted=False, reason=outcome.get("reason") or "Restart refused after stopping work")
@@ -912,6 +1015,9 @@ async def dispatch(action, mode=None, scope=None):
             result = await _dispatch(action, mode, scope)
             if result.get("sent") != "cancel":
                 accepted = {row["device_id"] for row in result["results"] if row.get("accepted")}
+            if result["scope"] == "all":
+                _in_background(_tell_peers_install())
+            _announce()
             return result
         except ValueError as exc:
             resolved_scope = "all" if await _in_scope(scope) else "current"
@@ -1009,7 +1115,7 @@ def _later(result):
 
 
 async def _send(action, mode=None, scope=None):
-    operation = await run_sync(progress.load)
+    operation = await run_sync(_load_operation)
     if operation and operation["phase"] != "complete":
         previous = await snapshot()
         if previous.get("operation") and previous["operation"]["phase"] == "waiting":
@@ -1019,7 +1125,10 @@ async def _send(action, mode=None, scope=None):
             # errors still show on their rows; the old error could otherwise
             # stay on the button for good when its target can never run (the
             # worker was reinstalled).
-            await run_sync(progress.discard, operation["id"])
+            failed = previous["operation"]["id"]
+            await run_sync(progress.discard, failed)
+            if await _in_scope(scope):
+                _in_background(_tell_peers(discarded=failed))
     listing = await run_sync(runners.directory)
     all_workers = await _in_scope(scope)
     request_id = uuid.uuid4().hex
@@ -1040,6 +1149,9 @@ async def _send(action, mode=None, scope=None):
         # (often one that has not checked yet) is sent the download instead,
         # and nothing installs until every included worker is staged.
         current = await snapshot(fresh=True)
+        if current["plan"]["waiting"]:
+            # That reading found an install another worker had already started.
+            raise UpdateNotSent("Waiting on workers to finish the previous update")
         if not current["plan"]["ready"]:
             included = [row for row in current["workers"] if row["role"] != "excluded"]
             if mode in ("stop", "when_idle"):
@@ -1073,7 +1185,7 @@ async def _send(action, mode=None, scope=None):
     include_self = staged is None or self_row["device_id"] in staged
     if action == "install":
         targets = [row for row in listing["runners"] if all_workers and not row["is_self"] and row["online"]]
-        await run_sync(progress.begin, request_id, [*targets, *([self_row] if include_self else [])])
+        await run_sync(lambda: progress.begin(request_id, [*targets, *([self_row] if include_self else [])], all_workers=all_workers))
     results = []
     if all_workers:
         semaphore = asyncio.Semaphore(8)
@@ -1089,6 +1201,8 @@ async def _send(action, mode=None, scope=None):
                     body = {"operation": "action", "action": action, "request_id": request_id, "expires_at": time.time() + 10}
                     if mode:
                         body["mode"] = mode
+                    if action == "install":
+                        body["install"] = await run_sync(lambda: progress.shared(progress.load()))
                     result = await _remote(row, body)
                     if action == "install":
                         await run_sync(progress.record, request_id, row["device_id"], result=_tracked(result))

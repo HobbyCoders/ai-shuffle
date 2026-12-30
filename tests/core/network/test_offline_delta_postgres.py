@@ -176,7 +176,7 @@ def test_postgres_bulk_failure_rolls_back_before_individual_retry(receiver, monk
     attempted, retried = [], []
     before = store.local_watermarks()
 
-    def fail_mid_batch(cursor, coll, rows, envelopes, hashes):
+    def fail_mid_batch(cursor, coll, rows, envelopes, hashes, *superseded):
         attempted.append(len(rows))
         # Persist half the chunk inside the still-uncommitted transaction.
         insert(cursor, coll, rows[:6], envelopes[:6], hashes[:6])

@@ -24,10 +24,10 @@ import {
 	chatState,
 	expect,
 	gotoApp,
-	openChatSetup,
+	openModelPicker,
 	openPopup,
-	pick,
 	pickAccess,
+	pickAgent,
 	pickProject,
 	scriptTag,
 	typeAndSend,
@@ -44,15 +44,10 @@ const WILL_TURN = (state) => `Fast mode turns ${state} with your next message. T
 
 const speedNote = (page) => page.locator('[data-testid="fast-outcome-note"]');
 const notice = (page) => page.locator('[data-testid="fast-applies-notice"]');
-// Fast lives in the effort popover at desktop width and in the Setup sheet on a phone.
-const openFast = async (page) => {
-	if (await fastToggle(page).isVisible() || await openChatSetup(page)) return;
-	await openPopup(page.getByRole('button', { name: /^Effort:/ }).first(), fastToggle(page));
-};
-const fastToggle = (page) =>
-	page.getByRole('button', { name: 'Fast mode', exact: true }).or(page.getByRole('switch', { name: 'Fast mode', exact: true }));
-const fastState = (on) =>
-	`button[aria-label="Fast mode"][aria-pressed="${on}"], button[aria-label="Fast mode"][aria-checked="${on}"]`;
+// The bolt is behind the effort label at every width: in the desktop's card, on the phone's bar.
+const openFast = (page) => openPopup(page.getByRole('button', { name: /^Effort:/ }).filter({ visible: true }).first(), fastToggle(page));
+const fastToggle = (page) => page.getByRole('button', { name: 'Fast mode', exact: true });
+const fastState = (on) => `button[aria-label="Fast mode"][aria-pressed="${on}"]`;
 
 /** Fresh Claude Code chat on Opus, the model that offers Fast, Dev sandbox, Bypass. */
 async function openClaudeOpusChat({ page, status }) {
@@ -61,19 +56,10 @@ async function openClaudeOpusChat({ page, status }) {
 	}
 	await gotoApp(page, status);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
-	await hero.waitFor();
-	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		agentMenu,
-		agentMenu.getByRole('button', { name: CLAUDE_AGENT, exact: true }),
-		hero.getByRole('button', { name: `Agent: ${CLAUDE_AGENT}` })
-	);
-	await pickProject(page, hero, PROJECT);
+	await pickAgent(page, CLAUDE_AGENT);
+	await pickProject(page, PROJECT);
 	await pickAccess(page, 'Bypass');
-	const models = page.getByRole('dialog', { name: 'Choose model' });
-	await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), models);
+	const models = await openModelPicker(page);
 	await models.getByRole('textbox', { name: 'Search models' }).fill('Opus');
 	await models.getByRole('option', { name: /^Opus/ }).first().click();
 	await page.keyboard.press('Escape');

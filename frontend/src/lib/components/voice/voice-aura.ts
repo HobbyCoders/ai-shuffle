@@ -9,6 +9,9 @@
  *   muted      a thin, grey line: nothing you say arrives
  *   off        the dots fly back into the button they came from, then nothing
  *
+ * A mouse moving through the dots pulls some out of their places and along with
+ * it; the places stay empty until the dots fall back in. No dot is ever added.
+ *
  * This file holds the motion and the drawing, free of the DOM, so it can be
  * tested with a fake context. VoiceAura.svelte owns the canvas and the frames.
  */
@@ -24,7 +27,7 @@ export interface AuraInput {
 	mode: VoiceAuraMode;
 	/** Microphone level, 0 to 1. */
 	level: number;
-	/** The mouse over the surface; dots reach for it. */
+	/** The mouse over the surface; moving, it pulls dots along. */
 	pointer: AuraPoint | null;
 	/** Centre of the button the dots leave from and return to. */
 	origin: AuraPoint | null;
@@ -47,12 +50,48 @@ interface Flight {
 	arriving: boolean;
 }
 
+/** A dot the mouse pulled out of its cell. `up` counts from the bottom edge, like the rows. */
+interface LooseDot {
+	/** Its place in the mound, empty until it is back. */
+	column: number;
+	row: number;
+	/** The column it was pulled out of. */
+	from: number;
+	x: number;
+	up: number;
+	vx: number;
+	vup: number;
+	/** Where it hangs around the mouse: to the side, and above it or the mound. */
+	aside: number;
+	above: number;
+	/** Seconds the mouse still holds it. */
+	grip: number;
+	/** How far from its place it can be pulled. */
+	tether: number;
+	/** Its own share of the spring's stiffness, so no two move alike. */
+	spring: number;
+	/** 1, falling to 0 when the mound has no place left for it. */
+	shown: number;
+}
+
 const PITCH = 4;
 const DOT = 2.5;
 const MAX_MOUND = 52;
 const REST_MOUND = 9;
 const FLIGHTS = 32;
-const SPARKS = 34;
+/** The most dots away from the mound at once. */
+const MAX_LOOSE = 110;
+/** How near the mouse a dot comes loose, in pixels. */
+const GRAB = 18;
+/** Cells tried per pixel the mouse travels, and at most per step. */
+const TRIES = 1.2;
+const MAX_TRIES = 16;
+/** How many columns from where it was a loose dot may land. Further off, it fades. */
+const STRAY = 20;
+/** What a cell of the grid shows. */
+const DARK = 0;
+const SPARK = 1;
+const MOUND = 2;
 
 /** 8x8 ordered dither: neighbouring dots light up far apart, so edges read as a weave. */
 const BAYER = (() => {
@@ -143,14 +182,27 @@ export function createVoiceAura(random: () => number = Math.random) {
 	let sweep = 0;
 	let sweepClock = 0;
 	let dim = 0;
-	let reach = 0;
-	let pointer: AuraPoint = { x: 0, y: 0 };
 	let still = false;
 	let flights: Flight[] = [];
 	/** Seconds the mound waits for the first dots to land. */
 	let hold = 0;
 	let envelope = new Float32Array(0);
 	let heat = new Float32Array(0);
+	let columns = 0;
+	let rows = 0;
+	/** Per cell, row by row from the bottom: what it shows, and whether its dot is loose. */
+	let cells = new Uint8Array(0);
+	let empty = new Uint8Array(0);
+	const loose: LooseDot[] = Array.from({ length: MAX_LOOSE }, () => ({
+		column: 0, row: 0, from: 0, x: 0, up: 0, vx: 0, vup: 0, aside: 0, above: 0, grip: 0, tether: 0, spring: 1, shown: 1
+	}));
+	/** The first `pulled` dots of the pool are in use. */
+	let pulled = 0;
+	/** Where the mouse was a step ago, if it was there. */
+	let trail: AuraPoint | null = null;
+	/** How briskly the mouse moves, 0 resting to 1. */
+	let drag = 0;
+	let tries = 0;
 
 	/** A column's shade, 0 deep to 1 bright: slow waves of light run along the mound. */
 	const toneAt = (x: number) => {
@@ -166,12 +218,27 @@ export function createVoiceAura(random: () => number = Math.random) {
 		return peak * (0.86 * bump(distance, spread) + 0.14 * bump(distance, spread * 1.9)) * ripple;
 	}
 
-	function shape(dt: number) {
-		const columns = Math.ceil(width / PITCH);
-		if (envelope.length !== columns) {
-			envelope = new Float32Array(columns);
-			heat = new Float32Array(columns);
+	function resize() {
+		const across = Math.ceil(width / PITCH);
+		const tall = Math.ceil(height / PITCH);
+		if (across === columns && tall === rows) return;
+		if (across !== columns) {
+			envelope = new Float32Array(across);
+			heat = new Float32Array(across);
 		}
+		columns = across;
+		rows = tall;
+		cells = new Uint8Array(columns * rows);
+		empty = new Uint8Array(columns * rows);
+		for (let i = pulled - 1; i >= 0; i--) {
+			const dot = loose[i];
+			if (dot.column >= columns || dot.row >= rows) drop(i);
+			else if (dot.shown === 1) empty[dot.row * columns + dot.column] = 1;
+		}
+	}
+
+	function shape(dt: number) {
+		resize();
 		const room = Math.min(MAX_MOUND, height * 0.5);
 		const peak = (REST_MOUND + (room - REST_MOUND) * level) * (1 - 0.65 * dim);
 		const band = Math.min(16, height * 0.2);
@@ -189,11 +256,146 @@ export function createVoiceAura(random: () => number = Math.random) {
 		}
 	}
 
+	const depthAt = (column: number, row: number) => {
+		const tall = envelope[column];
+		return tall > 0 ? (tall - (row + 0.5) * PITCH) / tall : -1;
+	};
+
+	/** Which cells of the grid are lit. */
+	function weave() {
+		cells.fill(DARK);
+		const missing = 1 - presence;
+		for (let column = 0; column < columns; column++) {
+			const warm = sweep > 0.05 && heat[column] > 0.04;
+			const top = Math.min(rows, Math.max(Math.ceil(envelope[column] / PITCH), warm ? 4 : 0));
+			for (let row = 0; row < top; row++) {
+				const depth = depthAt(column, row);
+				if (depth > 0 && depth * 1.55 + 0.04 > BAYER[row % 8][column % 8] + missing) {
+					cells[row * columns + column] = MOUND;
+				} else if (warm) {
+					// Sparks the sweep leaves behind, thinning out as they cool.
+					const flicker = hash(column * 7 + row, Math.floor(time * 5 + hash(column, row) * 5));
+					if (flicker < heat[column] * 0.3 * (1 - row / 5) * presence) cells[row * columns + column] = SPARK;
+				}
+			}
+		}
+	}
+
+	/** Take a dot out of the pool. */
+	function drop(index: number) {
+		const dot = loose[index];
+		loose[index] = loose[--pulled];
+		loose[pulled] = dot;
+	}
+
+	/** The mouse passes through: dots near its path come loose, more the further it moves. */
+	function pull(hand: AuraPoint | null, dt: number) {
+		const from = trail;
+		trail = hand;
+		if (!hand || !from) { drag = tries = 0; return; }
+		const moved = Math.hypot(hand.x - from.x, hand.y - from.y);
+		const speed = clamp(moved / Math.max(dt, 0.001) / 160);
+		drag = approach(drag, speed, speed > drag ? 30 : 9, dt);
+		tries = Math.min(tries + moved * TRIES, MAX_TRIES);
+		for (; tries >= 1 && pulled < MAX_LOOSE; tries--) {
+			const along = random();
+			const turn = random() * Math.PI * 2;
+			const off = random() * GRAB;
+			const column = Math.floor((from.x + (hand.x - from.x) * along + Math.cos(turn) * off) / PITCH);
+			const row = Math.floor((height - from.y - (hand.y - from.y) * along + Math.sin(turn) * off) / PITCH);
+			if (column < 0 || column >= columns || row < 0 || row >= rows) continue;
+			const cell = row * columns + column;
+			if (cells[cell] !== MOUND || empty[cell]) continue;
+			empty[cell] = 1;
+			const dot = loose[pulled++];
+			dot.column = column;
+			dot.row = row;
+			dot.from = column;
+			dot.x = (column + 0.5) * PITCH;
+			dot.up = (row + 0.5) * PITCH;
+			dot.vx = dot.vup = 0;
+			dot.aside = Math.cos(turn) * off;
+			dot.above = 3 + random() * 22;
+			dot.grip = 0.45 + random() * 0.8;
+			dot.tether = 80 + random() * 90;
+			dot.spring = 0.7 + random() * 0.6;
+			dot.shown = 1;
+		}
+	}
+
+	/** The mound changed shape under a loose dot: give it the nearest lit place, if one is near. */
+	function rehome(dot: LooseDot) {
+		empty[dot.row * columns + dot.column] = 0;
+		let best = Infinity;
+		let place = -1;
+		for (let away = 0; away <= STRAY && away * away < best; away++) {
+			for (let side = away ? -1 : 1; side <= 1; side += 2) {
+				const column = dot.from + away * side;
+				if (column < 0 || column >= columns) continue;
+				const top = Math.min(rows, Math.ceil(envelope[column] / PITCH));
+				for (let row = 0; row < top; row++) {
+					const far = away * away + (row - dot.row) ** 2;
+					const cell = row * columns + column;
+					if (far < best && cells[cell] === MOUND && !empty[cell]) { best = far; place = cell; }
+				}
+			}
+		}
+		if (place < 0) return false;
+		empty[place] = 1;
+		dot.column = place % columns;
+		dot.row = Math.floor(place / columns);
+		return true;
+	}
+
+	/** Loose dots trail behind the mouse on a spring, then on another one back into the mound. */
+	function follow(hand: AuraPoint | null, dt: number) {
+		for (let i = pulled - 1; i >= 0; i--) {
+			const dot = loose[i];
+			if (dot.shown === 1 && cells[dot.row * columns + dot.column] !== MOUND && !rehome(dot)) dot.shown = 0.999;
+			if (dot.shown < 1) {
+				dot.shown -= dt / 0.25;
+				if (dot.shown <= 0) { drop(i); continue; }
+			}
+			const homeX = (dot.column + 0.5) * PITCH;
+			const homeUp = (dot.row + 0.5) * PITCH;
+			dot.grip -= dt * (1 + 5 * (1 - drag));
+			if (!hand || Math.hypot(dot.x - homeX, dot.up - homeUp) > dot.tether) dot.grip = 0;
+			const held = hand && dot.grip > 0;
+			const toX = held ? hand.x + dot.aside : homeX;
+			// Held dots ride clear of the mound, even with the mouse deep inside it, and stay in view.
+			const surface = envelope[clamp(Math.floor(dot.x / PITCH), 0, columns - 1)];
+			const toUp = held ? Math.min(Math.max(height - hand.y, surface), height - PITCH - dot.above) + dot.above : homeUp;
+			const stiffness = (held ? 150 : 48) * dot.spring;
+			const damping = Math.exp(-(held ? 1.3 : 1.6) * Math.sqrt(stiffness) * dt);
+			dot.vx = (dot.vx + (toX - dot.x) * stiffness * dt) * damping;
+			dot.vup = (dot.vup + (toUp - dot.up) * stiffness * dt) * damping;
+			dot.x += dot.vx * dt;
+			dot.up = Math.max(DOT / 2, dot.up + dot.vup * dt);
+			if (!held && dot.shown === 1 && Math.hypot(dot.x - homeX, dot.up - homeUp) < 1.2 && Math.hypot(dot.vx, dot.vup) < 45) {
+				empty[dot.row * columns + dot.column] = 0;
+				drop(i);
+			}
+		}
+	}
+
+	function letGo() {
+		pulled = 0;
+		empty.fill(0);
+	}
+
 	function launch(arriving: boolean, origin: AuraPoint) {
 		const lit: number[] = [];
 		if (!arriving) envelope.forEach((h, column) => { if (h > PITCH / 2) lit.push(column); });
 		if (!arriving && !lit.length) return;
-		for (let i = 0; i < FLIGHTS; i++) {
+		// Dots the mouse has out of the mound leave from where they are.
+		if (!arriving) for (let i = 0; i < pulled; i++) {
+			const { x, up, column } = loose[i];
+			flights.push({
+				from: { x, y: height - up }, to: origin, delay: 0, duration: 0.4 + random() * 0.28,
+				age: 0, tone: toneAt((column + 0.5) * PITCH), arriving
+			});
+		}
+		for (let i = arriving ? 0 : pulled; i < FLIGHTS; i++) {
 			const spot = arriving
 				? { x: width * clamp(0.5 + (random() + random() - 1) * 0.42), y: height - PITCH * (0.5 + Math.floor(random() * 3)) }
 				: (() => {
@@ -226,7 +428,7 @@ export function createVoiceAura(random: () => number = Math.random) {
 		} else if (previous !== 'off' && mode === 'off') {
 			flights = [];
 			hold = 0;
-			if (input.origin && !still) launch(false, input.origin);
+			if (input.origin && !still) { launch(false, input.origin); letGo(); }
 		}
 		if (!still) time += dt;
 		// Start each sweep from the middle, where the mound was.
@@ -242,27 +444,25 @@ export function createVoiceAura(random: () => number = Math.random) {
 		if (mode === 'off') presence = still ? 0 : approach(presence, 0, 9, dt);
 		else if (!hold) presence = still ? 1 : approach(presence, 1, 4.5, dt);
 
-		const reaching = !still && !!input.pointer && mode !== 'off' && mode !== 'muted';
-		if (reaching && input.pointer) {
-			const follow = reach < 0.02 ? 1 : 1 - Math.exp(-14 * dt);
-			pointer = {
-				x: pointer.x + (input.pointer.x - pointer.x) * follow,
-				y: pointer.y + (input.pointer.y - pointer.y) * follow
-			};
-		}
-		reach = approach(reach, reaching ? 1 : 0, 8, dt);
-
 		for (const flight of flights) flight.age += dt;
 		flights = flights.filter((flight) => flight.age < flight.delay + flight.duration);
 		shape(dt);
+		weave();
+		if (still || (mode === 'off' && presence <= 0.02)) letGo();
+		const hand = still || mode === 'off' || mode === 'muted' ? null : input.pointer;
+		pull(hand, dt);
+		follow(hand, dt);
 		return mode !== 'off' || presence > 0.02 || flights.length > 0;
 	}
 
 	function draw(ctx: AuraContext, theme: AuraTheme) {
 		ctx.clearRect(0, 0, width, height);
 		const shades = auraShades(theme, dim).map((shade) => shade.join(', '));
-		const paint = (tone: number, alpha = 1) =>
-			`rgba(${shades[Math.round(clamp(tone) * SHADES)]}, ${alpha})`;
+		const solid = shades.map((shade) => `rgb(${shade})`);
+		const paint = (tone: number, alpha = 1) => {
+			const shade = Math.round(clamp(tone) * SHADES);
+			return alpha === 1 ? solid[shade] : `rgba(${shades[shade]}, ${alpha})`;
+		};
 
 		// A soft light behind the dots: wide, overlapping lamps, so none shows on its own.
 		if (presence > 0.05) {
@@ -283,58 +483,41 @@ export function createVoiceAura(random: () => number = Math.random) {
 		}
 
 		const visible = 1 - 0.45 * dim;
-		const missing = 1 - presence;
-		for (let column = 0; column < envelope.length; column++) {
-			const tall = envelope[column];
+		const solidity = visible * (mode === 'off' ? presence : 1);
+		for (let column = 0; column < columns; column++) {
 			const x = (column + 0.5) * PITCH;
 			const tone = toneAt(x);
-			const rows = Math.min(Math.ceil(height / PITCH), Math.max(Math.ceil(tall / PITCH), heat[column] > 0.04 ? 4 : 0));
-			for (let row = 0; row < rows; row++) {
+			const top = Math.min(rows, Math.max(Math.ceil(envelope[column] / PITCH), 4));
+			for (let row = 0; row < top; row++) {
 				const y = (row + 0.5) * PITCH;
-				const depth = tall > 0 ? (tall - y) / tall : -1;
-				const threshold = BAYER[row % 8][column % 8];
-				let lit = depth > 0 && depth * 1.55 + 0.04 > threshold + missing;
-				if (!lit && sweep > 0.05 && heat[column] > 0.04) {
-					// Sparks the sweep leaves behind, thinning out as they cool.
-					const flicker = hash(column * 7 + row, Math.floor(time * 5 + hash(column, row) * 5));
-					lit = flicker < heat[column] * 0.3 * (1 - row / 5) * presence;
-				}
-				if (lit) {
-					// The rim sinks into the surface and a bright seam runs between rim and core.
-					const seam = depth > 0 ? bump(depth - 0.5, 0.14) : 0.4;
-					ctx.globalAlpha = visible * (mode === 'off' ? presence : 1);
-					ctx.fillStyle = paint(tone - 0.35 * clamp(1 - depth * 1.7) + 0.45 * seam);
+				const cell = row * columns + column;
+				if (cells[cell] && !empty[cell]) {
+					ctx.globalAlpha = solidity;
+					ctx.fillStyle = paint(shadeAt(tone, depthAt(column, row)));
 					ctx.fillRect(x - DOT / 2, height - y - DOT / 2, DOT, DOT);
-				} else if (depth > 0) {
+				} else if (depthAt(column, row) > 0) {
 					ctx.globalAlpha = 0.22 * presence * visible;
 					ctx.fillStyle = paint(tone - 0.2);
 					ctx.fillRect(x - 0.5, height - y - 0.5, 1, 1);
 				}
 			}
 		}
-
-		if (reach > 0.02) drawReach(ctx, paint);
+		// Loose dots wear the shade of their place, so none changes as it lands.
+		for (let i = 0; i < pulled; i++) {
+			const dot = loose[i];
+			ctx.globalAlpha = solidity * dot.shown;
+			ctx.fillStyle = paint(shadeAt(toneAt((dot.column + 0.5) * PITCH), depthAt(dot.column, dot.row)));
+			ctx.fillRect(dot.x - DOT / 2, height - dot.up - DOT / 2, DOT, DOT);
+		}
 		drawFlights(ctx, paint);
 		ctx.globalAlpha = 1;
 	}
 
-	type Paint = (tone: number, alpha?: number) => string;
+	/** The rim sinks into the surface and a bright seam runs between rim and core. */
+	const shadeAt = (tone: number, depth: number) =>
+		tone - 0.35 * clamp(1 - depth * 1.7) + 0.45 * (depth > 0 ? bump(depth - 0.5, 0.14) : 0.4);
 
-	/** Dots lifted out of the mound towards the mouse, thinning to a tip under it. */
-	function drawReach(ctx: AuraContext, paint: Paint) {
-		const base = envelope[clamp(Math.floor(pointer.x / PITCH), 0, envelope.length - 1)] ?? 0;
-		const lift = Math.min(height - pointer.y, 84) - base * 0.5;
-		if (lift <= PITCH) return;
-		for (let i = 0; i < SPARKS; i++) {
-			const climb = (hash(i, 1) + time * (0.18 + 0.22 * hash(i, 2))) % 1;
-			const spread = 3 + 20 * (1 - climb) ** 1.6;
-			const x = pointer.x + (hash(i, 3) * 2 - 1) * spread + Math.sin(time * 4 + i) * 1.2;
-			const y = height - base * 0.5 - lift * climb * reach;
-			ctx.globalAlpha = reach * presence * (1 - climb ** 3) * (0.55 + 0.45 * hash(i, 4));
-			ctx.fillStyle = paint(0.4 + 0.3 * climb + 0.3 * hash(i, 5));
-			ctx.fillRect(x - DOT / 2, y - DOT / 2, DOT, DOT);
-		}
-	}
+	type Paint = (tone: number, alpha?: number) => string;
 
 	function drawFlights(ctx: AuraContext, paint: Paint) {
 		ctx.lineWidth = 1.2;
@@ -364,10 +547,12 @@ export function createVoiceAura(random: () => number = Math.random) {
 		step,
 		draw,
 		/** Nothing is moving fast: a quiet microphone needs half the frames. */
-		get calm() { return !flights.length && reach < 0.02 && level < 0.06 && sweep < 0.02 && presence > 0.98; },
+		get calm() { return !flights.length && !pulled && level < 0.06 && sweep < 0.02 && presence > 0.98; },
 		/** Dot-mound height per column, in pixels (tests). */
 		get envelope(): ArrayLike<number> { return envelope; },
-		get flights() { return flights.length; }
+		get flights() { return flights.length; },
+		/** Dots away from the mound (tests). */
+		get loose() { return pulled; }
 	};
 }
 

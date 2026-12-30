@@ -58,26 +58,27 @@ object ApiClient {
     @Volatile private var deviceKeys: DeviceKeyRenewal? = null
 
     internal fun installCredentialStore(read: (String) -> Server?, replace: (Server, String) -> Server?) {
-        deviceKeys = DeviceKeyRenewal(read, replace, ::renewDeviceKey)
+        deviceKeys = DeviceKeyRenewal(read, replace, { renewDeviceKey(it) }, inBackground = { renewDeviceKey(it, background = true) })
     }
 
     /** All saved-device producers use this, including tools and native voice. */
-    internal suspend fun currentServer(server: Server): ApiResult<Server> = deviceKeys?.prepare(server)
+    internal suspend fun currentServer(server: Server, background: Boolean = false): ApiResult<Server> = deviceKeys?.prepare(server, background)
         ?: ApiResult.Failure("Open the app to unlock its saved worker credentials.")
 
-    private suspend fun <T> withCurrentServer(server: Server, call: suspend (Server) -> ApiResult<T>): ApiResult<T> =
-        when (val current = currentServer(server)) {
+    private suspend fun <T> withCurrentServer(server: Server, background: Boolean = false, call: suspend (Server) -> ApiResult<T>): ApiResult<T> =
+        when (val current = currentServer(server, background)) {
             is ApiResult.Success -> call(current.data)
             is ApiResult.Failure -> current
             ApiResult.NeedsCfAccess -> ApiResult.NeedsCfAccess
         }
 
-    internal fun keyRenewalRequest(server: Server): Request {
+    internal fun keyRenewalRequest(server: Server, background: Boolean = false): Request {
         require(PairingInput.origin(server.baseUrl) == server.baseUrl)
         return Request.Builder().url("${server.baseUrl}/api/v1/mobile/key/renew")
             .header("Authorization", "Bearer ${server.apiKey}")
             .header("Accept", "application/json").header("Cache-Control", "no-store")
             .cfAccess(server.cfAccessClientId, server.cfAccessClientSecret)
+            .apply { if (background) header("X-Shuffle-Background", "1") }
             .post("{}".toRequestBody(JSON_MEDIA.toMediaType())).build()
     }
 
@@ -102,9 +103,9 @@ object ApiClient {
         } catch (_: Exception) { ApiResult.Failure("The worker returned an invalid key renewal.", code) }
     }
 
-    private suspend fun renewDeviceKey(server: Server): ApiResult<RenewedDeviceKey> = withContext(Dispatchers.IO) {
+    private suspend fun renewDeviceKey(server: Server, background: Boolean = false): ApiResult<RenewedDeviceKey> = withContext(Dispatchers.IO) {
         try {
-            client.newCall(keyRenewalRequest(server)).execute().use { response ->
+            client.newCall(keyRenewalRequest(server, background)).execute().use { response ->
                 if (isCfAccessChallenge(response)) return@withContext ApiResult.NeedsCfAccess
                 val source = response.body?.source()
                     ?: return@withContext ApiResult.Failure("The worker returned an invalid key renewal.", response.code)
@@ -185,7 +186,7 @@ object ApiClient {
     }
 
     /** Register/rotate only this saved phone credential's token, or revoke it. */
-    suspend fun pushToken(server: Server, token: String?): ApiResult<JSONObject> = withCurrentServer(server) { current ->
+    suspend fun pushToken(server: Server, token: String?): ApiResult<JSONObject> = withCurrentServer(server, background = true) { current ->
         withContext(Dispatchers.IO) {
             val request = Request.Builder().url("${current.baseUrl}/api/v1/mobile/push-token")
                 .header("Authorization", "Bearer ${current.apiKey}")
@@ -196,7 +197,7 @@ object ApiClient {
         }
     }
 
-    suspend fun pushState(server: Server): ApiResult<JSONObject> = withCurrentServer(server) { current ->
+    suspend fun pushState(server: Server): ApiResult<JSONObject> = withCurrentServer(server, background = true) { current ->
         withContext(Dispatchers.IO) {
             val request = Request.Builder().url("${current.baseUrl}/api/v1/mobile/push-state")
                 .header("Authorization", "Bearer ${current.apiKey}")
@@ -388,6 +389,11 @@ object ApiClient {
     internal fun errorMessage(code: Int, raw: String, deviceId: String? = null): String {
         val reason = runCatching { JSONObject(raw).optString("detail") }.getOrNull()
         if (code == 403 && reason == "Confirm this device on the worker before connecting") {
+            // Shown only in the shape the worker makes, as text from an error body. Workers before the code send none.
+            val match = runCatching { JSONObject(raw).optString("match_code") }.getOrNull()?.takeIf { it.matches(Regex("[A-Z0-9]{3}-[A-Z0-9]{3}")) }
+            if (match != null) return "Waiting for approval. Code: $match. On that worker, or on a phone or browser that already opens it, go to Settings > Devices and allow this phone only if it shows the same code. Then come back here and try again. Is this phone your only device? Open the worker's home network address in its browser and sign in there with the owner password."
+            if (runCatching { JSONObject(raw).optBoolean("waiting_list_full") }.getOrDefault(false))
+                return "Other phones or browsers are already waiting for approval on this worker, so it could not ask about this phone yet. Where the worker is already open, go to Settings > Devices and allow or deny them, or wait up to 15 minutes. Then try again here."
             // This is our saved enrollment identity, never an ID or label echoed
             // by the hub/worker error body. Account enrollment IDs are UUIDs.
             val ownId = deviceId?.takeIf { it.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) }

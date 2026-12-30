@@ -35,7 +35,7 @@
 	import AppTopBar from './AppTopBar.svelte';
 	import PlacesSheet from './PlacesSheet.svelte';
 	import ThumbBar from './ThumbBar.svelte';
-	import WorkerName from './WorkerName.svelte';
+	import WorkerName from '$lib/components/layout/places/WorkerName.svelte';
 	import WorkerSwitcher from './WorkerSwitcher.svelte';
 	import { canStartSwipe, completes, dragOffset, lockAxis } from './home-swipe';
 
@@ -87,11 +87,22 @@
 		onNewSession();
 	}
 
-	/** "Ask anything": the keyboard comes up with the new chat. */
+	const wordsOfNewChat = () => pageRef?.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]') ?? null;
+	/** The words of "Ask anything" in the bar, for the flight there and back. */
+	const wordsOfBar = () => homeRef?.querySelector<HTMLElement>('[data-thumb-bar] .ask > span') ?? null;
+	/**
+	 * "Ask anything": the words grow out of the bar into the page and the keyboard
+	 * comes up at once. The focus has to happen inside the tap itself: iOS and
+	 * Android show the keyboard for nothing later.
+	 */
 	function ask(start: () => void) {
+		const words = wordsOfBar();
 		start();
 		flushSync();
-		void tick().then(() => pageRef?.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]')?.focus({ preventScroll: true }));
+		const editor = wordsOfNewChat();
+		if (editor) editor.focus({ preventScroll: true });
+		else void tick().then(() => wordsOfNewChat()?.focus({ preventScroll: true }));
+		if (words) void flyText(words, wordsOfNewChat);
 	}
 
 	/** A place from the menu: its name goes on to be the page's title. */
@@ -156,6 +167,9 @@
 					void flyText(title, () => row);
 					lift(title);
 				}
+				// An untouched new chat goes back into the bar it grew out of.
+				const words = chatId || onPage ? null : wordsOfNewChat();
+				if (words && !words.textContent?.trim()) void flyText(words, wordsOfBar, { text: 'Ask anything' });
 				play(pageRef, GOES, { spring: springs.quick });
 				play(homeRef, COMES, { spring: springs.quick });
 			} else {
@@ -313,7 +327,7 @@
 				onNewSession={newChat}
 				{onSettledOpenSession}
 				{onOpenSession}
-				{onOpenFeature}
+				onOpenUpdates={worker.onOpen}
 			>
 				{#snippet homeBar({ ask: start, askLabel }: { ask: () => void; askLabel: string })}
 					<ThumbBar
@@ -326,7 +340,8 @@
 					/>
 				{/snippet}
 				{#snippet homeNote()}
-					{#if worker.name}<div class="worker-line"><WorkerName {worker} /></div>{/if}
+					<!-- The menu names the worker; home says only that something is wrong with it. -->
+					{#if worker.name && worker.trouble}<div class="worker-line"><WorkerName {worker} /></div>{/if}
 				{/snippet}
 			</Sidebar>
 			{#if home}<div class="home-alerts"><NotificationDock omit={undoable?.id} /></div>{/if}
@@ -346,7 +361,6 @@
 			<MainPanel {onOpenSession} navigationOverlayOpen={home}>
 				{#snippet header(ctx)}
 					<AppTopBar
-						onNewChat={newChat}
 						onHome={goHome}
 						{ruled}
 						{worker}
@@ -361,7 +375,7 @@
 		</div>
 	</div>
 </div>
-<WorkerSwitcher labelId={workerLabelId} bind:open={workerOpen} bind:label={workerLabel} bind:notable={workerNotable} bind:name={workerName} bind:trouble={workerTrouble} />
+<WorkerSwitcher {isAdmin} labelId={workerLabelId} bind:open={workerOpen} bind:label={workerLabel} bind:notable={workerNotable} bind:name={workerName} bind:trouble={workerTrouble} />
 <PlacesSheet open={placesOpen} {isAdmin} {worker} onClose={() => (placesOpen = false)} onOpen={openPlace} />
 
 <style>
@@ -393,5 +407,9 @@
 	.page-layer.dragging { box-shadow: 0 0 40px color-mix(in oklab, black 18%, transparent); }
 	.page-dock { flex: none; padding-top: 8px; background: var(--background); }
 	.home-alerts { position: absolute; inset: env(safe-area-inset-top, 0px) 0 0; z-index: 9; pointer-events: none; }
+	/* The voice island has its own line over home's first row, never on it. */
+	.home-layer :global(.home-head) { transition: padding-top var(--dur-move) var(--spring-move); }
+	.home-layer:has(.home-alerts :global(.island)) :global(.home-head) { padding-top: 60px; }
+	@media (prefers-reduced-motion: reduce) { .home-layer :global(.home-head) { transition: none; } }
 	.worker-line { margin: 4px 0 -14px; }
 </style>

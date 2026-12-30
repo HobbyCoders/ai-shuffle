@@ -70,6 +70,32 @@ export function dominantReadingIndex<T extends { getBoundingClientRect(): { top:
 	return reading;
 }
 
+/** The rows on screen and a viewport either side of it: what paging in either
+ *  direction must leave alone. Null when none can be seen. */
+export function rowsAround<T extends { getBoundingClientRect(): { top: number; bottom: number } }>(
+	rows: Iterable<T>, viewport: { top: number; bottom: number }, indexOf: (row: T) => number
+): TranscriptRange | null {
+	const margin = viewport.bottom - viewport.top;
+	if (margin <= 0) return null;
+	let start = Infinity, end = -1;
+	for (const row of rows) {
+		const box = row.getBoundingClientRect();
+		if (box.bottom <= viewport.top - margin || box.top >= viewport.bottom + margin) continue;
+		const index = indexOf(row);
+		if (index < 0) continue;
+		start = Math.min(start, index);
+		end = Math.max(end, index + 1);
+	}
+	return end < 0 ? null : { start, end };
+}
+
+/** How far from the end of the mounted rows the next ones are mounted. A fling
+ *  covers a few thousand pixels while a phone builds one long reply; it must
+ *  not run into the edge before they are in. */
+export function pagingLead(viewportHeight: number): number {
+	return Math.max(2400, viewportHeight * 3);
+}
+
 /** Hard limit for outer items; nested row windows need their own bound. */
 export const TRANSCRIPT_WINDOW_CAP = 120;
 /** Approximate nested markup work, in addition to the outer-row cap. A single
@@ -110,12 +136,14 @@ function rangeAt(start: number, count: number, cap: number, previous?: Transcrip
 /** Per-view range controller. No timers or idle expansion: only explicit
  * navigation moves into history. Apply the same controller to rows inside a
  * large group: an outer-item cap alone cannot bound nested mounted rows. */
-export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30, cost, budget = Infinity, getPinnedRange, getReadingIndex }: {
+export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30, cost, budget = Infinity, getPinnedRange, getReadingIndex, getVisibleRange }: {
 	cap?: number; step?: number; cost?: (index: number) => number; budget?: number;
 	/** Only currently mounted, selected rows may be pinned; never retained DOM trees. */
 	getPinnedRange?: () => TranscriptRange | null;
-	/** Resolve the dominant visible reading key when automatic repricing/paging may evict it. */
-	getReadingIndex?: () => number | null
+	/** Resolve the dominant visible reading key when automatic repricing may evict it. */
+	getReadingIndex?: () => number | null;
+	/** The mounted rows the reader can see (`rowsAround`), which paging keeps. */
+	getVisibleRange?: () => TranscriptRange | null
 } = {}) {
 	if (!Number.isInteger(cap) || cap < 1 || !Number.isInteger(step) || step < 1 || !(budget > 0)) {
 		throw new RangeError('Transcript cap, step and content budget must be positive');
@@ -129,10 +157,11 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 	const weighted = !!cost && Number.isFinite(budget);
 	const charge = (index: number) => Math.max(1, cost?.(index) ?? 1);
 	let selectionLimited = false;
-	/** The range a jump mounted when the reply after its target is over the
-	 * budget (see windowAround). Automatic repricing keeps that pair for as long
-	 * as it is still the mounted range; navigating to any other range ends it. */
-	let jumpPair: TranscriptRange | null = null;
+	/** A range the reader asked for that is over the budget: a jump's target and
+	 * the long reply after it (windowAround), or the next row beside those on
+	 * screen (page). Automatic repricing keeps it for as long as it is still the
+	 * mounted range; navigating to any other range ends it. */
+	let held: TranscriptRange | null = null;
 	/** Where `prepend` left the first mounted row, and how many rows followed it.
 	 * A chat that opened on its newest turns mounts fewer rows than the budget
 	 * allows. Following its end must not fill up with rows above the reader:
@@ -140,7 +169,11 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 	let front: { start: number; rows: number } | null = null;
 	function commit(start: number, end: number, readingIndex?: number | null): TranscriptRange {
 		selectionLimited = false;
-		const selected = getPinnedRange?.();
+		// Nothing to pin when every row is mounted. Do not ask: reading the native
+		// selection forces a layout, and a nested list asks in the commit that
+		// evicts the transcript's oldest rows, before their gap is there to hold
+		// the scroll position.
+		const selected = start === 0 && end === count ? null : getPinnedRange?.();
 		let pinned = selected;
 		// Explicit selection keeps its existing stronger budget priority. A soft
 		// viewport key must not enlarge that span and admit unselected content.
@@ -203,30 +236,28 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		return { start, end };
 	}
 	function move(start: number): TranscriptRange {
-		jumpPair = front = null;
+		held = front = null;
 		const next = startingRange(start);
 		return commit(next.start, next.end);
 	}
 	function followEnd(): TranscriptRange {
-		jumpPair = null;
+		held = null;
 		// A rewind can take most of those rows: then the tail needs older ones.
 		if (front && (count - front.start) * 2 < front.rows) front = null;
 		const next = endingRange(count);
 		return commit(Math.max(next.start, front?.start ?? 0), next.end);
 	}
 	function reprice(checkReadingKey = false): TranscriptRange {
-		// The reader asked for this prompt and its reply. Neither fits the usual
-		// forward fill, so repricing would drop the prompt again at the next turn
-		// boundary of a chat that is still running. Paging that left the range
-		// as it was (no older row fits beside the reply) does not end the pair.
-		// It holds only while it is still that range and still over the budget:
-		// the same indices in another chat, or a reply that has since shrunk,
-		// are priced the normal way.
-		if (jumpPair) {
-			const held = range.start === jumpPair.start && range.end === jumpPair.end && range.end <= count
-				&& charge(range.start) <= budget && charge(range.start) + charge(range.start + 1) > budget;
-			if (held) return range;
-			jumpPair = null;
+		// The reader asked for these rows, and the usual forward fill has no room
+		// for them: repricing would drop one again at the next turn boundary of a
+		// chat that is still running. They are held only while they are still the
+		// mounted range and still over the budget: the same indices in another
+		// chat, or a reply that has since shrunk, are priced the normal way.
+		if (held) {
+			let used = 0;
+			for (let i = range.start; i < Math.min(range.end, count); i++) used += charge(i);
+			if (range === held && range.end <= count && used > budget) return range;
+			held = null;
 		}
 		const next = startingRange(range.start);
 		// Most streaming updates keep the entire mounted slice. Do not
@@ -246,30 +277,45 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 	}
 	const shift = () => weighted ? Math.min(step, Math.max(1, Math.floor((range.end - range.start) / 4))) : step;
 	function toTail(): TranscriptRange { followsTail = true; front = null; return followEnd(); }
-	function extendOlder({ preserveReading = false }: { preserveReading?: boolean } = {}): TranscriptRange {
-		followsTail = false;
-		if (!weighted && !preserveReading) return move(range.start - step);
-		if (!range.start) return range;
-		// Scroll-edge paging is speculative, not permission to replace what the
-		// reader can still see. Pin the same dominant key as automatic repricing;
-		// if no older row fits beside it, leave the range/DOM anchor untouched.
-		// Explicit Show earlier/jump navigation deliberately does not pin it.
-		const reading = preserveReading ? getReadingIndex?.() ?? range.end - 1 : undefined;
+	/**
+	 * Move the slice one step up or down. It always takes in at least one more
+	 * row, and never drops one the reader can see: the far end gives way, and
+	 * where that is not enough the slice goes over the budget for as long as
+	 * those rows are on screen. A step that kept to the budget there left the
+	 * reader at a dead end, or put other rows in place of the ones being read.
+	 */
+	function page(older: boolean): TranscriptRange {
 		const previous = range;
-		let next = weighted ? endingRange(range.end - shift()) : startingRange(range.start - step);
-		if (weighted && (next.start >= previous.start || next.end <= previous.start)) {
-			// Include the first older row, then keep the largest overlapping prefix
-			// that fits. Compute candidates without committing/pinning twice.
-			next = endingRange(startingRange(previous.start - 1).end);
+		if (older ? previous.start <= 0 : previous.end >= count) return range;
+		// A native selection has its own, stronger rule (commit).
+		const seen = getPinnedRange?.() ? null : getVisibleRange?.();
+		const keep = seen && seen.start < previous.end && seen.end > previous.start ? seen : null;
+		let start = previous.start, end = previous.end;
+		if (older) end = keep ? Math.min(end, keep.end) : start;
+		else start = keep ? Math.max(start, keep.start) : end;
+		let used = 0;
+		for (let i = start; i < end; i++) used += charge(i);
+		const fits = (index: number) => end - start < cap && used + charge(index) <= budget;
+		let steps = shift();
+		if (older) {
+			do used += charge(--start); while (--steps > 0 && start > 0 && fits(start - 1));
+			while (end < previous.end && fits(end)) used += charge(end++);
+			// No room for the rows after them: use what is left for older ones.
+			if (end < previous.end) while (start > 0 && fits(start - 1)) used += charge(--start);
+		} else {
+			do used += charge(end++); while (--steps > 0 && end < count && fits(end));
+			while (start > previous.start && fits(start - 1)) used += charge(--start);
+			if (start > previous.start) while (end < count && fits(end)) used += charge(end++);
 		}
-		const paged = commit(next.start, next.end, reading);
-		// The budget can trim the admitted older row straight back off to keep the
-		// reading key. Dropping only newer rows is not paging: the next streaming
-		// reprice re-adds them, and the slice then flips every frame at the top.
-		if (preserveReading && paged.start >= previous.start) range = previous;
-		if (range !== previous) jumpPair = front = null;
+		if (keep && end - start > cap) return range;
+		commit(start, end);
+		if (range !== previous) {
+			held = keep && used > budget ? range : null;
+			if (older) front = null;
+		}
 		return range;
 	}
+	function extendOlder(): TranscriptRange { followsTail = false; return page(true); }
 	return {
 		cap,
 		get visibleRange() { return range; },
@@ -282,7 +328,7 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 			// with the PREVIOUS count can charge rows removed by a session switch.
 			const countChanged = count !== next;
 			count = next;
-			if (options.newSession) front = null;
+			if (options.newSession) held = front = null;
 			hidden = options.hidden ?? hidden;
 			followsTail = options.followTail ?? followsTail;
 			if (hidden && count >= range.end) return range;
@@ -293,25 +339,16 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		prepend(added: number, next: number): TranscriptRange {
 			count = next;
 			range = { start: range.start + added, end: range.end + added };
-			if (jumpPair) jumpPair = range;
+			if (held) held = range;
 			front = { start: range.start, rows: next - range.start };
 			return range;
 		},
 		extendOlder,
 		loadOlder: extendOlder,
 		extendNewer(): TranscriptRange {
-			jumpPair = null;
-			const previous = range;
-			let next = startingRange(range.start + shift());
-			if (weighted && previous.end < count && (next.end <= previous.end || next.start >= previous.end)) {
-				// A heterogeneous body can block the usual step while a smaller
-				// suffix still fits beside the first new row. Retain that keyed
-				// overlap before accepting an unavoidable disjoint window.
-				next = startingRange(endingRange(previous.end + 1).start);
-			}
-			const committed = commit(next.start, next.end);
-			followsTail = committed.end === count;
-			return committed;
+			page(false);
+			followsTail = range.end === count;
+			return range;
 		},
 		windowAround(index: number): TranscriptRange {
 			if (!Number.isInteger(index) || index < 0 || index >= count) return range;
@@ -336,11 +373,25 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 				else right = false;
 			}
 			const committed = commit(start, end);
-			jumpPair = paired && used > budget && committed.start === index && committed.end === index + 2 ? committed : null;
+			held = paired && used > budget && committed.start === index && committed.end === index + 2 ? committed : null;
 			return committed;
 		},
 		/** Saved scrollTop is relative to this exact bounded range, not cap/2. */
-		restoreRange(saved: TranscriptRange): TranscriptRange { followsTail = false; return move(saved.start); },
+		restoreRange(saved: TranscriptRange): TranscriptRange {
+			followsTail = false;
+			const { start, end } = saved;
+			if (start >= 0 && start < end && end <= count && end - start <= cap) {
+				let used = 0;
+				for (let i = start; i < end; i++) used += charge(i);
+				// The reader had more than the budget here (`held`), and still has.
+				if (used > budget) {
+					front = null;
+					commit(start, end);
+					return (held = range);
+				}
+			}
+			return move(start);
+		},
 		toTail,
 		onStreamingChange(value: boolean): TranscriptRange { streaming = value; return range; },
 		pauseWhenHidden(value: boolean): TranscriptRange {

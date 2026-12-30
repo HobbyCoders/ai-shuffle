@@ -22,6 +22,7 @@ degraded reader) falls back to reading from its own cursor, so the
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import time
@@ -39,7 +40,7 @@ from typing import (
     Union,
 )
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.requests import ClientDisconnect
 
 from app.api.auth import require_auth
@@ -47,6 +48,7 @@ from app.api.sessions_helpers import require_transcript_session
 from app.api.sse_utils import PassiveEventResponse, is_client_disconnect
 from app.core.event_gateway import LOG_RECHECK, get_gateway
 from app.core.history_backfill import ensure_backfilled
+from app.core.mobile_tool_identity import request_principal
 from app.core.transcript_replay import (
     _BACKFILL_CHUNK_BYTES as _BACKFILL_CHUNK_BYTES,
 )
@@ -128,6 +130,7 @@ from app.db.session_events import (
     get_user_seq_for_turn,
     has_event_at,
 )
+from app.static_assets import accepts_gzip
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +152,9 @@ LIVE_RESYNC_SECONDS = 120.0
 _TAIL_QUEUE_MAXSIZE = 64
 
 _PAGE = 500
+
+# The most turns one page of older history may ask for (``earlier_page``).
+MAX_PAGE_TURNS = 120
 
 # Streaming deltas are coalesced during backfill. A finished turn's
 # assistant.thinking_delta / assistant.text_delta rows are the same text the
@@ -257,6 +263,18 @@ def _frame(row: Dict[str, Any]) -> str:
     return f"id: {row['seq']}\nevent: {row['event_type']}\ndata: {data}\n\n"
 
 
+def _caught_up_frame(seq: int, epoch: str) -> str:
+    data = json.dumps({"seq": seq, "epoch": epoch})
+    return f"event: caught_up\ndata: {data}\n\n"
+
+
+#: So many rows at once are not live typing but a backlog (another worker's
+#: chat after an absence). An open chat then shows them in one step: they go
+#: out between this frame and the next ``caught_up``.
+_BULK_ROWS = 50
+_CATCHING_UP_FRAME = "event: catching_up\ndata: {}\n\n"
+
+
 def _reset_frame(reason: str, epoch: str) -> str:
     data = json.dumps({"reason": reason, "epoch": epoch})
     return f"event: reset\ndata: {data}\n\n"
@@ -290,6 +308,8 @@ class _TailBatch(NamedTuple):
     last_seq: int
     frames: Tuple[Tuple[int, str], ...]
     epoch: Optional[str] = None
+    # The reader goes on at once with another batch.
+    more: bool = False
 
 
 # Pushed into the reader's gateway queue to force a read pass (cursor seeding).
@@ -468,6 +488,7 @@ class _SessionTail:
 
     async def _read_and_publish(self) -> None:
         """ONE read + ONE serialization per batch, fanned out to every client."""
+        more = False
         while True:
             cursor = int(self._cursor or 0)
             # Before the rows: a rewrite between the reads then costs a reload,
@@ -475,6 +496,8 @@ class _SessionTail:
             token = await asyncio.to_thread(get_rewrite_token, self.session_id) if cursor == 0 else None
             rows = await asyncio.to_thread(get_events, self.session_id, cursor, _PAGE)
             if not rows:
+                if more:  # a full page was the last one after all
+                    self._publish(_TailBatch(cursor, cursor, (), self._epoch))
                 return
             if merged_row_crosses_cursor(rows, cursor):
                 # Same read as the rows below: a merge that landed after the
@@ -491,8 +514,9 @@ class _SessionTail:
                 # from before or after this read.
                 self._epoch = reader_epoch(str(rows[0]["id"]), token)
             self._cursor = frames[-1][0]
-            self._publish(_TailBatch(cursor, frames[-1][0], frames, self._epoch))
-            if len(rows) < _PAGE:
+            more = len(rows) >= _PAGE
+            self._publish(_TailBatch(cursor, frames[-1][0], frames, self._epoch, more))
+            if not more:
                 return
 
     def reset_clients(self, epoch: str) -> None:
@@ -545,9 +569,17 @@ class _CursorCrossed(Exception):
 
 
 async def _replay_from(
-    session_id: str, from_seq: int
+    session_id: str, from_seq: int, until: Optional[int] = None
 ) -> AsyncIterator[Tuple[int, str]]:
     """Yield ``(seq, frame)`` for the backfill, coalescing streaming deltas."""
+    async for row in _replay_rows(session_id, from_seq, until):
+        yield row["seq"], _frame(row)
+
+
+async def _replay_rows(
+    session_id: str, from_seq: int, until: Optional[int] = None
+) -> AsyncIterator[Dict[str, Any]]:
+    """The backfill's rows past ``from_seq``, and before ``until`` when given."""
     pending: List[Optional[Dict[str, Any]]] = [None]
     coalesce_progress = _perf_switch_on(_COALESCE_PROGRESS_ENV)
     progress_pending: List[Optional[Dict[str, Any]]] = [None]
@@ -563,6 +595,10 @@ async def _replay_from(
         page = await asyncio.to_thread(get_events, session_id, page_from, _PAGE)
         if merged_row_crosses_cursor(page, page_from):
             raise _CursorCrossed
+        more = len(page) == _PAGE
+        if until is not None and page and page[-1]["seq"] >= until:
+            page = [row for row in page if row["seq"] < until]
+            more = False
         if tool_uses is None:
             first_delta = next(
                 (r["seq"] for r in page if r.get("event_type") == _TOOL_INPUT_DELTA),
@@ -579,15 +615,15 @@ async def _replay_from(
                     )
                     tool_uses = {}
         for row in _rows(_coalesce_deltas(page, pending, tool_uses)):
-            yield row["seq"], _frame(row)
+            yield row
         if page:
             page_from = page[-1]["seq"]
-        if len(page) < _PAGE:
+        if not more:
             break
     for row in _rows(_flush_pending(pending)):
-        yield row["seq"], _frame(row)
+        yield row
     for row in _flush_pending_progress(progress_pending):
-        yield row["seq"], _frame(row)
+        yield row
 
 
 async def _tail_from_db(
@@ -782,14 +818,14 @@ async def event_stream(
                 session_id, frames_sent, bytes_sent, elided,
                 (time.monotonic() - start_time) * 1000,
             )
-        caught_up = json.dumps({"seq": cursor, "epoch": log_epoch})
-        yield f"event: caught_up\ndata: {caught_up}\n\n"
+        yield _caught_up_frame(cursor, log_epoch)
 
         # 2. Live tail. Steady state is a pushed batch from the session's shared
         #    reader — no DB work per client. Everything else (a discontinuity, a
         #    degraded reader, a dead gateway, the periodic re-sync) reconciles by
         #    reading from this client's own cursor.
         resync_at = time.monotonic() + LIVE_RESYNC_SECONDS
+        bulk = False  # between ``catching_up`` and its ``caught_up``
         while True:
             timed_out = False
             item: Any = None
@@ -831,9 +867,20 @@ async def event_stream(
                         return
                 if item.prev_seq == cursor:
                     # Continues exactly where we stopped: emit as-is.
-                    for seq, frame in item.frames:
-                        yield frame
-                        cursor = seq
+                    if not bulk and len(item.frames) >= _BULK_ROWS:
+                        bulk = True
+                        yield _CATCHING_UP_FRAME
+                    if bulk:
+                        if item.frames:
+                            yield "".join(frame for _, frame in item.frames)
+                            cursor = item.last_seq
+                        if not item.more:
+                            bulk = False
+                            yield _caught_up_frame(cursor, log_epoch)
+                    else:
+                        for seq, frame in item.frames:
+                            yield frame
+                            cursor = seq
                 elif item.last_seq > cursor:
                     # Discontinuity (dropped batch / late attach): never guess.
                     reconcile = True
@@ -844,7 +891,7 @@ async def event_stream(
 
             now = time.monotonic()
             if timed_out:
-                reconcile = now >= resync_at or not _push_delivery_healthy(tail)
+                reconcile = bulk or now >= resync_at or not _push_delivery_healthy(tail)
             elif now >= resync_at:
                 reconcile = True
 
@@ -878,12 +925,18 @@ async def event_stream(
             if log_epoch != EMPTY_LOG_EPOCH:
                 log_epoch = checked_epoch
             wrote = False
+            if not bulk and await asyncio.to_thread(get_max_seq, session_id) - cursor >= _BULK_ROWS:
+                bulk = True
+                yield _CATCHING_UP_FRAME
             async for seq, frame, row_id in _tail_from_db(session_id, cursor):
                 if log_epoch == EMPTY_LOG_EPOCH and cursor == 0:
                     log_epoch = row_id
                 yield frame
                 cursor = seq
                 wrote = True
+            if bulk:
+                bulk = False
+                yield _caught_up_frame(cursor, log_epoch)
             if rejoined:
                 tail.note_cursor(cursor, log_epoch)
             resync_at = time.monotonic() + LIVE_RESYNC_SECONDS
@@ -982,4 +1035,59 @@ async def stream_session_events(
         _batch_backfill(event_stream(session_id, from_seq, epoch, tail, full)),
         media_type="text/event-stream",
         headers=headers,
+        principal=await asyncio.to_thread(request_principal, request),
+    )
+
+
+async def earlier_page(
+    session_id: str, before: int, turns: Optional[int] = None
+) -> Dict[str, Any]:
+    """The stored events of the turns in front of event ``before``.
+
+    A chat opened at its newest turns (``window_start``) reads backwards with
+    this, one page at a time. ``start`` is the first seq the reader then holds,
+    or ``None`` once nothing older is left, and ``launches`` are the chats and
+    agents started before it. The events are exactly those a ``full`` replay
+    sends for the same range.
+    """
+    epoch = await asyncio.to_thread(get_reader_epoch, session_id)
+    start = await asyncio.to_thread(get_tail_window_start, session_id, before, turns)
+    launches = await asyncio.to_thread(get_launches_before, session_id, start) if start else []
+    rows = [row async for row in _replay_rows(session_id, (start or 1) - 1, before)]
+    # A log replaced while it was read would be a mix of two.
+    if await asyncio.to_thread(get_reader_epoch, session_id) != epoch:
+        raise _CursorCrossed
+    return {
+        "start": start,
+        "epoch": epoch,
+        "launches": [_wire(row) for row in launches],
+        "events": [_wire(row) for row in rows],
+    }
+
+
+def _encode_page(page: Dict[str, Any], gzipped: bool) -> bytes:
+    body = json.dumps(page, default=str).encode()
+    return gzip.compress(body, 4) if gzipped else body
+
+
+@router.get("/{session_id}/events/earlier")
+async def read_earlier_events(
+    request: Request,
+    session_id: str,
+    before: int = Query(ge=1),
+    turns: Optional[int] = Query(None, ge=1, le=MAX_PAGE_TURNS),
+    token: str = Depends(require_auth),
+):
+    """One page of a long chat's older turns, read backwards from ``before``."""
+    await require_transcript_session(request, session_id)
+    try:
+        page = await earlier_page(session_id, before, turns)
+    except _CursorCrossed:
+        raise HTTPException(409, "The conversation was replaced while it was read") from None
+    gzipped = accepts_gzip(request.headers.get("accept-encoding", ""))
+    return Response(
+        await asyncio.to_thread(_encode_page, page, gzipped),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store", "Vary": "Accept-Encoding",
+                 **({"Content-Encoding": "gzip"} if gzipped else {})},
     )

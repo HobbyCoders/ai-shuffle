@@ -15,7 +15,7 @@ from app.api.auth import require_admin
 from app.core.request_identity import get_client_ip
 from app.core import pairing
 from app.core.config import settings
-from app.db import database
+from app.db import browser_signins, database, mobile_hub
 from app.db.async_database import run_sync
 
 
@@ -48,8 +48,10 @@ class _ExchangeRateLimiter:
     before it consumes database capacity.
     """
 
-    def __init__(self, *, limit: int = 10, window_seconds: int = 60) -> None:
+    def __init__(self, *, limit: int = 10, window_seconds: int = 60,
+                 message: str = "Too many pairing attempts. Wait a minute and try again.") -> None:
         self.limit = limit
+        self.message = message
         self.window_seconds = window_seconds
         self._attempts: Dict[str, Deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
@@ -64,7 +66,7 @@ class _ExchangeRateLimiter:
             if len(attempts) >= self.limit:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many pairing attempts. Wait a minute and try again.",
+                    detail=self.message,
                 )
             attempts.append(now)
 
@@ -189,7 +191,9 @@ async def exchange_grant(
 @router.get("/clients")
 async def list_clients(_: str = Depends(require_admin)) -> Dict[str, Any]:
     clients = await run_sync(database.list_paired_clients, include_revoked=False)
-    return {"clients": [_public_client(client) for client in clients]}
+    # A browser or phone the owner has not allowed is a request, not a device yet.
+    hidden = {*await run_sync(browser_signins.waiting), *await run_sync(mobile_hub.devices_not_in_use_here)}
+    return {"clients": [_public_client(client) for client in clients if client["device_id"] not in hidden]}
 
 
 @router.patch("/clients/{client_id}")

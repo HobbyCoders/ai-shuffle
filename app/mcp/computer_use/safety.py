@@ -6,7 +6,9 @@ import logging
 import sys
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
+from itertools import accumulate
 
 from app.mcp.computer_use import abort
 
@@ -111,6 +113,137 @@ class Takeover:
             self.call.takeover(rev)
         if self.pending == rev:
             self.pending = None
+
+    def placed_at(self, point):
+        """The agent is about to put the pointer here."""
+        self.placed = (tuple(point), time.monotonic())
+
+    def hand_back(self):
+        """The owner's next instruction arrived."""
+
+    def settle(self, sleep):
+        """Wait, before an action, until the owner's hands are off."""
+
+
+# A mouse with nobody pushing it still reports: sensor noise, a resting hand and
+# moves of zero pixels arrive many times a second. Only a push takes control.
+_PUSH_PX = 12
+_PUSH_WINDOW_S = .5
+# After an approval the owner's hand is still on the mouse or keyboard they
+# answered with. The task starts once it has been off them this long.
+_HANDOFF_QUIET_S = .6
+_HANDOFF_WAIT_S = 15.0
+
+
+def _cursor():
+    import ctypes
+    from ctypes import wintypes
+    point = wintypes.POINT()
+    return (point.x, point.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
+
+
+class TypedTakeover(Takeover):
+    """For a task in a typed chat, whose owner answers with the same mouse and keyboard.
+
+    Until the first action after an answer, nothing they do is a takeover: they
+    may let go of the mouse or switch to the app. The action waits for them, and
+    Stop and Esc work. After that, only a message sent later than their takeover
+    hands control back (`talk_control.Lease.take`).
+    """
+
+    def __init__(self, call, loop):
+        super().__init__(call, loop)
+        self.left = None  # where the pointer was before the agent moved it, and when
+        self.steps = deque()  # (when, dx, dy) of the last half second
+        self.handoff = True
+        self.since = 0.0  # when the last handoff ended; earlier travel no longer counts
+        self.touched = time.monotonic()
+        self._dpi = False
+
+    def pointer(self, msg, data):
+        if not data.flags & 1 and _watch is self:
+            if msg in (0x202, 0x205, 0x208, 0x20C):
+                return True  # Button up: its press already counted.
+            handoff = self.handoff  # An event that began in the handoff belongs to it.
+            if msg != 0x200 or self._pushed((data.pt.x, data.pt.y)):
+                self.signal(handoff)
+        return True
+
+    def _pushed(self, point):
+        """Whether a person is moving the mouse, from how far each event carries it.
+
+        The hook sees where the pointer will go while it is still where it was.
+        So a pointer placed by the agent or by the app itself adds nothing here.
+        """
+        if not self._dpi:
+            from app.mcp.computer_use.scaling import _ensure_dpi_awareness
+            _ensure_dpi_awareness()  # this hook's thread, to compare physical pixels
+            self._dpi = True
+        now = time.monotonic()
+        spots = [_cursor()]
+        if self.left and now - self.left[1] < .1:
+            spots.append(self.left[0])  # The event may predate the agent's move.
+        steps = [(point[0] - spot[0], point[1] - spot[1]) for spot in spots if spot]
+        if not steps:
+            return True  # Unreadable pointer: never assume that nobody is there.
+        x, y = min(steps, key=lambda step: max(abs(step[0]), abs(step[1])))
+        if x or y:
+            self.steps.append((now, x, y))
+        while self.steps and (now - self.steps[0][0] > _PUSH_WINDOW_S or self.steps[0][0] < self.since):
+            self.steps.popleft()
+        # The widest reach, not the sum: a push right after one to the other side counts.
+        paths = [list(accumulate((step[i] for step in self.steps), initial=0)) for i in (1, 2)]
+        pushed = max(max(path) - min(path) for path in paths) >= _PUSH_PX
+        if pushed:
+            self.steps.clear()  # Spent: noise right after a push is not another one.
+        return pushed
+
+    def signal(self, handoff=False):
+        call, rev, at = self.call, self.call.revision, time.time()
+        if handoff or self.handoff:
+            self.touched = time.monotonic()
+        elif not call.taken and self.pending != rev:
+            self.pending = rev
+            try:
+                self.loop.call_soon_threadsafe(self._deliver, rev, at)
+            except RuntimeError:  # loop closed during call teardown
+                self.pending = None
+
+    def _deliver(self, rev, at):
+        if self is _watch:
+            self.call.take(at)
+        if self.pending == rev:
+            self.pending = None
+
+    def placed_at(self, point):
+        self.left = (_cursor(), time.monotonic())
+
+    def hand_back(self):
+        self.touched = time.monotonic()
+        self.handoff = True
+
+    def settle(self, sleep):
+        deadline = time.monotonic() + _HANDOFF_WAIT_S
+        while self.handoff:
+            now = time.monotonic()
+            if physical_held():  # A drag or a held key makes no events while it rests.
+                self.touched = now
+            if now - self.touched >= _HANDOFF_QUIET_S:
+                self.since = now
+                self.handoff = False
+            elif now >= deadline:
+                from app.mcp.computer_use.errors import ActionError
+                raise ActionError("USER_BUSY", "The user is still using the mouse or keyboard, so control has "
+                                  "not started. Nothing was sent. The approval still holds: repeat this call.")
+            else:
+                sleep(.05)
+
+
+def settle(session_id, sleep):
+    """Before a direct action, wait until the owner's hands are off."""
+    watch = _watch
+    if watch and watch.call.session_id == session_id:
+        watch.settle(sleep)
 
 
 # Only timing, never keys, characters or pointer history. Start with a full
@@ -378,7 +511,7 @@ class SafeInput:
         with self._guard():
             watch = _watch
             if watch and watch.call.session_id == self.session_id:
-                watch.placed = (tuple(point), time.monotonic())
+                watch.placed_at(point)
             global _placement
             if self.borrow_stamp is not None:
                 _placement = (tuple(point), time.monotonic())

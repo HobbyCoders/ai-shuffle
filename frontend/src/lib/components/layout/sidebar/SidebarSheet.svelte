@@ -5,9 +5,10 @@
 	 * On the phone it is a bottom sheet over a dimmed scrim: drag it down past
 	 * 70px, flick it down, or tap the scrim to dismiss ($lib/components/ui/sheet-drag).
 	 * On desktop the same content becomes a
-	 * small popover; the caller places it with `placement` (the More flyout sits
-	 * beside the rail, the filter popover under the filter button), and the
-	 * scrim turns transparent so it only catches the outside click. A popover
+	 * small popover; the caller places it with `placement` (under the filter in
+	 * the top row, or over the bar at the foot), and the scrim turns transparent so it only catches a click
+	 * elsewhere in the panel. A press or the focus landing outside the panel closes it too, and goes on to
+	 * what it landed on. A popover
 	 * opened from a row passes that row as `anchor` and opens right beside it.
 	 *
 	 * The sheet lives inside the sidebar plane rather than a portal, so it moves
@@ -34,20 +35,21 @@
 		role?: 'dialog' | 'menu';
 		/** True on the mobile shell: bottom sheet with a drag handle. */
 		phone: boolean;
-		/** Desktop placement class: 'flyout' (beside the rail) or 'popover'. */
-		placement?: 'flyout' | 'popover';
+		/** Desktop: under the top row's filter ('scope') or over the foot's bar ('dock'). */
+		placement?: 'scope' | 'dock';
 		/** Desktop popover only: the row that opened it, so it opens beside that row. */
 		anchor?: SheetAnchor | null;
 		onClose: () => void;
 		children: Snippet;
 	}
 
-	let { open, label, marker, title = label, subtitle, role = 'dialog', phone, placement = 'popover', anchor = null, onClose, children }: Props = $props();
+	let { open, label, marker, title = label, subtitle, role = 'dialog', phone, placement = 'scope', anchor = null, onClose, children }: Props = $props();
 
 	const phoneSheet = $derived(phone && !!marker);
-	const anchored = $derived(!phone && placement === 'popover' && anchor ? anchoredPopover(anchor) : null);
+	const anchored = $derived(!phone && anchor ? anchoredPopover(anchor) : null);
 
 	let sheetRef = $state<HTMLDivElement | null>(null);
+	let scrimRef = $state<HTMLDivElement | null>(null);
 	let dragY = $state(0);
 	let dragging = $state(false);
 	let start: { drag: SheetDrag; id: number } | null = null;
@@ -65,9 +67,25 @@
 			return () => {
 				const target = returnFocus;
 				returnFocus = null;
+				// Closed by something else that took the focus: it keeps it.
+				const held = document.activeElement;
+				if (held && held !== document.body && !sheetRef?.contains(held)) return;
 				if (target?.isConnected) target.focus({ preventScroll: true });
 			};
 		}
+	});
+
+	$effect(() => {
+		if (!open || phone) return;
+		const elsewhere = (event: Event) => {
+			if (event.target instanceof Node && !sheetRef?.contains(event.target) && event.target !== scrimRef && event.target !== returnFocus) onClose();
+		};
+		window.addEventListener('pointerdown', elsewhere, true);
+		window.addEventListener('focusin', elsewhere, true);
+		return () => {
+			window.removeEventListener('pointerdown', elsewhere, true);
+			window.removeEventListener('focusin', elsewhere, true);
+		};
 	});
 
 	function onPointerDown(e: PointerEvent) {
@@ -110,10 +128,10 @@
 	<PhoneSheet {open} {title} {subtitle} {marker} {role} {onClose} {children} />
 {:else}
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-<div class="sheet-scrim" class:open class:phone class:clear={!phone} onclick={onClose}></div>
+<div class="sheet-scrim" bind:this={scrimRef} class:open class:phone class:clear={!phone} onclick={onClose}></div>
 <div
 	bind:this={sheetRef}
-	class="sheet {phone ? 'phone' : placement}"
+	class="sheet {phone ? 'phone' : `popover ${anchored ? '' : placement}`}"
 	class:open
 	class:dragging
 	class:above={anchored?.side === 'above'}
@@ -230,40 +248,31 @@
 	}
 
 	/* Desktop: a small popover that scales in from its anchor corner. */
-	.sheet.flyout,
 	.sheet.popover {
-		padding: 6px;
-		border-radius: 12px;
+		right: 12px;
+		width: min(300px, calc(100% - 24px));
+		max-height: calc(100% - 140px);
+		overflow-y: auto;
+		padding: 12px 12px 6px;
+		border: 0;
+		border-radius: var(--float-radius);
+		box-shadow: var(--float-edge), var(--float-shadow);
 		opacity: 0;
 		pointer-events: none;
-		transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.14s ease;
-	}
-	.sheet.flyout {
-		left: 6px;
-		bottom: 10px;
-		width: 224px;
-		transform-origin: 0 100%;
-		transform: translateY(6px) scale(0.97);
-	}
-	.sheet.popover {
-		right: 8px;
-		top: 96px;
-		width: min(280px, calc(100% - 16px));
-		max-height: calc(100% - 110px);
-		overflow-y: auto;
-		padding: 10px 10px 4px;
 		transform-origin: 100% 0;
 		transform: translateY(-6px) scale(0.97);
+		transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.14s ease;
 	}
+	.sheet.scope { top: 48px; left: 12px; right: auto; transform-origin: 60px 0; }
+	.sheet.dock { bottom: 72px; left: 12px; right: auto; transform-origin: 50% 100%; transform: translateY(6px) scale(0.97); }
 	/* Opened from a row low in the list: it grows up from that row instead. */
 	.sheet.popover.above {
 		transform-origin: 100% 100%;
 		transform: translateY(6px) scale(0.97);
 	}
-	.sheet.flyout.open,
 	.sheet.popover.open { opacity: 1; pointer-events: auto; transform: none; }
 
 	@media (prefers-reduced-motion: reduce) {
-		.sheet.phone, .sheet.flyout, .sheet.popover, .sheet-scrim { transition: none; }
+		.sheet.phone, .sheet.popover, .sheet-scrim { transition: none; }
 	}
 </style>

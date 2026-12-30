@@ -791,7 +791,7 @@
 		// The page and the list sit side by side, so give the panel the room.
 		if (embedded && !platform.isMobile && !panel.expanded) {
 			expandedForDesign = true;
-			browserPanel.setExpanded(sessionId, true);
+			browserPanel.setExpanded(sessionId, true, false);
 		}
 	}
 
@@ -801,7 +801,7 @@
 		// The list is kept for next time; its previews come off the page (below).
 		designOriginal = false;
 		browserPanel.setInspectMode(false, sessionId);
-		if (expandedForDesign) browserPanel.setExpanded(sessionId, false);
+		if (expandedForDesign) browserPanel.setExpanded(sessionId, false, false);
 		expandedForDesign = false;
 	}
 

@@ -456,6 +456,16 @@ function findByToolId(messages, toolId, known) {
   }
   return void 0;
 }
+function waitsBehindStarted({ messages, openLaunch }, card) {
+  if (card?.toolStarted) return false;
+  if (openLaunch) return true;
+  for (let i = (card ? messages.indexOf(card) : messages.length) - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") return false;
+    if (m.type === "tool_use" && m.toolStatus === "running" && m.toolStarted) return true;
+  }
+  return false;
+}
 function taskModelFor(summaries, ...keys) {
   for (const key of keys) {
     if (!key) continue;
@@ -1076,6 +1086,7 @@ function reduceInternal(state, event, observe) {
         parked: false,
         liveTurnId: typeof event.turn_id === "string" ? event.turn_id : state.liveTurnId,
         liveTurnProfileId: typeof event.profile_id === "string" && event.profile_id ? event.profile_id : null,
+        openLaunch: null,
         pendingPumpAck: null,
         pumpAckBuffer: "",
         liveModel: null,
@@ -1550,7 +1561,8 @@ function reduceInternal(state, event, observe) {
           messages: replaceById(next.messages, existing.id, {
             toolName: str(event.name),
             ...input ? { toolInput: input } : {},
-            ...screenshot ? { toolScreenshot: screenshot } : {}
+            ...screenshot ? { toolScreenshot: screenshot } : {},
+            ...waitsBehindStarted(next, existing) ? { toolQueued: true } : {}
           })
         };
       }
@@ -1567,9 +1579,28 @@ function reduceInternal(state, event, observe) {
         ...input ? { toolInput: input } : {},
         ...screenshot ? { toolScreenshot: screenshot } : {},
         // A voice research card outlives a dropped agent attempt.
-        ...syntheticTranscript ? { turnId } : {}
+        ...syntheticTranscript ? { turnId } : {},
+        ...waitsBehindStarted(next) ? { toolQueued: true } : {}
       };
       return appendMessage(next, msg, seq);
+    }
+    // The engine reached this call. The calls made after it wait their turn
+    // until their own start; an engine that sends no starts queues nothing.
+    case "tool.started": {
+      const toolUseId = str(event.tool_use_id);
+      const card = toolUseId && findByToolId(state.messages, toolUseId, state.messageOriginSeq);
+      if (!card || card.toolStatus !== "running") return state;
+      const from = state.messages.indexOf(card);
+      return {
+        ...state,
+        openLaunch: null,
+        // never read-only, so nothing starts before it ends
+        messages: state.messages.map((m, i) => {
+          if (i === from) return { ...m, toolStarted: true, toolQueued: false };
+          const waits = i > from && m.type === "tool_use" && m.toolStatus === "running" && !m.toolStarted && !m.toolQueued && m.toolInput !== void 0;
+          return waits ? { ...m, toolQueued: true } : m;
+        })
+      };
     }
     case "tool.input_delta": {
       const toolUseId = str(event.tool_use_id);
@@ -1615,6 +1646,7 @@ function reduceInternal(state, event, observe) {
       if (!toolUseId) return state;
       const existing = findByToolId(state.messages, toolUseId, state.messageOriginSeq);
       if (!existing) {
+        if (state.openLaunch === toolUseId) state = { ...state, openLaunch: null };
         const card = findSubagentByTask(state.messages, toolUseId, state.messageOriginSeq);
         if (!card || card.agentStatus !== "running") return state;
         const preview = str(event.content_preview);
@@ -1667,6 +1699,10 @@ function reduceInternal(state, event, observe) {
         return next;
       const launchToolUseId = str(event.launch_tool_use_id);
       const absorbedCard = launchToolUseId ? next.messages.find((m) => m.type === "subagent" && m.toolId === launchToolUseId) : void 0;
+      const launchCall = launchToolUseId ? findByToolId(next.messages, launchToolUseId, next.messageOriginSeq) : void 0;
+      if (launchCall?.toolStarted && launchCall.toolStatus === "running" && !isSwarmTool(launchCall.toolName ?? "")) {
+        next = { ...next, openLaunch: launchToolUseId };
+      }
       next = withoutMessages(
         next,
         (m) => m.type === "tool_use" && (m.toolId === taskId || !!launchToolUseId && m.toolId === launchToolUseId) && !isSwarmTool(m.toolName ?? "") || !!absorbedCard && m.id === absorbedCard.id
@@ -2495,7 +2531,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "42109810ad01af81e17e59da4e8e349b039e9d5003d9eb4e4f2ed689d4f8e638";
+var REDUCER_FINGERPRINT = "cfb6be44a2b490c4b016338f9b5dd6cc2b977d86faf8f3af2bb7eb47e36063c8";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

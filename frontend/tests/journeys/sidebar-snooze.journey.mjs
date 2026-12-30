@@ -37,12 +37,13 @@
 // checked by hand: waiting a minute per variant is too slow for the suite.
 // `--mobile-shell` runs the swipe cases in the built `/mobile/` app.
 import { runJourney } from './runner.mjs';
-import { SEEDED, api, expect, gotoApp, openFromSidebar, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
+import { SEEDED, api, expect, gotoApp, laneCard, laneOf, openFromSidebar, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
 const CARD = (id) => `[data-session-card="${id}"]`;
-const laneOf = (page, id) => page.evaluate((selector) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') ?? null, CARD(id));
+/** The wake time in a row's second line, after the project. */
+const WAKES = /(^|, )until \S/;
 
 async function waitLane(page, id, lane, timeout = 30_000) {
 	const sessions = await showSidebar(page);
@@ -52,8 +53,7 @@ async function waitLane(page, id, lane, timeout = 30_000) {
 		if ((await section.getAttribute('aria-expanded')) === 'false') await section.click();
 	}
 	try {
-		await page.waitForFunction(({ selector, lane }) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') === lane,
-			{ selector: CARD(id), lane }, { timeout });
+		await page.locator(laneCard(lane, id)).waitFor({ state: 'attached', timeout });
 	} catch {
 		throw new Error(`the row never reached the ${lane} group; it is in ${await laneOf(page, id)}`);
 	}
@@ -124,6 +124,24 @@ async function expectHome(page, home, what) {
 }
 
 /**
+ * Where the row is once it is at rest. A row that changes group glides to its
+ * new place, at first under that group's sticky header, and a finger there
+ * presses the header. The script is at the row about 100ms after the move,
+ * sooner than a person could aim at it.
+ */
+async function restingBox(page, id) {
+	const resting = await page.waitForFunction((selector) => {
+		const row = document.querySelector(selector);
+		if (!row || row.getAnimations().length > 0) return null;
+		const { x, y, width, height } = row.getBoundingClientRect();
+		return { x, y, width, height };
+	}, CARD(id), { timeout: 5_000 }).catch(() => {
+		throw new Error('the row never came to rest before the swipe');
+	});
+	return resting.jsonValue();
+}
+
+/**
  * A finger dragging across the row, 60% of its width (past the 40% commit
  * point), paced like a real swipe and held before lifting so it commits on
  * distance, not as a flick. `beforeLift` looks at the row mid-drag.
@@ -135,7 +153,7 @@ async function swipeRow(page, id, direction, beforeLift, { travel: fixed } = {})
 	const row = page.locator(CARD(id));
 	// Centred: the phone app's bar lies over the end of its list.
 	await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-	const box = await row.boundingBox();
+	const box = await restingBox(page, id);
 	const y = box.y + box.height / 2;
 	// Start clear of the screen edges, where the system takes back swipes.
 	const from = direction > 0 ? box.x + 40 : box.x + box.width - 40;
@@ -302,13 +320,14 @@ await runJourney({
 				await selectBoth();
 				if (desktop) {
 					// Electron applies app regions in DOM order, not visual stacking
-					// order. The covered header must not take the toolbar’s clicks.
-					const region = await dragRegion();
-					expect(region === 'no-drag', `the covered title bar steals clicks from the selection toolbar (app-region: ${region})`);
+					// order. The toolbar takes the Ask bar's place at the foot, so the
+					// header's drag region must not reach under its buttons.
+					const [head, tools] = [await chats.locator('.p-head').boundingBox(), await bar.boundingBox()];
+					expect(head.y + head.height <= tools.y, `the title bar's drag region (to ${head.y + head.height}) covers the selection toolbar (from ${tools.y})`);
 				}
 				await cancel.click();
 				await cancel.waitFor({ state: 'hidden' });
-				if (desktop) expect(await dragRegion() === 'drag', 'cancel restores the desktop drag region');
+				if (desktop) expect(await dragRegion() === 'drag', 'the desktop header is still draggable after cancel');
 				for (const id of ids) await waitLane(page, id, 'active');
 
 				await mark('snooze both chats from the selection toolbar');
@@ -359,8 +378,8 @@ await runJourney({
 				await choices.first().click();
 				await picker.waitFor({ state: 'hidden', timeout: 10_000 });
 				await waitLane(page, id, 'snoozed');
-				const label = (await page.locator(`${CARD(id)} .snooze-until`).innerText()).trim();
-				expect(/^until /.test(label), `the row shows its wake time, got ${JSON.stringify(label)} (picked ${picked})`);
+				const label = (await page.locator(`${CARD(id)} .say`).innerText()).trim();
+				expect(WAKES.test(label), `the row shows its wake time, got ${JSON.stringify(label)} (picked ${picked})`);
 				expect((await page.locator(`[data-group="settled"] ${CARD(id)}`).count()) === 0, 'a snoozed chat is not listed under Settled');
 				await waitSaved(page, id, (row) => !row.is_active && !!row.snoozed_until, 'the snooze never reached the server');
 
@@ -380,7 +399,7 @@ await runJourney({
 				await mark('unsnooze');
 				await rowAction(page, id, 'Unsnooze chat and move it to Active');
 				await waitLane(page, id, 'active');
-				expect((await page.locator(`${CARD(id)} .snooze-until`).count()) === 0, 'an active row shows no wake time');
+				expect(!(await page.locator(`${CARD(id)} .say`).allInnerTexts()).some((say) => WAKES.test(say.trim())), 'an active row shows no wake time');
 				await waitSaved(page, id, (row) => row.is_active && !row.snoozed_until, 'unsnooze never cleared the wake time');
 				// Hold: a late push or reload must not put it back in Snoozed.
 				await page.waitForTimeout(1500);

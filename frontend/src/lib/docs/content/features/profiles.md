@@ -8,7 +8,7 @@ order: 6
 
 An agent is a saved setup for the AI: its instructions, the tools it may use, the other agents it can call, its plugins and its memory. Switch agents to get different behavior from the same install. A coding assistant, a code reviewer and a plain chatbot can each be their own agent.
 
-Manage agents on the **Agents** page in the sidebar. Click an agent to edit it.
+Manage agents on the **Agents** page. Open it from the menu at the foot of the side panel. Click an agent to edit it.
 
 An agent does not fix the model. You pick the model, reasoning effort and permission mode in the composer for each chat, and you can change them mid-conversation. The same agent can run on a cheap model in one chat and a powerful one in the next.
 
@@ -43,7 +43,7 @@ For unchanged agents that are retired, historical chats remain with the agent re
 - **Tools:** which tools the agent can use. See [Tool configuration](#tool-configuration).
 - **Subagents:** which other agents it can call: all of them, only the ones you select, or none.
 - **Plugins:** extra plugins loaded only for this agent, on top of the ones turned on for everyone.
-- **Models:** the model this agent runs on when another agent calls it, per provider.
+- **Models:** the model this agent runs on when another agent calls it, per provider. Voice calls use the same model unless you change **Voice calls** there.
 - **Memory:** notes the agent keeps for itself across chats.
 - **Working folder and extra folders:** where its chats start, and other folders it may use.
 - **Environment variables** for its chats.
@@ -66,7 +66,7 @@ A read-only reviewer, for example, uses **Allow** with only the read and search 
 
 ## Permission modes
 
-The permission mode decides when the agent asks you before using a tool. Pick it in the composer under **Tool access**. You can change it while the agent is working, and it applies at once.
+The permission mode decides when the agent asks you before using a tool. Pick it under **Permission** behind the button with the wrench beside the message box. You can change it while the agent is working, and it applies at once.
 
 | Mode | What happens |
 | --- | --- |
@@ -87,7 +87,7 @@ Subagents, Swarm tasks and chats an agent starts begin in the starting chat's cu
 
 **Answering a prompt:**
 
-- Choose **Approve** or **Deny**. On a keyboard, Enter approves and Escape denies.
+- Choose **Approve** or **Deny**. On a keyboard, Enter approves and Escape denies while the request has the focus. It never takes the focus from a message you are typing.
 - A prompt nobody answers within 5 minutes is denied, and the agent carries on.
 - Above the buttons, pick how long your answer lasts. It applies to Approve and to Deny, and covers every call of that tool, not only the one on screen:
   - **Just this once** (the default): the agent asks again next time.
@@ -95,7 +95,7 @@ Subagents, Swarm tasks and chats an agent starts begin in the starting chat's cu
   - **Always for this agent**: a permanent rule for that agent in every chat, on every worker. The buttons change to **Always allow** and **Always deny** so you can see what you are saving. Only do this for tools you always want handled the same way.
 - Some prompts can only be answered once and show no choice: a prompt relayed from a subagent on another worker, a model switch, and safety checks. A prompt from a chat with no agent offers **Just this once** and **This chat** only. The choice appears a moment after the prompt, once the app has checked which ones the request allows.
 
-**Saved approvals.** An agent's **Approvals** tab lists every rule saved with **Always for this agent**: the tool, what it covers (every call, or a pattern), Allow or Deny, and the day it was saved. **Remove** deletes one rule and **Remove all** deletes every rule for that agent. Both ask first and cannot be undone. A removed rule stops applying on your other workers once they sync, and the agent asks again. Only the owner sees this tab. A saved Deny also stops calls that would run without asking, such as a read-only command, and it wins over any saved Allow for the same call. It holds in subagents and background duties too. If the saved rules cannot be read, the call is refused and nothing runs; the agent can try it again. Bypass ignores saved rules.
+**Saved approvals.** An agent's **Approvals** tab lists every rule saved with **Always for this agent**: the tool, what it covers (every call, or a pattern), Allow or Deny, and the day it was saved. **Remove** deletes one rule and **Remove all** deletes every rule for that agent. Both ask first and cannot be undone. A removed rule stops applying on your other workers once they sync, and the agent asks again. Only the owner sees this tab. A saved Deny also stops calls that would run without asking, such as a read-only command, and it wins over any saved Allow for the same call. It holds in subagents and background duties too. If the saved rules cannot be read, the call is refused and nothing runs; the agent can try it again. Bypass ignores saved rules, with one exception: in the always-on agent's conversation and its duties, a saved Deny for a Gmail tool always stops the drafts and sends made with that tool, because those run without asking. The agent can still propose an email another way, as a card; nothing is sent unless you approve it.
 
 **Tools that ask you themselves** do not also ask for a yes before they run: a Vault request (its card is the approval), the one-shot approval for a command or write on access you granted, and the screen-control card. Listing or reading files and GET or HEAD requests on access you already granted ask nothing more. In Bypass, a command, write or other change on granted access still asks you in your own chat, because Bypass skips its one-shot approval. Outside Bypass, a saved Deny for one of these tools still denies; Bypass skips saved rules, as it does for every tool. A saved Always allow for screen control skips its card, as it does in other chats.
 
@@ -111,7 +111,7 @@ On a computer nobody works at, such as a virtual machine set aside for agents, y
 
 On models that support it, pick how hard the model thinks in the composer: **low**, **medium**, **high**, and on some models **xhigh** and **max**. Higher effort is slower and uses more tokens.
 
-Until you pick a level, the composer shows the one the model runs at by default. Drag the bar, or use the arrow keys, to change it.
+Until you pick a level, the composer shows the one the model runs at by default. Click the level on the line above the message box, then drag the bar, or use the arrow keys and press Enter, to change it.
 
 ## Text the app writes for you
 

@@ -72,6 +72,7 @@ vi.mock('$lib/constants/models', async (importOriginal) => ({
 
 vi.mock('$lib/api/client', () => ({
 	forkSession: mocks.forkSession,
+	getErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
 
 vi.mock('$lib/stores/notifications', () => ({
@@ -201,7 +202,7 @@ describe('SessionCard snooze', () => {
 	it('shows the wake time on a snoozed row and offers Unsnooze, Snooze and Settle', async () => {
 		const onSnooze = vi.fn();
 		renderCard({ is_active: false, snoozed_until: until }, { onSnooze, status: 'idle', compact: true });
-		const label = document.querySelector('.snooze-until')?.textContent ?? '';
+		const label = document.querySelector('.say')?.textContent ?? '';
 		expect(label).toMatch(/^until /);
 		expect(document.querySelector('.details')?.textContent).toContain(`Snoozed ${label}`);
 		const buttons = Array.from(document.querySelectorAll('.hover-acts button')).map((b) => b.getAttribute('title'));
@@ -218,7 +219,7 @@ describe('SessionCard snooze', () => {
 
 	it('drops the label and offers the Active actions once the time has passed', () => {
 		renderCard({ is_active: false, snoozed_until: until }, { onSnooze: vi.fn(), now: NOW + 3 * 3_600_000 });
-		expect(document.querySelector('.snooze-until')).toBeNull();
+		expect(document.querySelector('.say')?.textContent ?? '').not.toContain('until');
 		expect(screen.getByTitle('Settle chat')).toBeTruthy();
 		expect(screen.getByTitle('Snooze chat')).toBeTruthy();
 	});
@@ -282,7 +283,7 @@ describe('SessionCard actions', () => {
 
 		await fireEvent.click(screen.getByTitle('Settle chat'));
 
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false, null);
+		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
 		// The mobile shell's onSettled callback creates a new chat AND closes
 		// the drawer. Neither navigation callback should run for this action.
 		expect(onSettled).not.toHaveBeenCalled();
@@ -332,8 +333,9 @@ describe('SessionCard actions', () => {
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', true);
 	});
 
-	// ── The clock: how long ago at rest, how long this turn while running ─────
-	// The total working time (#1619) is kept, in the clock's hover title.
+	// ── The clock: how long ago at rest, the total worked while running ───────
+	// The total working time (#1619) leaves out idle time and never restarts; the
+	// current stretch is in the clock's hover title.
 	const timerOf = (container: HTMLElement) => container.querySelector('.timer');
 
 	it('shows how long ago a done card last did anything, with the working total in the title', () => {
@@ -343,15 +345,38 @@ describe('SessionCard actions', () => {
 		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 19m ago · total working time 12m 34s');
 	});
 
-	it('shows how long the running turn has run, not the banked total', () => {
+	it('shows the total worked while running, and this stretch in the title', () => {
 		// Banked 1h earlier, the current turn started 2m before `now`.
 		const { container } = renderCard(
 			{ work_ms: 3_600_000, work_started_at: '2026-08-20T12:04:00Z' },
 			{ status: 'working' }
 		);
 
-		expect(timerOf(container)?.textContent).toBe('2m 00s');
-		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 2m 00s · total working time 1h 02m 00s');
+		expect(timerOf(container)?.textContent).toBe('1h 02m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Total working time 1h 02m 00s · this stretch 2m 00s');
+	});
+
+	it('never starts over when a parked chat wakes, however often', async () => {
+		// Each wake and each park banks the stretch before it and opens a new one.
+		const { container, rerender } = renderCard(
+			{ work_ms: 1_800_000, work_started_at: '2026-08-20T12:05:00Z' },
+			{ status: 'parked' }
+		);
+		expect(timerOf(container)?.textContent).toBe('31m');
+
+		await rerender({
+			now: Date.parse('2026-08-20T12:10:05Z'),
+			session: session({ work_ms: 2_100_000, work_started_at: '2026-08-20T12:10:00Z' }) as never,
+			status: 'working'
+		} as never);
+		expect(timerOf(container)?.textContent).toBe('35m 05s');
+
+		await rerender({
+			now: Date.parse('2026-08-20T12:12:00Z'),
+			session: session({ work_ms: 2_160_000, work_started_at: '2026-08-20T12:11:00Z' }) as never,
+			status: 'parked'
+		} as never);
+		expect(timerOf(container)?.textContent).toBe('37m');
 	});
 
 	it('says when a chat blocked on a prompt last did anything, never the lifetime total', async () => {
@@ -370,13 +395,13 @@ describe('SessionCard actions', () => {
 		expect(timerOf(container)?.textContent).toBe('1m ago');
 		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 1m ago · total working time 1h 02m 00s');
 
-		// A wake turn starts: the clock follows that turn.
+		// A wake turn starts: the clock carries on from what was worked before.
 		await rerender({
 			now: Date.parse('2026-08-20T13:06:00Z'),
 			session: session({ work_ms: 90_000, work_started_at: '2026-08-20T13:05:30Z' }) as never,
 			status: 'working',
 		} as never);
-		expect(timerOf(container)?.textContent).toBe('30s');
+		expect(timerOf(container)?.textContent).toBe('2m 00s');
 	});
 
 	it('keeps counting while parked on background work', async () => {
@@ -385,12 +410,12 @@ describe('SessionCard actions', () => {
 			{ work_ms: 90_000, work_started_at: '2026-08-20T12:05:00Z' },
 			{ status: 'parked' }
 		);
-		expect(timerOf(container)?.textContent).toBe('1m');
+		expect(timerOf(container)?.textContent).toBe('2m');
 
 		// Ten minutes later the background work is still running.
 		await rerender({ now: Date.parse('2026-08-20T12:16:00Z') } as never);
-		expect(timerOf(container)?.textContent).toBe('11m');
-		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 11m 00s · total working time 12m 30s');
+		expect(timerOf(container)?.textContent).toBe('12m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Total working time 12m 30s · this stretch 11m 00s');
 	});
 
 	it('treats a chat that asked in prose as at rest', () => {
@@ -401,7 +426,7 @@ describe('SessionCard actions', () => {
 });
 
 describe('SessionCard state word', () => {
-	const word = (container: HTMLElement) => container.querySelector('.l2 .st.state')?.textContent ?? null;
+	const word = (container: HTMLElement) => container.querySelector('.l2 .say')?.textContent || null;
 
 	it.each([
 		['working', {}, {}, 'Working'],
@@ -410,18 +435,22 @@ describe('SessionCard state word', () => {
 		['parked', { parked_task_kind: 'agent' }, {}, 'Agents running'],
 		['parked', { parked_task_kind: 'shell' }, {}, 'Command running'],
 		['parked', {}, {}, 'Background work'],
-		['needs_permission', {}, {}, 'Needs permission'],
-		['has_question', {}, {}, 'Question'],
-		['await', {}, {}, 'Awaiting reply'],
-		['failed', {}, {}, 'Failed'],
+		['needs_permission', {}, {}, 'Wants your approval'],
+		['has_question', {}, {}, 'Asked a question'],
+		['await', {}, {}, 'Waiting for your reply'],
+		['failed', {}, {}, 'Stopped with an error'],
 		['stopped', {}, {}, 'Stopped'],
 		['offline', {}, {}, 'Offline'],
 		['done', { work_ms: 60_000 }, {}, 'Done'],
-		['pr', { work_ms: 60_000 }, { unread: true }, 'New reply'],
-	] as const)('prints %s %j %j as "%s" at the start of line two', (status, row, props, expected) => {
+		['pr', { work_ms: 60_000 }, { unread: true }, 'New reply, PR open'],
+	] as const)('says %s %j %j as "%s" on line two', (status, row, props, expected) => {
 		const { container } = renderCard(row, { status, ...props });
 		expect(word(container)).toBe(expected);
-		expect(container.querySelector('.l2')?.firstElementChild?.classList.contains('state')).toBe(true);
+	});
+
+	it('says what the open chat wants before anything else', () => {
+		const { container } = renderCard({}, { status: 'has_question', saying: 'Which colour should the banner use?' });
+		expect(word(container)).toBe('Which colour should the banner use?');
 	});
 
 	it('marks an unopened result with more than colour, and only on a finished chat', () => {
@@ -439,7 +468,7 @@ describe('SessionCard state word', () => {
 		// A turn that ran is done, however little working time was banked for it.
 		expect(word(renderCard({ work_ms: 0, turn_count: 1 }, { status: 'done' }).container)).toBe('Done');
 		cleanup();
-		expect(word(renderCard({ work_ms: 60_000, is_active: false }, { status: 'done', compact: true }).container)).toBeNull();
+		expect(word(renderCard({ work_ms: 60_000, is_active: false }, { status: 'done', compact: true }).container)).toBe('Worked 1m');
 		cleanup();
 		expect(word(renderCard({ is_active: false }, { status: 'stopped', compact: true }).container)).toBeNull();
 		cleanup();
@@ -450,13 +479,13 @@ describe('SessionCard state word', () => {
 	it('draws how the chat stands as one line, and says in words what the line cannot', () => {
 		const read = (status: SessionCardStatus) => {
 			const { container } = renderCard({}, { status });
-			const facts = [container.querySelector('.lead [data-state]')?.getAttribute('data-state'), container.querySelector('.st.state')?.textContent];
+			const facts = [container.querySelector('.lead [data-state]')?.getAttribute('data-state'), container.querySelector('.say')?.textContent];
 			cleanup();
 			return facts;
 		};
 		expect(read('working')).toEqual(['working', 'Working']);
-		expect(read('needs_permission')).toEqual(['needs', 'Needs permission']);
-		expect(read('failed')).toEqual(['failed', 'Failed']);
+		expect(read('needs_permission')).toEqual(['needs', 'Wants your approval']);
+		expect(read('failed')).toEqual(['failed', 'Stopped with an error']);
 		expect(read('queued')).toEqual(['done', 'Queued']);
 		expect(read('stopped')).toEqual(['done', 'Stopped']);
 		expect(read('offline')).toEqual(['done', 'Offline']);
@@ -467,8 +496,7 @@ describe('SessionCard state word', () => {
 			{ is_remote: true, device_name: 'Laptop', worktree_branch: 'feat/side-panel' },
 			{ status: 'working' }
 		);
-		expect(container.querySelector('.row-marks .worker')?.textContent).toBe('Laptop');
-		expect(container.querySelector('.where')?.textContent).toBe('side-panel');
+		expect(container.querySelector('.say')?.textContent).toBe('on Laptop');
 		expect(container.querySelector('.details')?.textContent).toContain('feat/side-panel');
 		expect(container.querySelector('.details')?.textContent).toContain('Laptop');
 	});
@@ -502,18 +530,25 @@ describe('SessionCard swipe gestures', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('says a swiped chat was settled, with an Undo that brings it back', async () => {
-		const { container } = renderCard({ is_active: true });
-		const { frame, card } = parts(container);
-		await down(card, { x: 280 });
-		await move(frame, { x: 100 });
-		await up(frame, { x: 100 });
-		await vi.advanceTimersByTimeAsync(450);
-		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false, null);
-		expect(mocks.banner).toHaveBeenCalledExactlyOnceWith('Chat settled', expect.objectContaining({ action: { label: 'Undo', onClick: expect.any(Function) } }));
-		const [, options] = mocks.banner.mock.calls[0] as [string, { action: { onClick: () => void } }];
-		options.action.onClick();
-		expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', true, null);
+	it.each([
+		['settles', true],
+		['brings back', false],
+	])('%s a swiped chat silently, and speaks up only when that is refused', async (_what, wasActive) => {
+		const swipeAway = async () => {
+			const { container, unmount } = renderCard({ is_active: wasActive });
+			const { frame, card } = parts(container);
+			await down(card, { x: 280 });
+			await move(frame, { x: 100 });
+			await up(frame, { x: 100 });
+			await vi.advanceTimersByTimeAsync(450);
+			unmount();
+		};
+		await swipeAway();
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', !wasActive);
+		expect(mocks.banner).not.toHaveBeenCalled();
+		mocks.setSessionActive.mockRejectedValueOnce(new Error('offline'));
+		await swipeAway();
+		expect(mocks.banner).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ severity: 'error' }));
 	});
 
 	it('says nothing when the web settles a row', async () => {

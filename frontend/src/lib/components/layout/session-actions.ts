@@ -4,22 +4,23 @@
  * reports its own outcome as a toast, so either menu only has to close itself
  * and call it.
  */
-import { forkSession, getErrorMessage, type Session } from '$lib/api/client';
+import { forkSession, getErrorMessage } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { activeSession } from '$lib/stores/active-session';
+import { AGENT_NAME_MAX } from '$lib/api/owner-agent';
 import { ownerAgent } from '$lib/stores/agent.svelte';
 import { agentActions } from '$lib/stores/agentActions.svelte';
 import { notify } from '$lib/stores/notifications';
 import { platform } from '$lib/stores/platform.svelte';
 import { copyText, COPY_ERROR_MESSAGE } from '$lib/utils/clipboard';
+import { codePoints } from '$lib/utils/code-points';
 import type { ForkTarget } from './fork-targets';
-import { isSnoozeDue, snoozeLabel } from './session-card-data';
 
 /**
- * The always-on agent's conversation (#2261): both menus drop Rename (the
- * agent is renamed by talking to it) and Delete (the pinned row would open a
- * dead chat; the server refuses it too). Fork, Copy session ID and the
- * exports stay, and the title menu adds "Retire agent…", the way back.
+ * The always-on agent's conversation (#2261): in both menus Rename renames the
+ * agent (its conversation's title follows), and Delete is dropped (the pinned
+ * row would open a dead chat; the server refuses it too). Fork, Copy session
+ * ID and the exports stay, and the title menu adds "Retire agent…", the way back.
  */
 export function pinnedAgentChat(sessionId: string | null | undefined): boolean {
 	return ownerAgent.isConversation(sessionId);
@@ -34,9 +35,20 @@ export const RETIRE_AGENT_CONFIRM = {
 	confirmLabel: 'Retire agent'
 } as const;
 
-/** Retire the always-on agent; its conversation stays open as an ordinary chat. */
-export async function retireAgent(): Promise<void> {
+const AGENT_UNREACHED = "Can't reach your agent right now. Try again in a moment.";
+
+/** Retire the always-on agent, asked for in its conversation, which stays open as an ordinary chat. */
+export async function retireAgent(sessionId: string | null): Promise<void> {
 	try {
+		// The page may only remember this agent: another may have taken its place.
+		if (!(await ownerAgent.confirm())) {
+			notify(AGENT_UNREACHED, { severity: 'error' });
+			return;
+		}
+		if (!pinnedAgentChat(sessionId)) {
+			notify('That agent was already retired', { severity: 'info' });
+			return;
+		}
 		await ownerAgent.retire();
 		// Its actions were cancelled with it: forget the old answers and ask
 		// again for the cards still drawn, so none keeps offering Approve.
@@ -63,47 +75,45 @@ export async function copySessionId(sessionId: string): Promise<void> {
 
 const NOTICE_MS = 8000;
 
-/**
- * Settle a chat, snooze it until `until`, or bring it back (`active`), as its
- * sidebar row does, and say so with an Undo that restores where it was.
- * `onUndo` runs as Undo is pressed. False when the change was refused.
- */
-export async function moveChat(
-	chat: Pick<Session, 'id' | 'is_active' | 'snoozed_until' | 'status'>,
-	active: boolean,
-	until: Date | null,
-	onUndo?: () => void
-): Promise<boolean> {
-	const wasActive = !!chat.is_active || isSnoozeDue(chat, Date.now());
-	const wokeAt = wasActive ? null : (chat.snoozed_until ?? null);
-	const apply = async (toActive: boolean, wakeAt: string | null) => {
-		try {
-			await appData.setSessionActive(chat.id, toActive, wakeAt);
-			return true;
-		} catch (e) {
-			// The server says why (owner offline, owner still syncing).
-			notify.banner(getErrorMessage(e, 'Failed to update the chat'), { severity: 'error', persist: false, duration_ms: NOTICE_MS });
-			return false;
-		}
-	};
-	if (!(await apply(active, until?.toISOString() ?? null))) return false;
-	const said = active ? 'Chat moved to Active' : until ? `Chat snoozed ${snoozeLabel(until.getTime(), Date.now())}` : 'Chat settled';
-	notify.banner(said, {
-		severity: 'success',
-		persist: false,
-		duration_ms: NOTICE_MS,
-		action: { label: 'Undo', onClick: () => { void apply(wasActive, wokeAt); onUndo?.(); } }
-	});
-	return true;
+/** Settle a chat or bring it back (`active`). The list shows the move; only a refusal says anything. */
+export async function moveChat(sessionId: string, active: boolean): Promise<void> {
+	try {
+		await appData.setSessionActive(sessionId, active);
+	} catch (e) {
+		// The server says why (owner offline, owner still syncing).
+		notify.banner(getErrorMessage(e, 'Failed to update the chat'), { severity: 'error', persist: false, duration_ms: NOTICE_MS });
+	}
 }
 
 /** The phone says "chat" everywhere. */
 const noun = () => (platform.isMobile ? 'chat' : 'session');
 
-/** Rename a chat. A blank or unchanged title does nothing. */
+/** Rename a chat; on the agent's conversation, the agent. A blank or unchanged title does nothing. */
 export async function renameSessionTo(sessionId: string, next: string, current: string): Promise<void> {
 	const title = next.trim();
-	if (!title || title === current.trim()) return;
+	if (!title) return;
+	const known = ownerAgent.loaded || (await ownerAgent.confirm());
+	const isAgent = pinnedAgentChat(sessionId);
+	if (!isAgent && title === current.trim()) return;
+	// Unconfirmed, any chat may be the agent's: renamed as an ordinary one, the
+	// agent would keep its old name.
+	const refused = !known ? AGENT_UNREACHED
+		: isAgent && codePoints(title) > AGENT_NAME_MAX ? `That name is too long. Use at most ${AGENT_NAME_MAX} characters.` : null;
+	if (refused) {
+		notify.banner(refused, { severity: 'error', persist: false, duration_ms: NOTICE_MS });
+		return;
+	}
+	if (isAgent) {
+		if (title === current.trim() && title === ownerAgent.current?.name) return;
+		try {
+			await ownerAgent.rename(title);
+			activeSession.setTitle(sessionId, title);
+		} catch (e) {
+			// The server says why (its worker is offline, or needs an update).
+			notify.banner(getErrorMessage(e, 'Failed to rename the agent'), { severity: 'error', persist: false, duration_ms: NOTICE_MS });
+		}
+		return;
+	}
 	try {
 		await appData.renameSession(sessionId, title);
 		activeSession.setTitle(sessionId, title);

@@ -189,14 +189,21 @@ import { sessionTimestamp } from './session-card-data';
 // Not mocked: the lane partition IS what the mode tests assert, so they drive
 // the real store. It is a module singleton, hence the reset in beforeEach.
 import { appMode } from '$lib/stores/sessionMode.svelte';
-// Also unmocked: the workspace nav's shown/hidden split IS what those tests
-// assert. Module-level state, hence the reset in beforeEach.
-import { sidebarWorkspace } from '$lib/stores/sidebar-prefs.svelte';
 import { terminals } from '$lib/stores/terminals.svelte';
 import { TerminalApiError } from '$lib/api/terminals';
 import Sidebar, { forgetShownLanes } from './Sidebar.svelte';
 import { layout } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
+
+/** Open a chat and leave it again: what it answered has been read. */
+async function read(id: string) {
+	const at = (sessionId: string | null) => mocks.activeSession.set({ sessionId, isStreaming: false, activeTasks: [] });
+	await tick();
+	at(id);
+	await tick();
+	at(null);
+	await tick();
+}
 
 function session(
 	id: string,
@@ -261,6 +268,7 @@ describe('A row’s right-click menu', () => {
 });
 
 describe('Project groups in alphabetical order, foldable', () => {
+	beforeEach(groupByProject);
 	const chat = (id: string, project: string | null, minute: number, name?: string) =>
 		session(id, `Chat ${id}`, project, true, false, {
 			created_at: `2026-08-20T12:${String(minute).padStart(2, '0')}:00Z`,
@@ -331,7 +339,7 @@ describe('Project groups in alphabetical order, foldable', () => {
 		expect(activeIds()).toEqual([]);
 
 		mocks.backgroundPermissions.set(new Map());
-		await tick();
+		await read('b1');
 		expect(heads()).toEqual(['alpha', 'Beta']);
 		expect(activeIds()).toEqual(['b1']);
 	});
@@ -372,7 +380,8 @@ const sidebarProps = {
 	onSettledOpenSession: vi.fn(),
 	onNewSession: vi.fn(),
 	onOpenSession: vi.fn(),
-	onOpenFeature: vi.fn(),
+	onMenu: vi.fn(),
+	onMenuClose: vi.fn(),
 };
 
 // ── Card queries ────────────────────────────────────────────────────────────
@@ -406,7 +415,6 @@ beforeEach(() => {
 	mocks.adapters.get('ui:sidebar_chat_places')!.apply(undefined);
 	mocks.save.mockClear();
 	appMode.set('code');
-	sidebarWorkspace.reset();
 	terminals.reset();
 	terminalTargets.mockReset().mockRejectedValue(new TerminalApiError('Only the owner can use terminals.', 403, 'http_403'));
 	vi.mocked(sessionTimestamp).mockClear();
@@ -455,7 +463,7 @@ afterEach(() => {
 // ── Filter sheet ────────────────────────────────────────────────────────────
 
 async function openFilter(): Promise<HTMLElement> {
-	await fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+	await fireEvent.click(screen.getByRole('button', { name: /^Filter/ }));
 	return screen.getByRole('dialog', { name: 'Filter chats' });
 }
 
@@ -469,11 +477,21 @@ function filterLabels(): string[] {
 	return within(sheet).getAllByRole('button').map((node) => node.textContent?.trim() ?? '');
 }
 
-/** Section headers, whitespace-normalized: "Active 1". */
+/** The list's lanes, in order, with how many chats each has: "Active 1". */
 function sectLabels(): string[] {
-	return Array.from(document.querySelectorAll('.sect')).map((node) =>
-		node.textContent?.replace(/\s+/g, ' ').trim() ?? ''
-	);
+	const open = { 'needs-you': 'Needs you', working: 'Working', fresh: 'New replies', active: 'Active' };
+	return [
+		...Object.entries(open).flatMap(([id, name]) => {
+			const lane = document.querySelector(`[data-group="${id}"]`);
+			return lane ? [`${name} ${cardIds(lane).length}`] : [];
+		}),
+		...Array.from(document.querySelectorAll('.sect')).map((node) => node.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+	];
+}
+
+/** "Group by project" from the filter menu, on. */
+function groupByProject() {
+	mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, 'by-project': true });
 }
 
 describe('Sidebar session groups', () => {
@@ -483,7 +501,6 @@ describe('Sidebar session groups', () => {
 				onNewSession: vi.fn(),
 				onSettledOpenSession: vi.fn(),
 				onOpenSession: vi.fn(),
-				onOpenFeature: vi.fn(),
 			},
 		});
 
@@ -498,7 +515,6 @@ describe('Sidebar session groups', () => {
 				onNewSession: vi.fn(),
 				onSettledOpenSession: vi.fn(),
 				onOpenSession: vi.fn(),
-				onOpenFeature: vi.fn(),
 			},
 		});
 
@@ -530,6 +546,7 @@ describe('Sidebar session groups', () => {
 	// project was deleted. Hiding project chats until it landed made them pop
 	// in above the first paint's rows on a full load, shifting every card.
 	it('lists project chats in their final order before the project catalog answers', async () => {
+		groupByProject();
 		mocks.projectCatalogReady.set(false);
 		mocks.projects.set([]);
 		mocks.sessions.set([
@@ -621,6 +638,7 @@ describe('Sidebar session groups', () => {
 	// A project swapping places moves a screenful of rows, so its newest chat
 	// leaving a lane, for good or until the server refuses it, must not do that.
 	it('keeps a project in its place when its newest chat leaves the lane', async () => {
+		groupByProject();
 		const at = (minutes: number) => ({ created_at: new Date(Date.now() - minutes * 60_000).toISOString() });
 		const visible = (id: string, title: string, isActive: boolean, minutes: number, extra = {}) =>
 			session(id, title, 'visible-project', isActive, false, { ...at(minutes), ...extra });
@@ -728,13 +746,13 @@ describe('Sidebar Needs you lane', () => {
 		vaultPending.set(new Map([['active', 1]]));
 		try {
 			render(Sidebar, { props: sidebarProps });
-			expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+			expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 			expect(lane()?.textContent).toContain('Active chat');
-			expect(cardFrame('Active chat').textContent).toContain('Needs permission');
+			expect(cardFrame('Active chat').textContent).toContain('Wants your approval');
 
 			vaultPending.set(new Map());
 			await tick();
-			expect(labels()).toEqual(['Active 1', 'Settled 1']);
+			expect(labels()).toEqual(['New replies 1', 'Settled 1']);
 		} finally {
 			vaultPending.set(new Map());
 		}
@@ -743,13 +761,25 @@ describe('Sidebar Needs you lane', () => {
 	it('lifts an active row waiting on a prompt out of Active, and back when answered', async () => {
 		mocks.backgroundPermissions.set(new Map([['active', { count: 1, kind: 'permission' }]]));
 		render(Sidebar, { props: sidebarProps });
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 		expect(lane()?.textContent).toContain('Active chat');
 
 		mocks.backgroundPermissions.set(new Map());
 		await tick();
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
+		expect(labels()).toEqual(['New replies 1', 'Settled 1']);
 		expect(lane()).toBeNull();
+	});
+
+	// The Settled line is held over the foot of the list, so a row brought into
+	// view (Alt+Arrow, the open chat) has to stop above it.
+	it('keeps scroll room for the Settled line while it is shown', async () => {
+		render(Sidebar, { props: sidebarProps });
+		const list = document.querySelector('.list')!;
+		expect(document.querySelector('.settled-foot')).not.toBeNull();
+		expect(list.classList).toContain('foot-shown');
+		mocks.sessions.set([session('active', 'Active chat', 'visible-project', true)]);
+		await tick();
+		expect(list.classList).not.toContain('foot-shown');
 	});
 
 	// #2324: settling is the user saying "not now" — a settled row never sits
@@ -765,12 +795,12 @@ describe('Sidebar Needs you lane', () => {
 	it('moves a waiting row from Needs you to Settled the moment it is settled', async () => {
 		mocks.backgroundPermissions.set(new Map([['active', { count: 1, kind: 'permission' }]]));
 		render(Sidebar, { props: sidebarProps });
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 
 		// The optimistic settle flips is_active before the attention entry clears.
 		mocks.sessions.set((mocks.sessions.current as { id: string }[]).map((r) => (r.id === 'active' ? { ...r, is_active: false } : r)));
 		await tick();
-		expect(labels()).toEqual(['Active 0', 'Settled 2']);
+		expect(labels()).toEqual(['Settled 2']);
 		expect(lane()).toBeNull();
 		expect(document.querySelector('[data-group="settled"]')?.textContent).toContain('Active chat');
 	});
@@ -789,24 +819,22 @@ describe('Sidebar Needs you lane', () => {
 		render(Sidebar, { props: sidebarProps });
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [] });
 		await tick();
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
+		expect(labels()).toEqual(['Working 1', 'Settled 1']);
 		expect(cardFrame('Active chat').textContent).toContain('Working');
-		expect(cardFrame('Active chat').textContent).not.toContain('Awaiting reply');
+		expect(cardFrame('Active chat').textContent).not.toContain('Waiting for your reply');
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [], isStreaming: false, optimisticStreaming: false });
 		await tick();
-		// The open chat says it is waiting, but does not change section under
-		// the user: it moves to Needs you once they leave it.
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
-		expect(cardFrame('Active chat').textContent).toContain('Awaiting reply');
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
+		expect(cardFrame('Active chat').textContent).toContain('Waiting for your reply');
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [{ request_id: 'q1' }] });
 		await tick();
-		expect(cardFrame('Active chat').querySelector('.st.state')?.textContent).toBe('Question');
+		expect(cardFrame('Active chat').querySelector('.say')?.textContent).toBe('Asked a question');
 
 		set({ messages: [...asked, { id: 'u2', role: 'user', content: 'Prod only' }], pendingPermissions: [], pendingQuestions: [] });
 		await tick();
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
+		expect(labels()).toEqual(['Working 1', 'Settled 1']);
 		expect(cardFrame('Active chat').textContent).toContain('Working');
 	});
 
@@ -820,7 +848,7 @@ describe('Sidebar Needs you lane', () => {
 		rememberLeavingProseQuestion('active', asked);
 		onTestFinished(_resetProseQuestions);
 		render(Sidebar, { props: sidebarProps });
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 		expect(cardFrame('Active chat').textContent).toContain('Awaiting reply');
 
 		mocks.sessions.set([
@@ -829,7 +857,7 @@ describe('Sidebar Needs you lane', () => {
 			session('worker', 'Hidden worker', 'hidden-project', true, true),
 		]);
 		await tick();
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 		// Reopened here with the answer loaded, then left: the switcher drops it.
 		rememberLeavingProseQuestion('active', [...asked, { id: 'u2', role: 'user' as const, content: 'Prod only' }]);
 		await tick();
@@ -847,11 +875,11 @@ describe('Sidebar Needs you lane', () => {
 		rememberLeavingProseQuestion('active', asked, rev(4));
 		onTestFinished(_resetProseQuestions);
 		render(Sidebar, { props: sidebarProps });
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 
 		observeLastUserMessage('active', rev(5));
 		await tick();
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 
 		observeLastUserMessage('active', rev(6));
 		await tick();
@@ -866,7 +894,7 @@ describe('Sidebar Needs you lane', () => {
 		const pair = { last_assistant_question_seq: 12, last_assistant_question_epoch: 'evt-1' };
 		observeLastUserMessage('active', { ...pair, last_user_message_seq: 9, last_user_message_epoch: 'evt-1' });
 		await tick();
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 
 		observeLastUserMessage('active', { last_user_message_seq: 13, last_user_message_epoch: 'evt-1' });
 		await tick();
@@ -986,11 +1014,12 @@ describe('Sidebar rows keep their place', () => {
 		expect(cardIds(document.querySelector('[data-group="needs-you"]') ?? undefined)).toEqual(['two']);
 
 		mocks.backgroundPermissions.set(new Map());
-		await tick();
+		await read('two');
 		expect(activeIds()).toEqual(['one', 'two', 'three']);
 	});
 
 	it('does not move the other Active rows when a snoozed chat wakes', async () => {
+		groupByProject();
 		mocks.projects.set([
 			{ id: 'visible-project', name: 'Visible Project' },
 			{ id: 'other-project', name: 'Other Project' },
@@ -1030,7 +1059,7 @@ describe('Sidebar rows keep their place', () => {
 		await tick();
 		expect(activeIds()).toEqual(['two', 'three', 'four']);
 		mocks.backgroundPermissions.set(new Map());
-		await tick();
+		await read('one');
 		expect(activeIds()).toEqual(['two', 'one', 'three', 'four']);
 	});
 
@@ -1089,7 +1118,7 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
-	it('releases the selected prompt answered with the drawer shut, but keeps a failed retry steady', async () => {
+	it('releases the selected prompt answered, and a failed chat that works again, with the drawer shut', async () => {
 		const row = chat('one', 1);
 		mocks.sessions.set([row]);
 		open('one');
@@ -1110,25 +1139,109 @@ describe('A row the user is on keeps its section', () => {
 		failed.unmount();
 		mocks.sessions.set([row]);
 		render(Sidebar, { props: sidebarProps });
-		expect(ids('needs-you')).toEqual(['one']);
+		expect(ids('active')).toEqual(['one']);
 	});
 
-	it('keeps the open chat in Active when its turn fails, and moves it once the user leaves', async () => {
+	it('counts the open chat and moves it up the moment it waits or fails, whatever else holds its row', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
+		const headline = () => document.querySelector('[data-headline]')?.textContent;
 		mocks.sessions.set(rows);
-		open('one');
+		open('two');
 		render(Sidebar, { props: sidebarProps });
 		expect(ids('active')).toEqual(['one', 'two']);
+		// The pointer is on it, as it is right after the click that opened it.
+		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'mouse' });
 
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		mocks.activeSession.set({ sessionId: 'two', isStreaming: false, activeTasks: [], pendingQuestions: [{ request_id: 'q1' }] } as never);
 		await tick();
-		expect(ids('active')).toEqual(['one', 'two']);
-		expect(ids('needs-you')).toEqual([]);
+		expect(ids('needs-you')).toEqual(['two']);
+		expect(headline()).toBe('1 needs you');
 
 		open('two');
 		await tick();
-		expect(ids('needs-you')).toEqual(['one']);
-		expect(ids('active')).toEqual(['two']);
+		expect(ids('active')).toEqual(['one', 'two']);
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('offers one message to every active chat beside the headline, while there is one', async () => {
+		mocks.sessions.set([chat('one', 1)]);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.click(screen.getByRole('button', { name: 'Message all active chats' }));
+		expect(await screen.findByRole('dialog', { name: /Message 1 chat/ })).toBeTruthy();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		mocks.sessions.set([]);
+		await tick();
+		expect(screen.queryByRole('button', { name: 'Message all active chats' })).toBeNull();
+	});
+
+	it('counts a waiting row held under the pointer where it belongs', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'mouse' });
+		mocks.backgroundPermissions.set(new Map([['two', { count: 1, kind: 'permission' as const }]]));
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 needs you');
+	});
+
+	it('keeps a chat just sent to in Working until the broadcast is here, and no longer', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		const state = (extra: Record<string, unknown>) => mocks.activeSession.set({ sessionId: 'two', isStreaming: true, activeTasks: [], ...extra } as never);
+		open('two');
+		render(Sidebar, { props: sidebarProps });
+		state({ optimisticStreaming: true });
+		await tick();
+		expect(ids('working')).toEqual(['two']);
+		// The chat's own feed confirms the turn before the user-wide list has it.
+		state({ optimisticStreaming: false });
+		await tick();
+		expect(ids('working')).toEqual(['two']);
+		mocks.streamingSessions.set(new Set(['two']));
+		await tick();
+		mocks.streamingSessions.set(new Set());
+		await tick();
+		expect(ids('working')).toEqual([]);
+	});
+
+	it('gives a row that moves while it has the focus its focus back', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		open('two');
+		render(Sidebar, { props: sidebarProps });
+		const card = () => cardFrame('Chat two').querySelector<HTMLElement>('.scard')!;
+		card().focus();
+		mocks.activeSession.set({ sessionId: 'two', isStreaming: false, activeTasks: [], pendingQuestions: [{ request_id: 'q1' }] } as never);
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(ids('needs-you')).toEqual(['two']);
+		expect(document.activeElement).toBe(card());
+	});
+
+	it('puts a new reply after the working chats and keeps it there while it is open', async () => {
+		const rows = [chat('one', 1), chat('two', 2, { parked_task_kind: 'agent' }), chat('three', 3, { parked_task_kind: 'agent' })];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('working')).toEqual(['two', 'three']);
+
+		const done = [rows[0], { ...rows[1], parked_task_kind: null }, rows[2]];
+		mocks.sessions.set(done);
+		await tick();
+		expect([ids('working'), ids('fresh'), ids('active')]).toEqual([['three'], ['two'], ['one']]);
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 new reply, 1 working');
+
+		// Read, but it stays where it was found until the owner leaves it.
+		open('two');
+		await tick();
+		expect(ids('fresh')).toEqual(['two']);
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 working');
+		open('one');
+		await tick();
+		expect(ids('fresh')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
 	it('keeps only the open chat across a closed drawer; a row nobody was on goes where it belongs', async () => {
@@ -1198,25 +1311,47 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('needs-you')).toEqual(['two']);
 	});
 
-	it('lets the open chat go once the user is on another page', async () => {
+	it('lets a read reply go once the user is on another page', async () => {
 		// A page like Notes keeps the chat's id, but the user has left the chat.
-		const rows = [chat('one', 1), chat('two', 2)];
+		const rows = [chat('one', 1), chat('two', 2, { parked_task_kind: 'agent' })];
 		mocks.sessions.set(rows);
-		open('one');
+		open(null);
 		render(Sidebar, { props: sidebarProps });
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		mocks.sessions.set([rows[0], { ...rows[1], parked_task_kind: null }]);
 		await tick();
-		expect(ids('active')).toEqual(['one', 'two']);
+		open('two');
+		await tick();
+		expect(ids('fresh')).toEqual(['two']);
 
 		mocks.activeView.set({ type: 'notes' });
 		await tick();
-		expect(ids('needs-you')).toEqual(['one']);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('scrolls the list to a chat that is opened out of sight, once', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		const list = document.querySelector('.list') as HTMLElement;
+		const scrollBy = vi.fn();
+		Object.assign(list, { scrollBy });
+		Object.defineProperty(list, 'clientHeight', { value: 400 });
+		Object.defineProperties(cardFrame('Chat two'), { offsetTop: { value: 900 }, offsetHeight: { value: 63 } });
+		open('two');
+		await tick();
+		await tick();
+		expect(scrollBy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 900 + 63 + 88 - 400 }));
+		mocks.sessions.set([chat('one', 1), chat('two', 2, { turn_count: 4 })]);
+		await tick();
+		await tick();
+		expect(scrollBy).toHaveBeenCalledOnce();
 	});
 });
 
 describe('Sidebar background work', () => {
 	// The row's state word, as printed at the start of line two.
-	const said = (title: string) => cardFrame(title).querySelector('.st.state')?.textContent ?? null;
+	const said = (title: string) => cardFrame(title).querySelector('.say')?.textContent ?? null;
 
 	it('tracks concurrent Monitor sessions independently and marks each result new when it completes', async () => {
 		const first = session('first', 'First monitor', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null });
@@ -1276,7 +1411,7 @@ describe('Sidebar background work', () => {
 		mocks.sessions.set([session('monitor', 'Monitor chat', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null })]);
 		mocks.backgroundPermissions.set(new Map([['monitor', { count: 1, kind }]]));
 		render(Sidebar, { props: sidebarProps });
-		expect(said('Monitor chat')).toBe(kind === 'permission' ? 'Needs permission' : 'Question');
+		expect(said('Monitor chat')).toBe(kind === 'permission' ? 'Wants your approval' : 'Asked a question');
 		mocks.backgroundPermissions.set(new Map());
 		await tick();
 		expect(said('Monitor chat')).toBe('Background work');
@@ -1296,7 +1431,8 @@ describe('Sidebar background work', () => {
 		expect(said('Parked chat')).toBe('New reply');
 	});
 
-	it('says what a folded project\'s chats are doing, and on the Chats icon', async () => {
+	it('says what a folded project\'s chats are doing, and in the headline', async () => {
+		groupByProject();
 		const named = { project_name: 'Visible Project' };
 		mocks.sessions.set([
 			session('parked', 'Parked chat', 'visible-project', true, false, { ...named, parked_task_kind: 'agent' }),
@@ -1307,13 +1443,9 @@ describe('Sidebar background work', () => {
 		mocks.backgroundPermissions.set(new Map([['asking', { count: 2, kind: 'permission' }]]));
 		render(Sidebar, { props: sidebarProps });
 		await tick();
-		// No summary strip above the list: the rows and lanes say it.
-		expect(document.querySelector('.workload')).toBeNull();
 		// Chats, not prompts: two prompts on one chat are one chat that needs you.
-		// The icon keeps its name; the counts are its description.
-		const chats = screen.getByRole('button', { name: 'Chats' });
-		expect(document.getElementById(chats.getAttribute('aria-describedby')!)?.textContent).toBe('1 needs you, 1 waiting');
-		const head = [...document.querySelectorAll<HTMLButtonElement>('[data-group="active"] .proj-head')]
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 needs you, 1 working');
+		const head = [...document.querySelectorAll<HTMLButtonElement>('[data-group="working"] .proj-head')]
 			.find((el) => el.textContent?.includes('Visible Project'))!;
 		expect(screen.queryByRole('img', { name: '1 waiting' })).toBeNull();
 		await fireEvent.click(head);
@@ -1627,93 +1759,79 @@ describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 	});
 });
 
-// ── Rail helpers (shared by the blocks below) ──────────────────────────────
-
-/** A rail destination button, by its label. */
-function railItem(label: string): HTMLElement {
-	const rail = screen.getByRole('navigation', { name: 'Workspace' });
-	return within(rail).getByRole('button', { name: label });
-}
-
-/** Labels of the rail's destinations, in order (New, More and Settings excluded). */
-function railLabels(): string[] {
-	return Array.from(document.querySelectorAll('[data-rail-item]')).map(
-		(node) => node.getAttribute('aria-label') ?? ''
-	);
-}
-
-/** Open the More menu and return its items. */
-async function openMore(): Promise<HTMLElement[]> {
-	await fireEvent.click(railItem('More'));
-	const menu = screen.getByRole('menu', { name: 'More destinations' });
-	return within(menu).getAllByRole('menuitem') as HTMLElement[];
-}
-
-function menuItem(label: string): HTMLElement {
-	const menu = screen.getByRole('menu', { name: 'More destinations' });
-	const item = within(menu)
-		.getAllByRole('menuitem')
-		.find((node) => node.textContent?.trim().startsWith(label));
-	if (!item) throw new Error(`no More item labelled ${label}`);
-	return item as HTMLElement;
-}
-
-const itemLabel = (node: HTMLElement) => node.querySelector('span')?.textContent?.trim();
-
-describe('Sidebar rail customization', () => {
-	it('never probes or offers Terminal to a non-admin', async () => {
-		render(Sidebar, { props: sidebarProps });
-		await tick();
-
-		expect(terminalTargets).not.toHaveBeenCalled();
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).not.toContain('Terminal');
-	});
-
-	it('never offers an admin-only destination to a non-admin, on the rail or folded', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		const items = await openMore();
-		const labels = [...railLabels(), ...items.map((n) => itemLabel(n))];
-		expect(labels).not.toContain('Automations');
-		expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
-	});
-});
-
 describe('Sidebar Check for updates (#1623)', () => {
-	it('offers a manual check under More for an admin while updates are allowed', async () => {
+	it('runs the check the page menu asks for', async () => {
 		mocks.apiGet.mockResolvedValue({ allow_updates: true, update_all_workers: false, workers: [] });
 		mocks.apiPost.mockResolvedValue({ results: [{ device_name: 'This worker', accepted: true, reason: 'Request queued' }] });
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
-
+		const { component } = render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
 		await vi.waitFor(() => expect(mocks.apiGet).toHaveBeenCalled());
-		await openMore();
-		await vi.waitFor(() => expect(menuItem('Check for updates')).toBeTruthy());
-		await fireEvent.click(menuItem('Check for updates'));
-
+		// The policy the answer carried is on the button by then.
+		await new Promise((done) => setTimeout(done));
+		component.checkForUpdates();
 		await vi.waitFor(() =>
 			expect(mocks.apiPost).toHaveBeenCalledWith('/settings/application-updates', { action: 'check' })
 		);
-		expect(screen.queryByRole('menu', { name: 'More destinations' })).toBeNull();
 	});
+});
 
-	it('leaves it out while updates are disabled', async () => {
-		mocks.apiGet.mockResolvedValue({ allow_updates: false, update_all_workers: false, workers: [] });
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
+describe('The bar at the foot of the panel', () => {
+	const bar = () => document.querySelector<HTMLElement>('[data-ask-bar]')!;
+	const next = () => screen.queryByRole('button', { name: /^Next: Other chat/ });
 
-		await vi.waitFor(() => expect(mocks.apiGet).toHaveBeenCalled());
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).not.toContain('Check for updates');
-	});
-
-	it('never offers it to a non-admin', async () => {
-		mocks.apiGet.mockResolvedValue({ allow_updates: true, update_all_workers: false, workers: [] });
+	it('closes the filter on a press elsewhere, on focus elsewhere and when the page changes', async () => {
+		const shown = () => document.querySelectorAll('.sheet.open').length;
+		const elsewhere = document.body.appendChild(document.createElement('button'));
+		onTestFinished(() => elsewhere.remove());
 		render(Sidebar, { props: sidebarProps });
-
-		await vi.waitFor(() => expect(mocks.apiGet).toHaveBeenCalled());
+		await openFilter();
+		expect(shown()).toBe(1);
+		await fireEvent.pointerDown(elsewhere);
+		expect(shown()).toBe(0);
+		await openFilter();
+		elsewhere.focus();
 		await tick();
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).not.toContain('Check for updates');
+		expect(shown()).toBe(0);
+		expect(document.activeElement).toBe(elsewhere);
+		await openFilter();
+		mocks.activeView.set({ type: 'notes' });
+		await tick();
+		expect(shown()).toBe(0);
+	});
+
+	it('starts a chat in the project the list is filtered to', async () => {
+		sidebarProps.onNewSession.mockReset();
+		mocks.setProject.mockReset();
+		render(Sidebar, { props: sidebarProps });
+		expect(bar().querySelector('[data-ask-words]')?.textContent).toBe('Ask anything');
+		await openFilter();
+		await fireEvent.click(filterOption('Visible Project'));
+		expect(bar().querySelector('[data-ask-words]')?.textContent).toBe('Ask in Visible Project');
+		await fireEvent.click(within(bar()).getByRole('button', { name: 'Ask in Visible Project' }));
+		expect(sidebarProps.onNewSession).toHaveBeenCalledOnce();
+		expect(mocks.setProject).toHaveBeenCalledExactlyOnceWith('visible-project', null, { user: true });
+	});
+
+	it('offers the next chat that needs the owner once the open one was dealt with', async () => {
+		sidebarProps.onOpenSession.mockReset();
+		const open = (extra: Record<string, unknown>) =>
+			mocks.activeSession.set({ sessionId: 'active', isStreaming: false, activeTasks: [], messages: [], pendingPermissions: [], pendingQuestions: [], ...extra } as never);
+		mocks.sessions.set([session('active', 'Active chat', null, true), session('other', 'Other chat', null, true)]);
+		mocks.backgroundPermissions.set(new Map([['other', { count: 1, kind: 'permission' }]]));
+		open({ pendingQuestions: [{ request_id: 'q1' }] });
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		expect(next()).toBeNull();
+
+		open({});
+		await tick();
+		// Above the bar, which keeps its own job.
+		expect(bar().contains(next())).toBe(false);
+		expect(within(bar()).getByRole('button', { name: 'Ask anything' })).toBeTruthy();
+		await fireEvent.click(next()!);
+		expect(sidebarProps.onOpenSession).toHaveBeenCalledExactlyOnceWith('other');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+		expect(next()).toBeNull();
 	});
 });
 
@@ -1732,7 +1850,7 @@ describe('Sidebar unified conversation history', () => {
 		render(Sidebar, { props: sidebarProps });
 		// Named projects come first, chats with no project after them.
 		expect(cardIds()).toEqual(['legacy', 'coded', 'chatty', 'spoken']);
-		expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Filter/ })).toBeTruthy();
 	});
 });
 
@@ -1810,9 +1928,7 @@ describe('The phone app’s home', () => {
 		await tick();
 		const sheet = screen.getByRole('dialog', { name: 'Chat actions' });
 		expect(within(sheet).getAllByRole('button').map((n) => n.textContent?.trim() || n.getAttribute('aria-label')))
-			.toEqual(['Close', 'Settle', 'Snooze', 'Rename', 'Fork', 'More']);
-		await fireEvent.click(within(sheet).getByRole('button', { name: 'More' }));
-		expect(within(sheet).getByRole('button', { name: 'Copy chat ID' })).toBeTruthy();
+			.toEqual(['Close', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
 
 		// Escape on the question asked over the sheet answers the question alone.
 		await fireEvent.click(within(sheet).getByRole('button', { name: 'Delete' }));
@@ -1841,7 +1957,39 @@ describe('The phone app’s home', () => {
 		expect(screen.queryByRole('dialog', { name: 'Chat actions' })).toBeNull();
 	});
 
-	it('gives up the actions sheet’s Back step before the snooze picker takes its own', async () => {
+	/** Hold the first of two chats until it lifts, then start to drag it. */
+	async function dragFirstChat() {
+		// As the phone's shell does: the list is an overlay there, so never "expanded".
+		layout.setSidebarOverlay(true);
+		mocks.sessions.set([session('a', 'A chat', null, true), session('b', 'B chat', null, true)]);
+		const view = render(Sidebar, { props: { ...sidebarProps, drawerOpen: true } });
+		vi.useFakeTimers();
+		onTestFinished(() => { vi.useRealTimers(); });
+		const card = cardFrame('A chat').querySelector('.scard')!;
+		const finger = { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10 };
+		await fireEvent.pointerDown(card, { ...finger, clientY: 10 });
+		await vi.advanceTimersByTimeAsync(900);
+		await fireEvent.pointerMove(card, { ...finger, clientY: 30 });
+		expect(cardFrame('A chat').classList.contains('moving')).toBe(true);
+		return view;
+	}
+
+	it('keeps hold of a chat being dragged when the account’s settings are read again', async () => {
+		await dragFirstChat();
+		// About once a minute, and whenever the phone comes back online.
+		mocks.adapters.get('layout')!.apply({ sidebarCollapsed: false, sidebarWidth: 320 });
+		await tick();
+		expect(cardFrame('A chat').classList.contains('moving')).toBe(true);
+	});
+
+	it('lets go of a chat being dragged when home is left', async () => {
+		const view = await dragFirstChat();
+		await view.rerender({ drawerOpen: false });
+		await tick();
+		expect(cardFrame('A chat').classList.contains('moving')).toBe(false);
+	});
+
+	it('offers a settled chat its way back in the actions sheet', async () => {
 		mocks.sessions.set([session('a', 'A chat', null, false)]);
 		sidebarGroups.set({ ...sidebarGroups.current, settled: false });
 		render(Sidebar, { props: sidebarProps });
@@ -1852,11 +2000,7 @@ describe('The phone app’s home', () => {
 		await vi.advanceTimersByTimeAsync(900);
 		await fireEvent.pointerUp(card, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
 		await tick();
-		backSteps.length = 0;
-		await fireEvent.click(within(screen.getByRole('dialog', { name: 'Chat actions' })).getByRole('button', { name: 'Snooze' }));
-		await tick();
-		await tick();
-		expect(screen.getByRole('dialog', { name: 'Snooze chat' })).toBeTruthy();
-		expect(backSteps).toEqual(['drawerChatActions leaves', 'drawerSnooze opens']);
+		const names = within(screen.getByRole('dialog', { name: 'Chat actions' })).getAllByRole('button').map((n) => n.getAttribute('aria-label') ?? n.textContent?.trim());
+		expect(names).toEqual(['Close', 'Move chat to Active', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
 	});
 });

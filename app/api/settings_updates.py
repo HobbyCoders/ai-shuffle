@@ -90,9 +90,10 @@ async def application_update_action(body: UpdateAction, _=Depends(require_update
 
 
 @updates_router.get("/application-updates/workers")
-async def application_update_workers(_=Depends(require_admin)):
+async def application_update_workers(fresh: bool = Query(default=False), _=Depends(require_admin)):
+    """``fresh`` asks every worker now instead of reusing a reading up to 30 s old."""
     from app.core.update_workers import snapshot
-    return await snapshot()
+    return await snapshot(fresh=fresh)
 
 
 @updates_router.get("/application-updates/deploy-status")

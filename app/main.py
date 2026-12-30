@@ -314,6 +314,11 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("Request-query terminal recovery failed; receipts retained")
 
+    # Saved model prices, before any turn can run: a call that finishes without
+    # them is recorded unpriced for good. Installs awaiting approval run turns too.
+    from app.services import model_prices
+    await run_sync(model_prices.model_prices.load, settings.effective_data_dir / model_prices.FILE_NAME)
+
     # Install scheduler seams before the ordinary boot recovery sweep, whose
     # recovered turns need turn_scheduler.kick(). This also starts turn claims.
     from app.core.startup import install_v2_turns_wiring
@@ -824,7 +829,7 @@ def _include(*routers: APIRouter) -> None:
         app.include_router(_PathRouter(router))
 
 
-from app.api import owner_login
+from app.api import browser_signin, owner_login
 from app.api import antigravity as antigravity_api
 from app.api import project_workers
 from app.api import data_export
@@ -842,7 +847,7 @@ from app.api import license as license_api
 
 # Project overview/workers and plugin OAuth must precede their catch-all routes.
 _include(
-    system.router, auth.router, owner_login.router, model_providers.router, antigravity_api.router,
+    system.router, auth.router, owner_login.router, browser_signin.router, model_providers.router, antigravity_api.router,
     agents.router, owner_services.router, watches.router, pr_watches_api.router,
     project_workers.router, projects.router, sessions.router, data_export.router,
     vault.router, vault.entries_router,

@@ -382,6 +382,9 @@ It is chosen by the request alone, so it behaves the same after restarts:
   reply are active. Stop the disposable test session afterwards to reap the shell, then settle it;
   otherwise it exits after two minutes. The usual tag options can stretch the
   stream further.
+* `[script:thinking-turn]` thinks, runs a command, thinks at length, runs
+  another, thinks for a moment and answers (about 30 seconds). For the pill's
+  "Thinking" and the live thought it opens. Same project and access needs.
 * `[script:ask-question]` asks one question in the question tray (`AskUser`,
   two options) and ends its turn; `[script:ask-questions]` asks two in one
   request. The app queues the answer as a user message (`Answer to your
@@ -667,6 +670,8 @@ mid-turn toggle reaches the next turn. Every assistant record reports
 example `[script:fast-multi fast_refused=free]`. `refuse_first=CATEGORY` declines the
 turn's first request on the safety check; the request re-sent after Continue
 runs standard, which is the one way a Claude Code turn comes out partly Fast.
+`served_model=claude-opus-5` makes the replies name that model, as Claude Code names
+the version an alias (`opus`) runs.
 `plan_usage=five_hour:3,seven_day:24` (percent used) posts those plan windows to
 the app after the turn, as AI Shuffle's Claude Code mod does.
 

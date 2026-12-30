@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import com.hobbycoders.aishuffle.BuildConfig
 import com.hobbycoders.aishuffle.data.ServerStore
@@ -20,11 +21,12 @@ class ToolSettingsActivity : NativeScreen() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            DeviceToolsRuntime.availability.collect { value ->
+            combine(DeviceToolsRuntime.availability, DeviceToolsRuntime.refusal) { value, refusal -> value to refusal?.second }.collect { (value, refusal) ->
                 status.text = when (value) {
                     "offline" -> "This worker is offline. Check its connection; no command will be replayed."
                     "unsupported_server" -> "This worker does not support Android tools. App control stopped; update the worker or choose another."
-                    "authorization_revoked", "signed_out" -> "Tools stopped. Sign in again or choose an authorized worker."
+                    "authorization_revoked" -> if (refusal.isNullOrBlank()) STOPPED else "$refusal $PICK_AGAIN"
+                    "signed_out" -> STOPPED
                     "cross_app_consent_required" -> "App control is available. Each request still needs local consent."
                     "foreground_only" -> "Standard tools available while Shuffle is visible."
                     "secure_storage_unavailable" -> "Secure storage is unavailable. Unlock this phone and reopen Shuffle."
@@ -33,7 +35,8 @@ class ToolSettingsActivity : NativeScreen() {
             }
         } }
         intent.getStringExtra("server_id")?.let { id ->
-            ServerStore.get(this).getById(id)?.let { DeviceToolsRuntime.attach(this, it) }
+            // Not when Android rebuilds this screen: nobody picked the worker again.
+            ServerStore.get(this).getById(id)?.let { DeviceToolsRuntime.attach(this, it, picked = savedInstanceState == null) }
         }
     }
     override fun onResume() { super.onResume(); render(); attachSelected() }
@@ -50,7 +53,7 @@ class ToolSettingsActivity : NativeScreen() {
                 title("Worker for phone tools")
                 for (server in servers) choice(server.name, WorkerRows.address(server), checked = server.id == selected?.id, single = true) {
                     if (server.id != selected?.id) prefs.setCrossAppEnabled(false)
-                    DeviceToolsRuntime.attach(this@ToolSettingsActivity, server); render()
+                    DeviceToolsRuntime.attach(this@ToolSettingsActivity, server, picked = true); render()
                 }
             }
         }
@@ -122,6 +125,8 @@ class ToolSettingsActivity : NativeScreen() {
     }
 
     internal companion object {
+        const val STOPPED = "Tools stopped. Choose the worker again to see why, sign in again, or choose another worker."
+        const val PICK_AGAIN = "To check again, choose the worker again."
         const val STANDARD = "Standard tools work while Shuffle is visible: open apps, maps and web links, prepare alarms, timers and calendar events."
         const val CONFIRMED = "Android confirmation screens control calls, messages and saving events. Location requires permission and separate consent."
         const val VOICE = "Voice starts separately and stops when you leave the voice screen."

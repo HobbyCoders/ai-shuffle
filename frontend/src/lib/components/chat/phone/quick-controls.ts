@@ -61,14 +61,6 @@ export class VelocityTracker {
 	}
 }
 
-/** Short names for the permission modes. */
-export const ACCESS_SHORT: Record<string, string> = {
-	default: 'Ask first',
-	auto: 'Auto',
-	acceptEdits: 'Edits',
-	bypassPermissions: 'Bypass'
-};
-
 /** Plain names for the Permissions sheet. */
 export const ACCESS_LABEL: Record<string, string> = {
 	default: 'Ask first',

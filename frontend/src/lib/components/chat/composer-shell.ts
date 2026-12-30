@@ -71,15 +71,12 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** A row of the phone's Setup sheet that a new chat's note can open. */
-export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
+/** The composer's lists, one per question (docs/specs/phone-chat-controls.md). */
+export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'tasks' | 'agent' | 'runner' | 'project';
 
-/** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
-export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
-
-/** What the Tasks button in the phone composer's row needs to know. */
+/** What Tasks among the phone composer's tools needs to know. */
 export interface ComposerTasksState {
-	/** There are tasks or watches to list: the button shows. */
+	/** There are tasks or watches to list: Tasks is among the tools. */
 	shown: boolean;
 	/** Tasks running now (watches alone do not count). */
 	running: number;
@@ -87,39 +84,87 @@ export interface ComposerTasksState {
 	label: string;
 }
 
-/** What Setup in the phone composer's control row says about the chat's run. */
+/** The chat's speed, for the phone's effort word and the bolt on its effort bar (SpeedBolt). */
+export interface ComposerSpeedState {
+	fastEnabled: boolean;
+	/** The chat's own Fast setting has not loaded yet (#418): show it loading and hold the bolt. */
+	fastPending: boolean;
+	/** The worker said the running turn keeps its speed until the next message. */
+	fastWaitsForNextMessage: boolean;
+	/** The route also carries OpenAI's Ultrafast: the bolt has three steps. */
+	ultrafastSupported: boolean;
+	/** The chat's Fast runs as Ultrafast. */
+	ultrafastEnabled: boolean;
+}
+
+/** What the phone composer's status line and tools say about the chat's run. */
 export interface ComposerSetupState {
 	/** The model that runs, as the desktop control names it. */
 	model: string;
+	/** The model cannot be changed in this chat. */
+	modelLocked?: boolean;
+	/** Another model than the picked one runs, and why (a desktop's tooltip on the name). */
+	modelWarn?: string;
 	/** The effort it runs at, or empty for a model without levels. */
 	effort?: string;
-	/** The permission mode in words, or empty while the chat's own setting loads. */
-	access: string;
-	/** Every tool runs unasked: Setup carries the crossed shield. */
+	/** The levels the effort bar offers; empty when the effort cannot be changed. */
+	effortOptions?: ComposerControlOption[];
+	effortValue?: string | null;
+	/** The level the model runs at while none is picked. */
+	effortDefault?: string | null;
+	/** Null for a model without the Fast tier. */
+	speed?: ComposerSpeedState | null;
+	/** The permission mode, or null while the chat's own setting loads. */
+	accessMode?: string | null;
+	/** Every tool runs unasked. */
 	bypass: boolean;
-	/** The agent decides alone in this chat: Setup carries the moon. */
+	/** The agent decides alone in this chat: the tool button carries the moon. */
 	away: boolean;
+	/** Away is on for every chat, so this chat's own switch cannot turn it off. */
+	awayGlobal?: boolean;
+	/** The chat's Away is being saved. */
+	awayBusy?: boolean;
+	/** Whether this chat can be compacted now (`turn`: not while a turn runs), or null where it never can. */
+	compact?: 'ready' | 'turn' | 'compacting' | null;
+	/** Said while the model's levels are not known: the pinned level, or that there is none to show. */
+	effortNote?: string;
+}
+
+/** How full this chat's context is, and the plan it runs on when that is nearly used up. */
+export interface ComposerUsageState {
+	/** There is a reading. Without one the line shows no number. */
+	read: boolean;
+	percent: number;
+	/** More is in context than the model's window holds. */
+	over: boolean;
+	/** Tokens used, formatted, when the model's window is unknown and no percentage exists. */
+	used: string | null;
+	severity: 'neutral' | 'warning' | 'danger';
+	plan: ComposerPlanLow | null;
+	/** What is left of the account that pays for the chat ("Plan 72% left"), low or not; null when unknown. */
+	left: string | null;
+}
+
+/** A plan limit or balance that is nearly gone: "Plan 8% left". `over`: nothing is left. */
+export interface ComposerPlanLow {
+	text: string;
+	over: boolean;
 }
 
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
-	/**
-	 * The sheet the composer's control row asked for ("Setup", the task list).
-	 */
+	/** A desktop window: it floats next to what opened it instead of rising from the bottom. */
+	floating?: boolean;
+	/** The sheet the composer's line, tools or settings asked for. */
 	sheet?: ComposerSheetKind | null;
-	/**
-	 * Opened from a note in a new chat: Setup goes
-	 * straight to that row's selector instead of its list. Null otherwise.
-	 */
-	setupRow?: ComposerSetupRow | null;
 	/** The task list gained or lost its rows, or the running count changed. */
 	onTasksChange?: (state: ComposerTasksState) => void;
-	/** A new chat, before its first message: Setup is the `New session` region. */
-	newChat?: boolean;
+	/** The chat's context reading or its plan changed. */
+	onUsageChange?: (state: ComposerUsageState) => void;
 	onClose: () => void;
-	/** Ask the dock to open (true) or close (false) the controls; the dock owns the state. */
-	onOpenChange?: (open: boolean) => void;
+	/** A setting's own menu opened on one of the sheet's pages: open the sheet there. */
+	onOpenSheet?: (kind: ComposerSheetKind) => void;
 	panelId?: string;
 	inertToolbar?: boolean;
 	modelOptions: ComposerModelOption[];
@@ -134,33 +179,7 @@ export interface ComposerSheetProps {
 	/** The Standard cap in effect; with the setter, Standard is adjustable. */
 	contextStandardTokens?: number | null;
 	onContextStandardChange?: (tokens: number) => void | Promise<void>;
-	effortOptions: ComposerControlOption[];
-	effortExplanation?: string;
-	effortKnown?: boolean;
-	/** The level the model runs at while none is picked. */
-	effortDefaultValue?: string | null;
-	effortValue: string | null;
-	/** `null` is a chat that never picked one: the model's own default. */
-	onEffortSelect: (value: string | null) => void;
-	fastSupported?: boolean;
-	fastEnabled?: boolean;
-	/** The chat's own Fast setting has not loaded yet (#418): show it loading and hold the toggle. */
-	fastPending?: boolean;
-	/** The worker said the running turn keeps its speed until the next message. */
-	fastWaitsForNextMessage?: boolean;
-	onToggleFast?: () => void;
-	/** The route also carries OpenAI's Ultrafast: Fast becomes a three-way speed pick. */
-	ultrafastSupported?: boolean;
-	/** The chat's Fast runs as Ultrafast. */
-	ultrafastEnabled?: boolean;
-	/** How the model's Ultrafast is paid for (a ChatGPT plan or API pricing), for its cost line. */
-	ultrafastBilling?: 'plan' | 'api';
-	onSelectSpeed?: (speed: 'standard' | 'fast' | 'ultrafast') => void;
 	showCodeControls?: boolean;
-	/** Agent, workspace, branch and runner selectors. */
-	showSetup?: boolean;
-	/** Effort and fast mode. */
-	showEffort?: boolean;
 	permissionOptions: ComposerControlOption[];
 	permissionValue: string | null;
 	/** The chat's own tool access has not loaded yet (#418): show it loading, never as Ask. */
@@ -168,14 +187,6 @@ export interface ComposerSheetProps {
 	/** The session write is pending; keep the saved choice visible until it succeeds. */
 	permissionUpdating?: boolean;
 	onPermissionSelect: (value: string) => void;
-	/** Away mode for this chat: the agent takes recommended defaults instead of asking. */
-	awayEnabled?: boolean;
-	/** False until the chat has started (Away is stored per session). */
-	awayAvailable?: boolean;
-	awayBusy?: boolean;
-	/** Away for all chats is on: this chat's own setting is held and shown as on. */
-	awayGlobal?: boolean;
-	onToggleAway?: () => void;
 	/** The usage details opened or closed (the dock polls provider limits while open). */
 	onUsageOpenChange?: (open: boolean) => void;
 }

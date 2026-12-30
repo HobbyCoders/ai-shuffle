@@ -25,6 +25,8 @@ one. Never guess a price.
 
 from __future__ import annotations
 
+from fluid.providers.pricing import _cost_from_price, live_price
+
 # OpenAI's pricing page bills the >272K tier per request: when the prompt for a
 # single call exceeds this many tokens, the whole call prices at the long rates.
 _LONG_CONTEXT_THRESHOLD = 272_000
@@ -136,11 +138,17 @@ def _row(model: str) -> dict | None:
     return None
 
 
-def estimate_cost(model: str, usage: dict) -> float | None:
-    """Estimated USD cost of one model call, or ``None`` for unknown models."""
+def estimate_cost(model: str, usage: dict, *, live: bool = True) -> float | None:
+    """Estimated USD cost of one model call, or ``None`` for unknown models.
+    ``live=False`` reads the table only."""
     row = _row(model)
     if row is None:
         return None
+    # Only for a model of this table: the rest are priced one step later,
+    # after the host's own catalog (see fluid.providers.pricing).
+    price = live_price("openai", model) if live else None
+    if price is not None:
+        return _cost_from_price(price, usage)
     input_tokens = usage.get("input_tokens", 0) or 0
     cache_write = usage.get("cache_creation_input_tokens", 0) or 0
     cache_read = usage.get("cache_read_input_tokens", 0) or 0

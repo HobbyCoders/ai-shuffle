@@ -28,16 +28,27 @@ describe('Stats shared view', () => {
  it('does not mistake missing prices for free profiles or zero spend', async () => {
   api.summary.mockResolvedValue({...SUMMARY, total_cost:0});
   api.providers.mockResolvedValue([{key:'m',name:'M',billing:'api',total_cost_usd:0,total_tokens_in:5,total_tokens_out:1,cache_read_tokens:0,inferred_query_count:0,query_count:1,unpriced_query_count:1,cost_status:'unknown'}]);
-  api.costs.mockResolvedValue([{name:'Unknown rates',cost:0,unpriced:1}]);
+  api.costs.mockResolvedValue([{name:'Unknown rates',cost:0,turns:1,unpriced:1}, {name:'Free and unknown',cost:0,turns:2,unpriced:1}]);
   const view = render(StatsCard);
   await screen.findByText('Spend unavailable without prices');
-  expect(view.container.querySelector('.brk-val')?.textContent).toBe('Unpriced');
+  expect([...view.container.querySelectorAll('.brk-cost')].map(e => e.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Unpriced', '$0.00 +1 unpriced']);
   expect(screen.getByText('Chat ranking unavailable without prices')).toBeTruthy();
+ });
+ it('keeps a profile name, its estimate mark and its missing prices as separate parts of the row', async () => {
+  api.summary.mockResolvedValue(SUMMARY); api.providers.mockResolvedValue([]);
+  api.costs.mockResolvedValue([{name:'Writer',cost:12345.6,turns:4500,unpriced:1200,estimated:true}]);
+  const view = render(StatsCard);
+  await screen.findByText('Writer');
+  const text = (selector: string) => view.container.querySelector(`.brk-row ${selector}`)?.textContent?.trim();
+  expect(text('.brk-label')).toBe('Writer');
+  expect(text('.row-tags')).toBe('Estimated');
+  expect(text('.brk-val')).toBe('$12,345.60');
+  expect(text('.row-note')).toBe('+1,200 unpriced');
  });
  it('uses the entire profile breakdown if the provider request fails', async () => {
   api.summary.mockResolvedValue({...SUMMARY, total_cost:0});
   api.providers.mockRejectedValue(new Error('offline'));
-  api.costs.mockResolvedValue([{name:'Free',cost:0,unpriced:0}, {name:'Missing',cost:0,unpriced:3}]);
+  api.costs.mockResolvedValue([{name:'Free',cost:0,turns:1,unpriced:0}, {name:'Missing',cost:0,turns:3,unpriced:3}]);
   const view = render(StatsCard);
   await screen.findByText('Provider breakdown unavailable');
   expect(view.container.querySelector('.bignum')?.textContent).toBe('Unpriced');

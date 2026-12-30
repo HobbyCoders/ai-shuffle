@@ -7,8 +7,8 @@
 	 *   shows as a card right above the composer, where the answer is typed.
 	 *   The native phone shell docks those in its own prompt dock instead and
 	 *   opens this panel for the ones that need private input.
-	 * - What is already shared is one click away: the Vault chip in the
-	 *   composer row (VaultChip) opens this panel through vaultSummary. It hangs
+	 * - What is already shared is one click away: the Vault tool in the
+	 *   composer's panel (ComposerPanel) opens this panel through vaultSummary. It hangs
 	 *   above the composer on desktop and is a bottom sheet on phones and touch
 	 *   screens. Only one such panel is open at a time (openHeaderDropdown).
 	 * - Saved sign-ins are managed in Settings > Vault. A mirrored chat keeps
@@ -83,18 +83,13 @@
 
 	// ── Panel ──────────────────────────────────────────────────────────────
 	// Opening belongs to the user: refreshes, streaming and new requests never
-	// open it (a waiting request shows above the composer and on the chip).
+	// open it (a waiting request shows above the composer and on the tool button).
 	const panelOpen = $derived($openHeaderDropdown === 'vault');
 	const panelId = $props.id();
 	let panelRef = $state<HTMLDivElement | null>(null);
-	/** The Vault chip in the composer row, which opens and closes this panel. */
-	const chip = () => document.querySelector<HTMLElement>('[data-vault-chip]');
-	/**
-	 * Where focus goes back on close: the chip, or on a phone (no chip) the
-	 * Vault button on the composer's control row.
-	 */
-	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-vault-action]');
-	// An open from outside the panel (the chip, the phone dock's Review) happens
+	/** Where focus goes back on close: the tool button that Vault went back into. */
+	const launcher = () => document.querySelector<HTMLElement>('[data-tools-toggle]');
+	// An open from outside the panel (the Vault tool, the phone dock's Review) happens
 	// during that click, before the window click listener runs; this marks the
 	// event turn so the outside-click check does not close what was just opened
 	// (or, when it is already open, what Review asked to show).
@@ -188,8 +183,7 @@
 		// The path captured at dispatch: a Keep/Revoke swap can detach the
 		// clicked button from the panel before this window listener runs.
 		const path = e.composedPath();
-		const onChip = chip();
-		if ((panelRef && path.includes(panelRef)) || (onChip && path.includes(onChip))) return;
+		if (panelRef && path.includes(panelRef)) return;
 		closePanel();
 	}
 	function handleKeydown(event: KeyboardEvent) {

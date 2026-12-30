@@ -27,6 +27,7 @@
 	import { appHistory, leaveReloadedCovers, loadedOnCover } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '$lib/components/layout/feature-panel-context';
 	import { settingsNav, decodeTarget, type SettingsHistoryState } from '$lib/settings/navigation.svelte';
 	import { setSettingsAccess, settingsAccess } from '$lib/settings/access.svelte';
@@ -43,6 +44,7 @@
 	import ViewShell from '../../layout/view/ViewShell.svelte';
 	import ReadOnlyBanner from './ReadOnlyBanner.svelte';
 	import './settings.css';
+	import './cards.css';
 
 	interface Props {
 		/** One-shot deep link from the layout store (`encodeTarget`). */
@@ -172,6 +174,15 @@
 		return settingsNav.claimSearchShortcut();
 	});
 
+	// The search is in the index, which the side panel may hold hidden: bring that out.
+	let seenSearch = settingsNav.searchFocusRequest;
+	$effect(() => {
+		const n = settingsNav.searchFocusRequest;
+		if (n === seenSearch) return;
+		seenSearch = n;
+		if (active && sidePanel.list) untrack(() => layout.setSidebarCollapsed(false));
+	});
+
 	function onkeydown(event: KeyboardEvent) {
 		if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
 		const t = event.target as HTMLElement | null;
@@ -293,7 +304,7 @@
 	data-view={stacked ? settingsNav.view : undefined}
 	{onkeydown}
 >
-	<ViewShell label="Settings" inheritScope nestedPanes bind:stacked detailOpen={settingsNav.view !== 'index'}
+	<ViewShell label="Settings" inheritScope nestedPanes beside bind:stacked detailOpen={settingsNav.view !== 'index'}
 		manageHistory={false} onBack={() => settingsNav.back()}>
 		{#snippet panel()}<SettingsIndex {onkeydown} onCategorySelected={() => indexSelection++} />{/snippet}
 		{#snippet main()}

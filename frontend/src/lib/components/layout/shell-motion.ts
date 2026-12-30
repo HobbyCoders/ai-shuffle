@@ -12,12 +12,7 @@ import { reducedMotion, springs } from '$lib/motion/spring';
 interface Slide { skin: HTMLElement; animations: (Animation | null)[] }
 let current: Slide | null = null;
 
-function cardOf(body: HTMLElement): HTMLElement | null {
-	// In the desktop app the top bar is the window's title strip on the base
-	// plane, so the card is what lies under it (app.css).
-	const inApp = document.documentElement.classList.contains('desktop');
-	return body.querySelector<HTMLElement>(inApp ? ':scope > .main-panel > .main-content' : ':scope > .main-panel');
-}
+const cardOf = (body: HTMLElement) => body.querySelector<HTMLElement>(':scope > .main-panel');
 
 /** The text is left-aligned, so its left edge is what must not jump. */
 function columnLeft(within: HTMLElement): number {
@@ -28,11 +23,18 @@ function columnLeft(within: HTMLElement): number {
 	return box ? box.left + box.width / 2 : 0;
 }
 
-/** Where the card's left edge and the chat column are drawn now, a running slide included. */
-export interface CardSpot { edge: number; column: number }
+/** The chat, sliding `x` px to its place. Between whole pixels its last column can show what
+ *  lies past the layer's edge, a thin line down the window: that column is cut on the way. */
+const slideChat = (surface: Element | null, x: number) => play(surface, [
+	{ transform: `translateX(${x}px)`, clipPath: 'inset(0 1px)' },
+	{ transform: 'none', clipPath: 'inset(0 1px)' }
+], { spring: springs.move });
+
+/** Where the card's left edge and the chat column are drawn now, a running slide included, and the card's corners. */
+export interface CardSpot { edge: number; column: number; radius: string }
 export function cardSpot(body: HTMLElement | undefined): CardSpot | null {
 	const at = current?.skin.isConnected ? current.skin : body && cardOf(body);
-	return at && body ? { edge: at.getBoundingClientRect().left, column: columnLeft(body) } : null;
+	return at && body ? { edge: at.getBoundingClientRect().left, column: columnLeft(body), radius: getComputedStyle(at).borderRadius } : null;
 }
 
 function stop() {
@@ -54,14 +56,15 @@ export async function slideCard(body: HTMLElement, was: CardSpot | null): Promis
 	const by = from - to.left;
 	if (Math.abs(by) < 2 || !to.width) return;
 	const frame = body.getBoundingClientRect();
-	const radius = getComputedStyle(card).borderTopLeftRadius;
+	const radius = getComputedStyle(card).borderRadius;
 
 	const skin = document.createElement('div');
 	skin.className = 'card-skin';
+	skin.classList.toggle('ruled', !!card.querySelector(':scope > .topbar:not(.no-rule)'));
 	skin.setAttribute('aria-hidden', 'true');
 	Object.assign(skin.style, {
 		left: `${to.left - frame.left}px`, right: `${frame.right - to.right}px`,
-		top: `${to.top - frame.top}px`, bottom: `${frame.bottom - to.bottom}px`, borderRadius: radius
+		top: `${to.top - frame.top}px`, bottom: `${frame.bottom - to.bottom}px`
 	});
 	body.append(skin);
 	body.classList.add('card-sliding');
@@ -71,9 +74,9 @@ export async function slideCard(body: HTMLElement, was: CardSpot | null): Promis
 	const slide: Slide = {
 		skin,
 		animations: [
-			play(skin, [{ left: `${from - frame.left}px` }, { left: `${to.left - frame.left}px` }], { spring: springs.move }),
-			play(card, [{ clipPath: `inset(0 0 0 ${by}px round ${radius})` }, { clipPath: `inset(0 0 0 0 round ${radius})` }], { spring: springs.move }),
-			glide(body.querySelector('.main-surface'), was.column - columnLeft(body)),
+			play(skin, [{ left: `${from - frame.left}px`, borderRadius: was.radius }, { left: `${to.left - frame.left}px`, borderRadius: radius }], { spring: springs.move }),
+			play(card, [{ clipPath: `inset(0 0 0 ${by}px round ${was.radius})` }, { clipPath: `inset(0 0 0 0 round ${radius})` }], { spring: springs.move }),
+			slideChat(body.querySelector('.main-surface'), was.column - columnLeft(body)),
 			...[...body.querySelectorAll('.main-panel > .topbar > :not(.tb-right)')].map((el) => glide(el, by)),
 			// The list goes under the card a little slower than the edge that covers it.
 			play(list, by > 0
@@ -134,7 +137,10 @@ export function slidePanel(content: HTMLElement, was: PanelSpot | null): void {
 	const move = play(panel, [{ transform: `translateX(${was.edge - box.left}px)` }, { transform: `translateX(${still ? box.width : 0}px)` }], { spring: springs.move, fill: still ? 'both' : 'backwards' });
 	const slide = {
 		still,
-		animations: [move, play(surface, [{ transform: `translateX(${was.column - columnLeft(content)}px)` }, { transform: 'none' }], { spring: springs.move })]
+		animations: [move,
+			// The Git pill floats at the chat's right end, so it goes with this edge.
+			play(content.querySelector(':scope > .chat-corner'), [{ transform: `translateX(${was.edge - (still ? content.getBoundingClientRect().right : box.left)}px)` }, { transform: 'none' }], { spring: springs.move }),
+			slideChat(surface, was.column - columnLeft(content))]
 	};
 	panelSlide = slide;
 	void settled(move).then(() => { if (panelSlide === slide) panelSlide = null; still?.remove(); });

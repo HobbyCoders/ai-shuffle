@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderUsage } from '$lib/api/analytics';
-import { formatCost, providerCostCell, providerTotals } from './statsProviders';
+import { formatCost, formatTokens, providerCostCell, providerTotals } from './statsProviders';
 
 function usage(overrides: Partial<ProviderUsage> = {}): ProviderUsage {
 	return {
@@ -29,12 +29,24 @@ describe('formatCost', () => {
 		expect(formatCost(0.004)).toBe('<$0.01');
 		expect(formatCost(0.0099)).toBe('<$0.01');
 	});
+
+	it('groups thousands', () => {
+		expect(formatCost(12345.67)).toBe('$12,345.67');
+		expect(formatCost(1000)).toBe('$1,000.00');
+	});
+});
+
+describe('formatTokens', () => {
+	it('moves from millions to billions', () => {
+		expect(formatTokens(250_000_000)).toBe('250.00M');
+		expect(formatTokens(1_250_000_000)).toBe('1.25B');
+	});
 });
 
 describe('providerCostCell', () => {
 	it('shows a priced API provider as a plain estimate', () => {
 		const cell = providerCostCell(usage());
-		expect(cell).toMatchObject({ text: '$1.50', note: null, missing: false });
+		expect(cell).toMatchObject({ text: '$1.50', notes: [], missing: false });
 	});
 
 	it('never shows an unpriced provider as $0', () => {
@@ -47,16 +59,16 @@ describe('providerCostCell', () => {
 	it('labels subscription usage as an API-price equivalent', () => {
 		const cell = providerCostCell(usage({ billing: 'subscription' }));
 		expect(cell.text).toBe('$1.50');
-		expect(cell.note).toBe('API equiv.');
+		expect(cell.notes).toEqual(['API equiv.']);
 		expect(cell.title).toMatch(/subscription/i);
 	});
 
 	it('counts the unpriced turns a partial total leaves out', () => {
 		const cell = providerCostCell(usage({ cost_status: 'partial', unpriced_query_count: 1 }));
-		expect(cell.note).toBe('+1 unpriced');
+		expect(cell.notes).toEqual(['+1 unpriced']);
 		expect(cell.title).toMatch(/1 turn has no known price and is not included/);
-		const both = providerCostCell(usage({ billing: 'subscription', cost_status: 'partial', unpriced_query_count: 3 }));
-		expect(both.note).toBe('API equiv. · +3 unpriced');
+		const both = providerCostCell(usage({ billing: 'subscription', cost_status: 'partial', unpriced_query_count: 1200 }));
+		expect(both.notes).toEqual(['API equiv.', '+1,200 unpriced']);
 	});
 });
 

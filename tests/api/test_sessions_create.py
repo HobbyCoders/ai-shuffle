@@ -45,6 +45,7 @@ def client(db, api_user, monkeypatch):
     monkeypatch.setattr("app.db.base.transaction", _txn)
     broadcast = MagicMock()
     monkeypatch.setattr(create_api, "_broadcast_session_created", broadcast)
+    monkeypatch.setattr("app.api.sessions_helpers.database", db)
     from app.api.sessions import router
 
     app = FastAPI()
@@ -145,7 +146,7 @@ def test_restricted_key_cannot_pick_another_agent(client, db, api_user):
 
 def test_existing_worktree_row_is_stamped_on_the_session(client, db):
     access = {"legacy": {"id": "proj-1", "settings": {}}, "project_v2": {"id": "pv2-1"}, "origin": "git:x"}
-    db.get_worktree.return_value = {"id": "wt-1", "repository_id": "repo-1", "branch": "feat/x", "path": "/w/x"}
+    db.get_worktree.return_value = {"id": "wt-1", "repository_id": "repo-1", "branch_name": "feat/x", "worktree_path": "/w/x"}
     db.get_git_repository_by_project.return_value = {"id": "repo-1"}
     with patch.object(create_api, "require_origin_access", return_value=access):
         response = client.post("/api/v1/sessions", json={
@@ -165,6 +166,8 @@ def test_worktree_from_another_project_is_refused(client, db):
             "project_id": "proj-1", "profile_id": "agent-a", "worktree_id": "wt-1"})
 
     assert response.status_code == 404
+    # Nothing was made, so the sender may use the draft's one-time picks again.
+    assert response.json()["not_created"] is True
     db.create_session.assert_not_called()
 
 
@@ -253,6 +256,7 @@ class TestRunsOnAnotherWorker:
         # message never promises it will, and says how to clear it (#706).
         assert "sidebar" not in detail and "syncs" not in detail
         assert "delete it and start a new one" in detail
+        assert "not_created" not in response.json()
         db.delete_session.assert_not_called()
 
     def test_a_refusal_after_a_lost_answer_removes_the_copy(self, client, db, owner):
@@ -307,7 +311,7 @@ class TestRunsOnAnotherWorker:
 
     def test_a_legacy_worktree_cannot_move(self, client, db, owner):
         access = {"legacy": {"id": "proj-1", "settings": {}}, "project_v2": {"id": "pv2-1"}, "origin": "git:x"}
-        db.get_worktree.return_value = {"id": "wt-1", "repository_id": "repo-1", "branch": "feat/x", "path": "/w/x"}
+        db.get_worktree.return_value = {"id": "wt-1", "repository_id": "repo-1", "branch_name": "feat/x", "worktree_path": "/w/x"}
         db.get_git_repository_by_project.return_value = {"id": "repo-1"}
         with patch.object(create_api, "require_origin_access", return_value=access):
             response = client.post("/api/v1/sessions", json={
@@ -330,3 +334,22 @@ class TestPromptlessRunBinding:
         kwargs = db.set_session_run_binding.call_args.kwargs
         assert kwargs["model"] == "opus" and kwargs["fast"] is False
         assert "prompt" not in kwargs
+
+
+@pytest.mark.parametrize("path", ["/api/v1/sessions", "/api/v1/sessions/with-worktree"])
+@pytest.mark.parametrize("away", ["false", "true", 1, 0])
+def test_away_is_only_a_boolean(client, db, path, away):
+    body = {"profile_id": "agent-b", "project_id": "p", "branch_name": "b", "away_mode": away}
+    assert client.post(path, json=body).status_code == 422
+    db.create_session.assert_not_called()
+
+
+def test_away_is_stored_at_birth_and_the_reply_says_so(client, db):
+    with patch("app.api.sessions_helpers.database") as rows:
+        rows.get_session.return_value = {"away_mode": True}
+        response = client.post("/api/v1/sessions", json={"profile_id": "agent-b", "away_mode": True})
+    assert response.json()["away_mode"] is True
+    assert _created(db)["away_mode"] is True
+    db.create_session.reset_mock()
+    assert client.post("/api/v1/sessions", json={"profile_id": "agent-b"}).json()["away_mode"] is False
+    assert _created(db)["away_mode"] is None

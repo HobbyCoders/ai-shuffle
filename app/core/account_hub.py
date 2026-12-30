@@ -50,6 +50,9 @@ _verdicts: dict = {}
 _failures: dict = {}
 _verification_flights: dict = {}
 _verification_generation = 0
+# One device's own part of the generation: signing it out must not make this
+# worker forget, or refuse, every other device while the hub is down.
+_device_generations: dict = {}
 # Hub answers are written in the order their checks started, never the order
 # they finish: each check takes a ticket, and a cache write (confirm, refusal,
 # remembered failure) for a device is dropped if a later-started check already
@@ -170,6 +173,25 @@ def reset_verification_cache():
         _verification_generation += 1
 
 
+def forget_device(owner):
+    """Drop what is remembered about one device that lost its access here.
+
+    A check of it already under way is refused and not remembered. Other
+    devices keep their confirmations, and with them the outage grace.
+    """
+    key = _verdict_key(owner)
+    with _VERDICT_LOCK:
+        _verdicts.pop(key, None)
+        _failures.pop(key, None)
+        _device_generations[key] = _device_generations.pop(key, 0) + 1
+        if len(_device_generations) > _VERDICT_CAP:
+            _device_generations.pop(next(iter(_device_generations)))
+
+
+def _generation(key):
+    return _verification_generation, _device_generations.get(key, 0)
+
+
 def _replay(failure):
     """A fresh copy of a remembered failure: same class and fields, own traceback."""
     clone = type(failure).__new__(type(failure), *failure.args)
@@ -180,7 +202,7 @@ def _replay(failure):
 def _remember_refusal(key, generation, ticket, failure):
     """The hub refused this device: drop its confirmation and replay the refusal."""
     with _VERDICT_LOCK:
-        if generation != _verification_generation or not _may_write(key, ticket):
+        if generation != _generation(key) or not _may_write(key, ticket):
             return
         _verdicts.pop(key, None)
         _failures[key] = (time.monotonic(), failure)
@@ -191,7 +213,7 @@ def _remember_refusal(key, generation, ticket, failure):
 def _remember_failure(key, generation, ticket, failure):
     """Replay this hub answer for one TTL, unless a sign-out reset or a later check came between."""
     with _VERDICT_LOCK:
-        if generation != _verification_generation or not _may_write(key, ticket):
+        if generation != _generation(key) or not _may_write(key, ticket):
             return
         _failures[key] = (time.monotonic(), failure)
         if len(_failures) > _VERDICT_CAP:
@@ -500,7 +522,7 @@ def require_active(owner, *, fresh=False):
         confirmed_at = None if fresh else _verdicts.get(key)
         if confirmed_at is not None and time.monotonic() - confirmed_at < settings.mobile_account_hub_verify_ttl_seconds:
             return binding
-        generation = _verification_generation
+        generation = _generation(key)
         ticket = 0
         failed = None if fresh else _failures.get(key)
         flight_key = (generation, _display_identity(binding), key)
@@ -548,7 +570,7 @@ def require_active(owner, *, fresh=False):
                 if _display_identity(store.get_binding()) != _display_identity(binding):
                     raise HTTPException(status_code=401, detail='Account authorization revoked')
                 with _VERDICT_LOCK:
-                    if generation != _verification_generation:
+                    if generation != _generation(key):
                         raise HTTPException(status_code=401, detail='Account authorization revoked')
                     # One timestamp for the entire flight; waiters never extend
                     # the existing verification TTL or outage grace window.
@@ -570,7 +592,7 @@ def require_active(owner, *, fresh=False):
         future.result(timeout=30)
     except (HTTPException, TimeoutError) as exc:
         failure = exc if isinstance(exc, HTTPException) else HTTPException(status_code=503, detail='Account authorization unavailable')
-        if generation != _verification_generation or _display_identity(store.get_binding()) != _display_identity(binding):
+        if generation != _generation(key) or _display_identity(store.get_binding()) != _display_identity(binding):
             raise HTTPException(status_code=401, detail='Account authorization revoked') from exc
         age = _verdict_age(key)
         if failure.status_code >= 500 and age is not None and age < settings.mobile_account_hub_grace_seconds:
@@ -578,7 +600,7 @@ def require_active(owner, *, fresh=False):
                            failure.detail, owner['hub_device_id'], age)
             return binding
         raise failure
-    if generation != _verification_generation or _display_identity(store.get_binding()) != _display_identity(binding):
+    if generation != _generation(key) or _display_identity(store.get_binding()) != _display_identity(binding):
         raise HTTPException(status_code=401, detail='Account authorization revoked')
     return binding
 
@@ -591,29 +613,34 @@ def mobile_hub_ownership(device):
     return owner
 
 
+class NeedsApproval(HTTPException):
+    """A device of the owner's account that nobody has allowed on this worker yet.
+
+    Released phone apps recognize exactly this text and show their waiting
+    message for it: never reword it.
+    """
+
+    def __init__(self, owner):
+        super().__init__(status_code=403, detail='Confirm this device on the worker before connecting')
+        self.owner = owner
+
+
 def require_worker_confirmation(owner):
+    """The owner's decision on this worker. The account alone never gives access."""
     if owner is not None:
         decision = store.confirmation(owner)
         if decision == 'denied':
             raise HTTPException(status_code=403, detail='This device was denied by the worker owner')
         if decision != 'approved':
-            binding = store.get_binding()
-            if binding and binding.get('linked_by') == 'managed:' + settings.effective_instance_id:
-                binding = require_active(owner)
-                try:
-                    store.confirm_device(owner, True, account_binding=binding)
-                    return
-                except ValueError as exc:
-                    raise HTTPException(status_code=403, detail=str(exc)) from None
-            raise HTTPException(status_code=403, detail='Confirm this device on the worker before connecting')
+            raise NeedsApproval(owner)
 
 
 def check_paired_client(client):
     """Validate the device live and derive this installation owner's authority.
 
-    A verified account device on this installation's managed binding needs no
-    separate owner approval. Local denials and credential revocation still win.
-    Direct/controller-linked connections do not delegate administration.
+    An account device needs the owner's approval on this worker and a live
+    account registration. Direct/controller-linked connections do not delegate
+    administration.
     """
     from datetime import datetime, timezone
 

@@ -54,7 +54,7 @@ reached) is unchanged.
 | Root layout | `src/routes/+layout.svelte` → shared `RootLayout` | `src/routes/+layout.svelte` → `RootLayout` with `mobileApp` |
 | `<html data-platform>` | `desktop`, static in `src/app.html` | `mobile`, static in `src/app.html` |
 | Mobile CSS | none | `src/mobile.css` (global rules) |
-| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, WorkerSwitcher, MobileComposerControlsSheet, mobile-composer-collapse) |
+| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, WorkerSwitcher, UpdateChoices, mobile-composer-collapse) |
 | Build flag | `VITE_SHUFFLE_SHELL` unset → desktop | `VITE_SHUFFLE_SHELL=mobile` (set by `vite.config.js`) |
 | Dependencies | `node_modules` | linked to `../frontend/node_modules` (`npm run deps`) |
 
@@ -81,7 +81,7 @@ real implementations at startup. A new chat on the phone
 is part of the shared composer (`chat/phone/NewChatStart.svelte`). `MainPanel` takes an optional `header`
 snippet so the mobile app can put its `AppTopBar` where the web UI renders
 `StudioTopBar`. In a chat that bar holds Back, the title (Chat actions), Git and
-New chat; on a page, the page's name and its own actions.
+New chat; on a new chat's page, Back and the project names; on a page, the page's name and its own actions.
 Chats have a dedicated second action row: transcript download pinned to the left
 and the single Git dropdown pinned to the right. Other pages keep just the title
 bar. The action row does not use an overflow rail that could clip the Git panel.
@@ -111,10 +111,34 @@ Unknown activity fails closed. PR merges check their head/base before writing,
 including a fresh check at the queued merge stage.
 
 Git uses a draggable bottom sheet in the mobile build at every width (including
-unfolded phones). Narrow or coarse-pointer web screens also use that sheet;
-wide fine-pointer web screens retain the anchored popover. Drag the handle down
+unfolded phones). A web window at phone width also uses that sheet; a wider one
+has the pill and its panel. Drag the handle down
 to dismiss, or tap/activate it; a short/cancelled drag snaps back. The panel
 content scrolls normally, independently of the handle.
+
+### The desktop chat's frame
+
+Wider than phone width, a chat has no bar across the top (`chat-frame.svelte.ts`;
+`MainPanel` owns it and hands it to `MessageArea` as a context):
+
+- `ChatHead` is the first thing in the transcript: the title with its menu
+  (`SessionTitleMenu`), and one line with a parent chat's link, project, branch
+  and, when the chat runs elsewhere, the worker. Its height never depends on what
+  it says and it keeps its room while older turns wait above the first row, so it
+  cannot move the reader.
+- `ChatEdge` lies over the transcript's top: a fade, and the small title once the
+  large one is out of sight. It also has the button that brings the side panel
+  back and, in the desktop app, the strip the window is dragged by.
+- `GitHeaderActions` is a pill in the top right corner that grows into its panel
+  (`pill-motion.ts`). It is absent when there is nothing to say and nothing to do.
+  Where it would reach over the text column, `cornerGeometry` leaves it room. In
+  the desktop app it sits below the window's buttons.
+- `SessionSidePanel` frames everything beside the chat with its name, full width,
+  close and a drag edge. The view inside brings only its own controls. In a narrow
+  window it covers the chat.
+
+At phone width the web UI keeps `StudioTopBar` and the Git sheet. The phone app
+has none of this frame.
 
 ### Mobile CSS
 
@@ -263,12 +287,15 @@ The rules for changing the contract:
 
 ### Switching workers and the worker bar
 
-The connected worker's name is a line under home's headline and the first line
-of the menu (`mobile/src/shell/WorkerName.svelte`). A tap on it opens the
+The connected worker's name is the first line of the phone's menu (the desktop's has none)
+(`frontend/src/lib/components/layout/places/WorkerName.svelte`). Home does not repeat it (owner,
+2026-12-26): a line under its headline appears only while that worker is out of
+reach, offline or being switched. A tap on it opens the
 Workers sheet, and a tap on a worker there switches
 (`mobile/src/shell/WorkerSwitcher.svelte`). In a chat the worker row in Chat
 actions opens the same sheet. The line shows when there is more than one worker,
-and always in the app, where it is also the way to add one. A chat's own bar
+when the viewer may update them, and always in the app, where it is also the way to
+add one. A chat's own bar
 names the worker only when it is out of reach or is not the first one this
 phone connected through. The component stays mounted under every chat and page,
 so the app's own bar never comes back.
@@ -280,6 +307,30 @@ last used, and offline ones are last. The app's list and the page's directory
 shows once; an origin that two workers share joins nothing. The app's id decides
 what a tap connects to. The page sees no chats of a worker it cannot match, such
 as one paired with the phone alone, so that one says "Online" instead of "Idle".
+
+An owner updates the workers from this sheet too. One row after them is the next
+step in words (check, download, restart), with what it is about or how the last
+check ended under it, and a worker's row says how its update stands when there is
+something to say. The rules, the only poll and the requests stay in
+`DesktopUpdateButton.svelte`, which home's header always keeps mounted, also under
+an open chat. It lends them to the sheet through `sidebar/update-control.svelte.ts`.
+On the phone the button itself is only the sign that there is an update: a tap
+opens the sheet. A restart that would stop running work opens the choices as a
+page of the sheet (`UpdateChoices.svelte`), and the second tap of a double tap
+cannot press one of them (`tap-shield.ts`). Claude Code and Antigravity updates are
+part of the same step, and there is no separate notice for them. A notice in the phone's bell never
+restarts or stops anything; its one button opens this sheet.
+
+The account's workers and the ones this phone knows are two lists, so a step always
+names the workers it reaches, by the rule the server sends it by
+(`_send` in `app/core/update_workers.py`): a download only those that are behind or
+have a provider update, a restart only those that are ready, and one that is up to
+date neither (`sidebar/update-reach.ts`). Before a
+restart is sent every worker is asked again: if it would reach one that was not named at
+the tap, nothing is sent and the choices show the new names. How a check ended is decided in one
+place for the sheet and the bell (`sidebar/update-check-result.ts`): a worker is up
+to date only when it shows that this check ran. Otherwise the check failed there, with
+the reason, or it gave no answer.
 
 Chats of the owner's other workers are already in home's list and open there
 without a switch. What a switch changes is the worker behind the page: where a
@@ -350,7 +401,8 @@ offers Try again. The same surface carries a switch from one worker to another.
 
 What the app says over the page (a file saved or not, another worker opened, a
 switch refused) rests just above the page's bottom bar or composer, whose place
-it reads from `[data-thumb-bar]` and `.input-slot`, and above a headline standing
+it reads from `[data-thumb-bar]` and `.input-slot` (a new chat's page fills the
+screen, so its buttons carry `data-thumb-bar` and its slot has no box), and above a headline standing
 right over those. It is announced once and leaves after about five seconds or on
 a tap; "Saving file…" stays until the save ends. Keep those two hooks when the
 page's bottom changes: without them the app leaves room for the usual bar. What
@@ -523,10 +575,11 @@ gesture, mobile CSS) lives in `mobile/src/shell/*.test.ts`, calls
 
 | | Desktop, wide | Desktop, narrow (≤1080px) | Mobile |
 |---|---|---|---|
-| Top bar | StudioTopBar in the main panel | StudioTopBar | AppTopBar in a chat or page; home has none. ThumbBar at the bottom of home and of every page |
+| Top bar | None in a chat (its frame, above) | None in a chat; StudioTopBar at phone width | AppTopBar in a chat or page; home has none. ThumbBar at the bottom of home and of every page |
 | Sidebar | Docked, resizable, collapse persisted | Overlay, starts collapsed, not persisted | The home screen itself, full size, under every chat and page |
-| Dismiss | Toggle in StudioTopBar | Scrim click or any navigation | Opening a chat or page; Back or a right swipe returns |
-| Places | Icon rail, Settings at its foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| Dismiss | Toggle in the list; once hidden, at the chat's top edge | Scrim click or any navigation | Opening a chat or page; Back or a right swipe returns |
+| Places | `DeskMenu`, from the menu in the Ask anything bar at the panel's foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| A page's list, and search | In the side panel, in place of the chats; Back is in the Ask anything bar | Same | The page itself, over home |
 | Chat rows | `StateLine` (one line that weaves, opens, breaks or lies flat), title and clock, then facts | Same | The same line, a large title and the time, then one plain sentence |
 | More, Filter, Snooze, Notifications | Popovers | Same | `PhoneSheet` |
 

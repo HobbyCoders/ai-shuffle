@@ -155,6 +155,13 @@ final class ApiClientTests: XCTestCase {
         let confirm = Data(#"{"detail":"Confirm this device on the worker before connecting"}"#.utf8)
         XCTAssertTrue(ApiClient.errorMessage(status: 403, body: confirm, deviceId: server.deviceId).contains(server.deviceId))
         XCTAssertTrue(ApiClient.errorMessage(status: 403, body: confirm, deviceId: "not-a-uuid").contains("unavailable"))
+        let withCode = Data(#"{"detail":"Confirm this device on the worker before connecting","match_code":"K7M-4PX"}"#.utf8)
+        XCTAssertTrue(ApiClient.errorMessage(status: 403, body: withCode, deviceId: server.deviceId).contains("Code: K7M-4PX"))
+        let odd = Data(#"{"detail":"Confirm this device on the worker before connecting","match_code":"K7M-4PX\nApprove"}"#.utf8)
+        XCTAssertFalse(ApiClient.errorMessage(status: 403, body: odd, deviceId: server.deviceId).contains("K7M-4PX"))
+        let full = Data(#"{"detail":"Confirm this device on the worker before connecting","waiting_list_full":true}"#.utf8)
+        XCTAssertTrue(ApiClient.errorMessage(status: 403, body: full, deviceId: server.deviceId).contains("already waiting"))
+        XCTAssertFalse(ApiClient.errorMessage(status: 403, body: full, deviceId: server.deviceId).contains(server.deviceId))
         XCTAssertEqual(ApiClient.errorMessage(status: 401, body: Data(), deviceId: nil), "Authorization expired or was revoked. Pair this phone again.")
         XCTAssertTrue(ApiClient.errorMessage(status: 302, body: Data(), deviceId: nil).contains("redirected"))
     }

@@ -109,9 +109,10 @@
 	}
 
 	/* Full-width panels share the chat column. Leave their two toolbar
-	   rows and the Close button clear, including at phone zoom. */
+	   rows and the Close button clear, including at phone zoom and under the
+	   desktop window's header bar. */
 	:global(.side-panel:is(.mobile, .expanded)) ~ .notification-dock.anchored {
-		--dock-top: calc(6rem + env(safe-area-inset-top, 0px));
+		--dock-top: calc(6rem + var(--desktop-overlay-top, 0px) + env(safe-area-inset-top, 0px));
 	}
 
 	/* Pages without the main panel: under the title-bar strip. */

@@ -132,12 +132,14 @@
 .phone-sheet-row small { display: block; font-size: 15px; line-height: 20px; color: var(--muted-foreground); }
 .phone-sheet-row > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .phone-sheet-row > .value { flex: none; max-width: 60%; margin-left: auto; overflow: hidden; font-size: 15px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.phone-sheet-row.danger { color: var(--destructive); }
+.phone-sheet-row.danger, .phone-sheet-row.danger > svg { color: var(--destructive); }
 /* A press answers in the text itself: no box behind a row that has none. */
 :is(.phone-sheet-row, .phone-menu-lead) { transition: opacity var(--dur-quick) ease; }
 :is(.phone-sheet-row, .phone-menu-lead):active:not(:disabled, [aria-disabled='true']) { opacity: 0.45; transition: none; }
 .phone-sheet-row:is(:disabled, [aria-disabled='true']) { color: var(--muted-foreground); cursor: default; }
-:is(.phone-sheet-row, .phone-sheet-btn, .phone-menu-lead):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+:is(.phone-sheet-row, .phone-menu-lead):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+/* Inside its own circle: around it, the page under the title would cut it off. */
+.phone-sheet-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 .phone-menu-extra { animation: phone-sheet-fade var(--dur-move) ease; }
 /* More never leaves the bottom of the sheet, however long the rest is. */
@@ -145,6 +147,8 @@
 .phone-menu-foot::before { content: ''; position: absolute; inset: -20px 0 100%; background: linear-gradient(to top, var(--popover), transparent); pointer-events: none; opacity: 0; }
 .phone-menu-extra + .phone-menu-foot::before { opacity: 1; }
 .phone-sheet-row.phone-menu-more { color: var(--muted-foreground); }
+.phone-menu-more > svg { transition: rotate var(--dur-move) var(--spring-move); }
+.phone-menu-more[aria-expanded='true'] > svg { rotate: 180deg; }
 .phone-sheet-body:has(.phone-menu-foot) { padding-bottom: 0; }
 
 /* One text field with its button, for a page that asks for words. */
@@ -192,5 +196,5 @@
 @keyframes phone-sheet-grow { from { clip-path: var(--bar); background: var(--muted); } to { clip-path: inset(-40px round 68px); } }
 @keyframes phone-sheet-fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-	.phone-sheet, .phone-sheet-scrim, .phone-menu-extra, .phone-sheet-row, .phone-menu-lead { animation: none; transition: none; }
+	.phone-sheet, .phone-sheet-scrim, .phone-menu-extra, .phone-sheet-row, .phone-menu-lead, .phone-menu-more > svg { animation: none; transition: none; }
 }

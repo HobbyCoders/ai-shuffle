@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sys
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
 
@@ -145,6 +146,7 @@ class Lease:
         self.response_at = 0.0
         self.owns_desktop = False
         self.hold_revision = -1
+        self.taken = 0.0  # when the owner took over a typed chat's task, see `take`
         self.checkpoint = {}
         self.mark = None
         self.pointer = None
@@ -167,6 +169,24 @@ class Lease:
             self.response = ("Paused. Tell me what to do next in chat." if self.task else
                              "Paused while you take over. Say what to do next.")
             self.response_at = time.monotonic()
+        abort.cancel_inflight(self.session_id, reason="physical input")
+
+    def take(self, at: float) -> None:
+        """The owner took over a typed chat's task, at this time in epoch seconds.
+
+        Only a message sent after it hands control back, however late either is
+        delivered. A message queued before must not undo the owner's own hand.
+        """
+        with _lock:
+            if self is not _call or self.taken or self.last_stop == self.revision:
+                return
+            self.taken = at
+            self.mark = self.pointer = None
+            self.need_view = True
+            if self.checkpoint.get("state") != "waiting":  # Keep an open question.
+                self.checkpoint.update(state="paused", reason="User took over; await directions.")
+                self.response = "Paused. Tell me what to do next in chat."
+                self.response_at = time.monotonic()
         abort.cancel_inflight(self.session_id, reason="physical input")
 
     def recording(self, epoch: int) -> bool:
@@ -223,8 +243,10 @@ class Lease:
             self.response = ""
             self.pc_audio = False
             release = self.running is not None or self.owns_desktop
+            taken = bool(self.taken)
         if release:
-            abort.request_stop(self.session_id, reason="completed" if self.task else "call_ended")
+            abort.request_stop(self.session_id, reason="call_ended" if not self.task else
+                               "takeover" if taken else "completed")
         if self.task:
             self.task.close()
 
@@ -311,13 +333,19 @@ class Permit:
         with _lock:
             if self.call.task and self.call.task.surface.engine.model != self.call.task.model:
                 return True
-            return self.awaiting_speech or (self.call.direct and (
-                self.heard_revision != self.revision or self.call.hold_revision == self.revision))
+            return self.awaiting_speech or bool(self.call.direct and (
+                self.call.taken or self.heard_revision != self.revision
+                or self.call.hold_revision == self.revision))
 
     def heard(self, revision: int) -> None:
         with _lock:
             if revision == self.revision and not self.awaiting_speech:
                 self.heard_revision = revision
+
+    @property
+    def taken(self) -> bool:
+        """Whether this work is paused because a person used the mouse or keyboard."""
+        return bool(self.call.taken)
 
     @property
     def awaiting_speech(self) -> bool:
@@ -404,6 +432,26 @@ def current(session_id: str | None) -> Permit | None:
     return getattr(get_live_runtime(session_id), "talk_permit", None)
 
 
+@contextmanager
+def serving(session_id: str):
+    """Run a call from the chat's own CLI process in the turn that is live now.
+
+    The tool bridge starts in one turn and serves every later one, so its tasks
+    carry the first turn's slot. Only for a call known to be the main thread's.
+    """
+    from app.core.session_runtime import get_live_runtime
+
+    turn = getattr(get_live_runtime(session_id), "desktop_turn", None)
+    if turn is None:
+        yield
+        return
+    token = _context.set(turn)
+    try:
+        yield
+    finally:
+        _context.reset(token)
+
+
 def _typed_correction(permit, row_id, row):
     # Inspect the already-loaded queue row only for a live desktop task.
     # Never let an unrelated row clear a voice handoff, speech pause or Stop.
@@ -434,17 +482,25 @@ def delivered(runtime, row_id: str, *, row=None) -> None:
             return
         revision = _call.pending.pop(row_id, None)
         if revision is None and _typed_correction(permit, row_id, row):
+            if _call.taken:
+                from app.core.time_awareness import owner_message_receipt
+
+                if (owner_message_receipt(row)["owner_message_at"] or 0) > _call.taken:
+                    _call.taken = 0.0
             _call.revision += 1
             revision = _call.revision
-            _call.hold_revision = -1
             _call.mark = _call.pointer = None
             _call.need_view = True
-            _call.response = ""
-            _call.checkpoint.clear()
+            if not _call.taken:  # Else keep saying that the owner has control.
+                _call.hold_revision = -1
+                _call.response = ""
+                _call.checkpoint.clear()
         if revision == _call.revision:
             permit.revision = revision
             if _call.task:
                 permit.heard(revision)
+                if not _call.taken:
+                    _call.task.watcher.hand_back()
 
 
 def continues(permit: Permit | None) -> bool:
@@ -463,6 +519,18 @@ def approved_task_active(session_id: str | None) -> bool:
         return bool(_call and _call.session_id == session_id and _call.task and _call.owns_desktop)
 
 
+def approved_apps(session_id: str | None) -> list[str]:
+    """The apps an approved task was given, for the status."""
+    with _lock:
+        return sorted(_call.apps) if approved_task_active(session_id) else []
+
+
+def taken_over(session_id: str | None) -> bool:
+    """Whether the owner's own input paused this chat's approved task."""
+    with _lock:
+        return bool(approved_task_active(session_id) and _call.taken)
+
+
 def overlay_state() -> dict | None:
     """The native indicator belongs to the call, not a short-lived tool or turn."""
     with _lock:
@@ -474,7 +542,7 @@ def overlay_state() -> dict | None:
             status = "Stopped"
         elif call.pending or (call.running and not call.running.awaiting_speech):
             status = "Working"
-        sticky = call.hold_revision == call.revision
+        sticky = bool(call.taken) or call.hold_revision == call.revision
         if sticky:
             status = "Listening" if call.checkpoint.get("state") == "waiting" else "Paused"
         response = call.response if sticky or time.monotonic() - call.response_at < 10 else ""

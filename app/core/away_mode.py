@@ -99,6 +99,17 @@ DECISION_SUBTYPE = "away_decision"
 _RECOMMENDED = re.compile(r"\(\s*recommended\s*\)", re.IGNORECASE)
 
 
+def picked_away(value: object) -> Optional[bool]:
+    """Away as a new chat's create asks for it: true, false or absent, nothing else.
+
+    Off is stored as absent, a flag never set. The WebSocket and worker network
+    creates call this; the HTTP creates declare the same rule on their models.
+    """
+    if value is None or isinstance(value, bool):
+        return value or None
+    raise ValueError("away_mode must be true or false")
+
+
 def is_away(session_id: Optional[str]) -> bool:
     """Whether Away mode governs ``session_id``. Never raises (False on error).
 

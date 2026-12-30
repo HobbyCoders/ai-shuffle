@@ -1,0 +1,203 @@
+/*
+ * The composer on a large screen with a mouse: phone-composer.css is the
+ * layout, and this only fits it. Smaller targets and type, the tool panel wide
+ * and short, and a new chat's buttons right under its line.
+ */
+
+html:root .chat-input-wrapper.phone-composer.desktop-composer { padding: 0 24px 1.25rem; }
+html:root :is(.desktop-composer, .desktop-composer .chat-island) { --composer-radius: min(calc(var(--radius, 10px) * 4), 24px); --composer-btn-radius: min(calc(var(--radius, 10px) * 4), 20px); }
+
+/* ── The box: 48px at rest ── */
+html:root .desktop-composer .input-area { grid-template-rows: auto minmax(4px, auto) 40px; padding: 0 5px 4px; }
+html:root .desktop-composer .composer-line { margin: 0 -5px; }
+html:root .desktop-composer .textarea-wrapper { padding: 12px 12px 4px; }
+html:root .desktop-composer.one-line .textarea-wrapper { padding: 0 4px; }
+html:root .desktop-composer .words-fit { font-size: 16px; }
+html:root .desktop-composer .tiptap-editor .ProseMirror,
+html:root .desktop-composer .inline-suggestion { font-size: 16px; }
+/* A large screen has room for a longer draft before it scrolls. */
+html:root .desktop-composer .textarea-wrapper .tiptap-editor { max-height: min(312px, 38vh); }
+html:root .desktop-composer :is(.composer-attach, .composer-tools, .send-cluster .voice-btn) { width: 38px; height: 38px; }
+html:root .desktop-composer :is(.composer-attach, .send-cluster .voice-btn) svg { width: 17px; height: 17px; }
+html:root .desktop-composer .composer-tools .glyph { scale: 0.82; }
+html:root .desktop-composer .composer-tools .mark { top: 4px; right: 3px; }
+html:root .desktop-composer .composer-tools .mark.vault-error { top: 6px; right: 6px; width: 7px; height: 7px; }
+html:root .desktop-composer .composer-tools[aria-expanded='true'] { background: color-mix(in oklab, var(--foreground) 9%, transparent); }
+html:root .desktop-composer .send-cluster { gap: 2px; }
+html:root .desktop-composer :is(.send-btn, .send-cluster .stop-btn, .send-cluster .call-circle) { width: 36px; height: 36px; }
+html:root .desktop-composer :is(.send-btn, .send-cluster .call-circle, .send-cluster .stop-btn) svg { width: 18px; height: 18px; }
+
+/* A prompt on the card stands where the status line was, on this box's top
+   strip: the box takes presses only below it, or it would cover the prompt's
+   own buttons (Approve, Deny, Skip). */
+html:root .desktop-composer [data-holds-prompt] .input-area { pointer-events: none; }
+:where(.desktop-composer [data-holds-prompt] .input-area > *) { pointer-events: auto; }
+html:root .desktop-composer [data-holds-prompt] .input-area::before {
+	content: '';
+	position: absolute;
+	inset: var(--line-drop, 0px) 0 0;
+	z-index: -1;
+	pointer-events: auto;
+}
+
+/* ── The status line ── */
+html:root .desktop-composer .composer-line { translate: 0 calc(-1 * var(--prompt-lift, 0px)); }
+html:root .desktop-composer .composer-line .word { min-height: 32px; font-size: 14px; border-radius: 10px; }
+html:root .desktop-composer .composer-line .word:active { opacity: 1; }
+html:root .desktop-composer .composer-line .word.model { font-weight: 600; }
+html:root .desktop-composer .composer-line .word.model.other { color: color-mix(in oklab, var(--warning) 68%, var(--foreground)); }
+html:root .desktop-composer .composer-line .effort { --slider-height: 30px; padding-block: 2px; }
+html:root .desktop-composer .composer-line .bar { inset: auto 4px 5px; }
+@media (hover: hover) {
+	html:root .desktop-composer .composer-line .word:hover:not(:disabled) { color: var(--foreground); }
+}
+
+/* ── The tool panel: as wide as the composer, so it stays short ── */
+html:root .desktop-composer .composer-panel {
+	inset: auto 0 52px;
+	max-height: calc(var(--chat-surface-height, 100dvh) - 84px);
+	border-radius: 24px;
+	box-shadow: var(--float-edge, 0 0 0 1px var(--border)), var(--float-shadow, var(--shadow-l));
+	container-type: inline-size;
+}
+html:root .desktop-composer .composer-panel .inner { padding: 10px; }
+html:root .desktop-composer .composer-panel .tools { margin: 4px 0 12px; }
+html:root .desktop-composer .composer-panel .tool i { width: 48px; height: 48px; }
+html:root .desktop-composer .composer-panel .tool i > svg { width: 19px; height: 19px; }
+html:root .desktop-composer .composer-panel .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); font-size: 14.5px; }
+html:root .desktop-composer .composer-panel .tiles :is(.tile, .ctx-chip) { min-height: 52px; padding: 7px 12px; gap: 10px; border-radius: 16px; font-size: 14.5px; }
+html:root .desktop-composer .composer-panel .tiles :is(.tile, .ctx-chip) > svg { width: 17px; height: 17px; }
+html:root .desktop-composer .composer-panel .tiles .ctx-chip.readonly > .lucide-lock { width: 13px; height: 13px; }
+html:root .desktop-composer .composer-panel .tiles .ctx-chip .ctx-chip-label,
+html:root .desktop-composer .composer-panel .tiles .wt-indicator .wt-value { font-size: 14.5px; }
+html:root .desktop-composer .composer-panel .tiles :is(.tile small, .wt-indicator .ctx-chip-label),
+html:root .desktop-composer .composer-panel .tiles .ctx-chip::before { font-size: 12.5px; }
+html:root .desktop-composer .composer-panel .tiles .wt-indicator .ctx-chip-label,
+html:root .desktop-composer .composer-panel .tiles .ctx-chip::before { top: calc(50% - 16px); left: 39px; }
+html:root .desktop-composer .composer-panel .tile span { white-space: nowrap; }
+/* A running chat without a project: the tile that attaches one. */
+html:root .desktop-composer .composer-panel .tiles .np-chip::before { content: 'Project'; }
+@container (max-width: 540px) {
+	html:root .desktop-composer .composer-panel .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (hover: hover) {
+	html:root .desktop-composer .composer-panel .tool:hover i { background: color-mix(in oklab, var(--foreground) 13%, var(--popover)); }
+	html:root .desktop-composer .composer-panel .tool[aria-pressed='true']:hover i { background: color-mix(in oklab, var(--foreground) 88%, var(--background)); }
+	html:root .desktop-composer .composer-panel .tiles :is(.tile, button.ctx-chip:not(.readonly)):hover:not(:disabled, .lit, .muted) { background: color-mix(in oklab, var(--foreground) 12%, var(--popover)); }
+	html:root .desktop-composer .composer-panel .engine-head button:hover { background: color-mix(in oklab, var(--foreground) 6%, transparent); }
+}
+
+/* ── What waits on the person, on the composer's own card (.desk-prompts) ── */
+html:root .desk-prompts :is(.allow-btn, .deny-btn, .submit-btn) { border-radius: min(calc(var(--radius, 10px) * 4), 22px); }
+html:root .desk-prompts .question-form textarea { border-radius: 12px; background: var(--background); }
+/* Its picture on the way out hangs in the card, which has no gutter. */
+html:root .composer-surface .desk-prompts :is(.approval-dock, .question-tray-dock) { padding-inline: 0; }
+
+/* The branch and folder lists are the selectors' own menus, on the same surface. */
+html:root :is(.branch-dropdown, .workspace-dropdown)[data-composer-owned-overlay] {
+	padding: 8px;
+	border: 0;
+	border-radius: var(--float-radius, 20px);
+	background: var(--popover);
+	box-shadow: var(--float-edge, 0 0 0 1px var(--border)), var(--float-shadow, var(--shadow-l));
+}
+html:root :is(.branch-dropdown, .workspace-dropdown)[data-composer-owned-overlay] :is(.dropdown-item, .branch-item, .project-option, .add-project) { min-height: 36px; border-radius: 12px; font-size: 14px; }
+
+/* ── A new chat ───────────────────────────────────────────────────────────
+   The words stand on their line just above the middle, the buttons and the
+   branch are right under it, and the panel opens under them. */
+html:root .chat-view.is-empty.phone-new .input-slot.empty-input-layout { max-width: none; }
+html:root .chat-input-wrapper.phone-composer.desktop-composer.new-page { padding: 0; }
+html:root .desktop-composer.new-page { --new-column: min(760px, 100cqw - 56px); --buttons-row: 3; --below-row: 4; }
+html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: max(66px, calc(var(--shell-line, 33px) + 33px), calc(var(--chat-top-room, 0px) + 8px)); margin: 0 auto; padding: 0; }
+/* In the desktop app under the window's header bar, on the Git pill's line; the hidden panel's control is up in it. */
+html.desktop:not(.desktop-fullscreen) .desktop-composer.new-page { --names-height: 48px; --shell-line: calc(var(--desktop-overlay-top) + 24px); --shell-lead: 0px; }
+/* Clear of the hidden side panel's control and on its line (AppLayout), where the column lies under it. */
+html:root .desktop-composer.new-page .page-projects .project-names { height: var(--names-height, 66px); top: calc(var(--shell-line, 33px) - var(--names-height, 66px) / 2); margin: 0 calc(max(0px, var(--pill-reach, 0px) - (100cqw - var(--new-column)) / 2) - 9px) 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
+/* Over the page (its .input-area is on 20), so what stands in its middle stays there. */
+html:root .desktop-composer.new-page .page-notices { position: absolute; inset: calc(var(--chat-top-room, 56px) + 8px) 0 auto; z-index: 21; display: grid; gap: 8px; width: min(760px, 100% - 56px); margin: 0 auto; }
+html:root .desktop-composer.new-page .page-projects .row { gap: 10px; }
+html:root .desktop-composer.new-page .page-projects .name { max-width: 260px; }
+html:root .desktop-composer.new-page .page-projects .more { margin-left: 10px; }
+@media (hover: hover) { html:root .desktop-composer.new-page .page-projects .name:hover { color: var(--foreground); } }
+
+html:root .desktop-composer.new-page .input-area,
+html:root .desktop-composer.new-page:is(.list-open, :has(.ncs)) .input-area,
+html:root .desktop-composer.new-page.tools-open .input-area {
+	align-self: center;
+	width: var(--new-column);
+	padding: 0;
+	grid-template-columns: auto auto minmax(0, 1fr) auto;
+	/* The names above take 66px, so 40% here is just over the page's middle. */
+	grid-template-rows: minmax(60px, 40%) auto 48px minmax(0, 1fr);
+}
+/* A long draft ends under the notices, whose room the buttons do not feel. */
+html:root .desktop-composer.new-page .textarea-wrapper { padding: var(--notice-room, 0px) 0 0; }
+html:root .desktop-composer.new-page .tiptap-editor .ProseMirror { font-size: 46px; line-height: 54px; letter-spacing: -0.036em; }
+html:root .desktop-composer.new-page .textarea-wrapper .tiptap-editor { min-height: 54px; max-height: 100%; }
+html:root .desktop-composer.new-page.written-small .tiptap-editor .ProseMirror { font-size: 27px; line-height: 36px; letter-spacing: -0.02em; }
+/* Its parts take places of their own among the buttons. */
+html:root .desktop-composer.new-page .new-chat-start { display: contents; }
+html:root .desktop-composer.new-page .new-chat-start > .fork-line { grid-row: 2; grid-column: 1 / -1; width: 100%; }
+html:root .desktop-composer.new-page .new-chat-start > .where { grid-row: 3; grid-column: 3; flex-wrap: nowrap; gap: 0 26px; min-width: 0; min-height: 40px; margin: 0 16px 0 12px; }
+/* Only the branch gives way: its name can be any length. */
+html:root .desktop-composer.new-page .new-chat-start > .where .runs-on-wrap { flex: none; max-width: 45%; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-fork { gap: 8px; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-fork > .ctl-switch { --w: 32px; --h: 18px; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-tok { min-height: 40px; }
+@media (hover: hover) {
+	html:root .desktop-composer.new-page .new-chat-start > .where .where-tok:not(.still, :disabled):hover { color: var(--foreground); }
+}
+html:root .desktop-composer.new-page .new-chat-start > .list { grid-row: var(--below-row); grid-column: 1 / -1; align-self: start; max-height: 100%; padding-left: 88px; }
+html:root .desktop-composer.new-page .new-chat-start > .under { grid-row: var(--below-row); grid-column: 1 / -1; align-self: start; max-height: 100%; }
+html:root .desktop-composer.new-page .new-chat-start .under .ncs { margin-inline: 0; border-radius: 16px; }
+html:root .desktop-composer.new-page .new-chat-start .list :is(.branch-item, .dropdown-item) { min-height: 38px; padding: 4px 0; font-size: 15px; }
+html:root .desktop-composer.new-page .new-chat-start .list .branch-search-input { min-height: 36px; font-size: 15px; }
+html:root .desktop-composer.new-page .new-chat-start .note { min-height: 36px; font-size: 14px; }
+@media (hover: hover) {
+	html:root .desktop-composer.new-page .new-chat-start .list :is(.branch-item, .dropdown-item):hover:not(:disabled) { color: var(--foreground); }
+}
+html:root .desktop-composer.new-page :is(.composer-attach, .composer-tools, .send-cluster) { grid-row: var(--buttons-row); }
+html:root .desktop-composer.new-page .composer-attach { margin-left: -10px; }
+
+html:root .desktop-composer.new-page .composer-panel { position: relative; inset: auto; grid-row: var(--below-row); grid-column: 1 / -1; align-self: start; margin-top: 8px; max-height: calc(100% - 20px); }
+html:root .desktop-composer.new-page .composer-panel .inner { display: grid; gap: 8px; }
+html:root .desktop-composer.new-page .composer-panel .engine { --bar-y: 26px; display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 6px; border-radius: 16px; }
+html:root .desktop-composer.new-page .composer-panel .engine-head { display: contents; }
+html:root .desktop-composer.new-page .composer-panel .engine-head button { flex: none; }
+html:root .desktop-composer.new-page .composer-panel .engine-head .model { max-width: 34%; font-size: 15.5px; }
+html:root .desktop-composer.new-page .composer-panel .engine > :is(.effort, .note) { order: 1; flex: 1; min-width: 0; }
+html:root .desktop-composer.new-page .composer-panel .engine .level:not(.alone) { min-width: 4.9em; font-size: 14.5px; }
+html:root .desktop-composer.new-page .composer-panel .engine-head .left { order: 2; margin-left: auto; font-size: 13.5px; }
+html:root .desktop-composer.new-page .composer-panel .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html:root .desktop-composer.new-page .composer-panel .tiles:has(.repo-chip) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+html:root .desktop-composer.new-page .composer-panel .tiles .tile[data-setting='away'] { grid-column: auto; }
+html:root .desktop-composer.new-page .composer-panel .tiles .ctx-chip::before { left: 12px; }
+@container (max-width: 540px) {
+	html:root .desktop-composer.new-page .composer-panel .engine { --bar-y: 70px; flex-wrap: wrap; justify-content: space-between; gap: 0; }
+	html:root .desktop-composer.new-page .composer-panel .engine-head .model { max-width: 60%; }
+	html:root .desktop-composer.new-page .composer-panel .engine-head .left { order: 0; }
+	html:root .desktop-composer.new-page .composer-panel .engine > :is(.effort, .note) { flex: 1 0 100%; }
+	html:root .desktop-composer.new-page .composer-panel .tiles:is(:has(.repo-chip), :not(:has(.repo-chip))) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	html:root .desktop-composer.new-page .composer-panel .tiles:not(:has(.repo-chip)) .tile[data-setting='away'] { grid-column: 1 / -1; }
+}
+/* Beside a wide side panel the worker, the worktree and the branch take a row of their own. */
+@container new-page (max-width: 620px) {
+	html:root .desktop-composer.new-page .input-area { --buttons-row: 4; --below-row: 5; }
+	html:root .desktop-composer.new-page .input-area,
+	html:root .desktop-composer.new-page:is(.list-open, :has(.ncs)) .input-area,
+	html:root .desktop-composer.new-page.tools-open .input-area { grid-template-rows: minmax(60px, 40%) auto 44px 48px minmax(0, 1fr); }
+	html:root .desktop-composer.new-page .new-chat-start > .where { grid-column: 1 / -1; gap: 0 18px; margin: 0; }
+	html:root .desktop-composer.new-page .new-chat-start > .list { padding-left: 0; }
+}
+/* A short window gives the words less and the panel more. */
+@container new-page (max-height: 560px) {
+	html:root .desktop-composer.new-page .input-area,
+	html:root .desktop-composer.new-page:is(.list-open, :has(.ncs)) .input-area,
+	html:root .desktop-composer.new-page.tools-open .input-area { grid-template-rows: minmax(60px, 30%) auto 48px minmax(0, 1fr); }
+}
+@container new-page (max-height: 560px) and (max-width: 620px) {
+	html:root .desktop-composer.new-page .input-area,
+	html:root .desktop-composer.new-page:is(.list-open, :has(.ncs)) .input-area,
+	html:root .desktop-composer.new-page.tools-open .input-area { grid-template-rows: minmax(60px, 30%) auto 44px 48px minmax(0, 1fr); }
+}

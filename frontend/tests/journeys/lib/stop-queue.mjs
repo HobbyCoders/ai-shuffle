@@ -11,9 +11,8 @@ export async function openStopChat(ctx) {
 	await gotoApp(page, status, '/mobile/');
 	await startPhoneChat(page);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
-	await hero.waitFor();
-	await pickAgent(page, hero);
+	await page.getByRole('region', { name: 'New chat' }).waitFor();
+	await pickAgent(page);
 }
 
 /**

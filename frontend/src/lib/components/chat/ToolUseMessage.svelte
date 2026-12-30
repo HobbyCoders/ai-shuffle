@@ -28,6 +28,7 @@
 	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import { Download } from 'lucide-svelte';
 	import {
+		filenameFromMediaUrl,
 		mediaFileLabel,
 		mediaHtml,
 		resolveMediaUrl,
@@ -168,12 +169,12 @@
 		outputs.filter((item) => item.kind !== 'file' && item.url && !hiddenMedia?.has(item.url) && (!item.note || loaded.has(item.url)))
 			.map((item, i, all) => ({
 				kind: item.kind,
-				// Several clips look the same: say which is which.
-				caption: item.kind === 'audio' && all.length > 1 ? item.label : undefined,
 				html: sanitizeHtml(mediaHtml(
 					item.kind as MediaKind,
 					item.url,
-					item.label ?? `Generated ${item.kind}${all.length > 1 ? ` ${i + 1}` : ''}`,
+					// A clip's title is its label, else its file name: two calls' clips look the same.
+					item.label ?? ((item.kind === 'audio' && (item.filename ?? filenameFromMediaUrl(item.url)))
+						|| `Generated ${item.kind}${all.length > 1 ? ` ${i + 1}` : ''}`),
 					item.filename
 				))
 			}))
@@ -302,11 +303,7 @@
 	{#if playable.length > 0}
 		<div class="tool-media" class:is-many={pictures > 1} data-testid="tool-media" use:retryImages>
 			{#each playable as item, i (i)}
-				{#if item.caption}
-					<div class="tool-clip"><span>{item.caption}</span>{@html item.html}</div>
-				{:else}
-					{@html item.html}
-				{/if}
+				{@html item.html}
 			{/each}
 		</div>
 	{/if}
@@ -569,17 +566,6 @@
 		flex-wrap: wrap;
 		gap: 8px;
 		margin: 8px 0;
-	}
-
-	.tool-clip {
-		min-width: 0;
-		margin: 12px 0;
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-
-	.tool-clip :global(.generated-audio) {
-		margin: 4px 0 0;
 	}
 
 	.wl-file-note {

@@ -14,6 +14,10 @@ export interface OwnerStatus {
 	trusted_lan: boolean;
 	/** This browser can sign in with the password here. */
 	login_available: boolean;
+	/** This browser can sign in with the HobbyCoders account here (older workers omit it). */
+	account_sign_in?: boolean;
+	/** It could, once this worker has an owner password. */
+	account_sign_in_needs_password?: boolean;
 	/** The worker was started by the desktop app. */
 	desktop_handoff: boolean;
 	min_length: number;

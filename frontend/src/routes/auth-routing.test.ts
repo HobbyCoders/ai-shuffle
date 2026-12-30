@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { writable, get } from 'svelte/store';
 import type { Component } from 'svelte';
 
@@ -32,8 +32,7 @@ vi.mock('$lib/components/InstallPrompt.svelte', () => import('$lib/test-stubs/Em
 vi.mock('$lib/components/BannerHost.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('$lib/components/ComputerUseBanner.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('$lib/components/layout/AppLayout.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
-vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
-vi.mock('$lib/components/voice/GlobalVoiceInput.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('$lib/components/voice/VoiceIsland.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('$lib/components/KeyboardShortcutsModal.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('$lib/components/ImportSessionModal.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('$lib/components/TagManager.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
@@ -77,6 +76,13 @@ function deferred() {
 function navigate(path: string) { router.page.url = new URL(path, 'http://localhost'); }
 function resume() { document.dispatchEvent(new Event('visibilitychange')); }
 
+// The first load compiles the app's root, which a busy machine takes longer over than one test may last.
+// All that beforeEach loads again is here: its own first load would have only the 10 seconds of a hook.
+beforeAll(async () => {
+	await import('@testing-library/svelte');
+	await import('$lib/test-stubs/AuthRouteHarness.svelte');
+	await import('$lib/test-stubs/MobileAuthHarness.svelte');
+}, 60_000);
 beforeEach(async () => {
 	vi.resetModules(); vi.clearAllMocks();
 	({ render, cleanup, fireEvent, waitFor } = await import('@testing-library/svelte'));

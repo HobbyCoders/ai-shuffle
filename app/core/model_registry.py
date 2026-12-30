@@ -668,9 +668,11 @@ def listed_provider_rows() -> Tuple[List[Dict[str, Any]], Optional[set]]:
 
 def _providers_payload() -> List[Dict[str, object]]:
     """Serialized :func:`listed_provider_rows` for the registry payload."""
+    from app.core.agent_provider_models import leg_ready
     from app.core.model_speed import ultrafast_supported_for_row
 
     rows, usable_ids = listed_provider_rows()
+    account_ids = _inactive_accounts(rows)
     # Plan strings are only meaningful for subscription rows, and only fetched
     # when at least one such row exists (an all-API-key install skips the read).
     plan_types = _provider_plan_types() if any(_is_subscription_row(r) for r in rows) else {}
@@ -685,6 +687,13 @@ def _providers_payload() -> List[Dict[str, object]]:
             # like ``credential_gate.provider_id_for_row``.
             "auth_mode": row.get("auth_mode"),
             "usable": (row.get("id") in usable_ids) if usable_ids is not None else None,
+            # The Models tab names the model a voice call uses from these two.
+            # ``task_ready: false``: Task could not start a worker on it now.
+            # ``account_ids``: the switched-off accounts a saved pin may still
+            # name that run on this one. Absent means ready, and none.
+            **({"task_ready": False}
+               if usable_ids is not None and not leg_ready(row, usable_ids) else {}),
+            **({"account_ids": account_ids[row.get("id")]} if row.get("id") in account_ids else {}),
             "auto_permission_supported": supports_auto_permission(row.get('default_model') or DEFAULT_MODEL, row),
             "capability_generation": row.get("revision"),
             # Display metadata (brand + auth-kind subtext). ``auth_kind`` says
@@ -740,6 +749,31 @@ def _providers_payload() -> List[Dict[str, object]]:
         }
         for row in rows
     ]
+
+
+def _inactive_accounts(rows: List[Dict[str, Any]]) -> Dict[object, List[str]]:
+    """Active row id -> the disabled accounts ``resolve_model_provider`` runs on it."""
+    from app.db import database
+    from app.db.model_provider_slots import model_provider_slot
+
+    active: Dict[str, object] = {}
+    for row in rows:
+        slot = model_provider_slot(row)
+        if slot:
+            active.setdefault(slot, row.get("id"))
+    found: Dict[object, List[str]] = {}
+    if not active:
+        return found
+    try:
+        stored = database.get_all_model_providers() or []
+    except Exception as e:  # noqa: BLE001 — the enabled rows still list
+        logger.warning("Could not load inactive provider accounts for registry payload: %s", e)
+        return found
+    for row in stored:
+        slot = model_provider_slot(row)
+        if slot in active and not row.get("enabled"):
+            found.setdefault(active[slot], []).append(str(row["id"]))
+    return found
 
 
 def _speed_tiers_stale(row: Dict[str, Any]) -> bool:
@@ -858,7 +892,11 @@ def _registry_payload() -> Dict[str, object]:
         if option is None:
             continue
         versioned.append(entry(item["value"], option))
+    from app.core.agent_provider_models import leg_ready
+
     claude = _claude_payload()
+    if not leg_ready(None, set()):
+        claude["task_ready"] = False  # as on a provider row
     if snapshot:
         claude["cli_models"] = {"cli_version": snapshot.get("cli_version"),
                                 "captured_at": snapshot.get("captured_at")}

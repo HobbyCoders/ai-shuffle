@@ -830,20 +830,19 @@ def test_renewal_needs_the_same_installation_proof(setup, monkeypatch, test_db):
     assert store.confirmation(store.ownership(device_id)) == 'approved'
 
 
-def test_entry_from_older_app_is_renewed_as_a_new_request(setup, monkeypatch, test_db):
+def test_an_entry_and_its_approval_stay_with_the_phone_that_made_it(setup, monkeypatch, test_db):
     bind()
-    assert enroll_via_api(setup, monkeypatch, proof=None).status_code == 200  # An older app: no proof.
+    first = enroll_via_api(setup, monkeypatch, proof=None)  # An older app: no proof.
+    assert first.status_code == 200
     device_id = store.local_device_id(SERVER, DEVICE)
     store.confirm_device(store.ownership(device_id), True)
     counts = entry_counts(test_db)
-    response = enroll_via_api(setup, monkeypatch)
-    assert response.status_code == 200, response.text
-    assert response.json()['confirmation'] == 'pending'
+    for proof in (PROOF, None):
+        assert enroll_via_api(setup, monkeypatch, proof=proof).status_code == 409
     assert entry_counts(test_db) == counts
-    # Renewals from now on keep the owner's decision.
-    owner = store.ownership(device_id)
-    store.confirm_device(owner, True, mobile_record_id=database.get_mobile_device(device_id)['id'])
-    assert enroll_via_api(setup, monkeypatch, ticket='again').json()['confirmation'] == 'approved'
+    # The phone that made the entry keeps its key and the owner's decision.
+    assert database.get_mobile_device(device_id)['api_key_hash'] == hash_api_key(first.json()['api_key'])
+    assert store.confirmation(store.ownership(device_id)) == 'approved'
 
 
 def test_denied_entry_stays_denied(setup, monkeypatch, test_db):
@@ -873,9 +872,7 @@ def test_revoked_entry_returns_only_as_a_request_for_the_owner(setup, monkeypatc
     assert entry_counts(test_db) == counts
     row = database.get_mobile_device(device_id)
     assert row['revoked_at'] is None
-    # The managed worker's automatic approval refuses it; only the owner decides.
-    with pytest.raises(ValueError, match='Confirm this device'):
-        store.confirm_device(owner, True, account_binding=store.get_binding())
+    # The earlier approval does not come back; the owner decides again.
     assert store.confirmation(owner) == 'pending'
     assert store.confirm_device(owner, True, mobile_record_id=row['id']) == 'approved'
 
@@ -982,11 +979,17 @@ def test_install_renewal_cannot_revive_untrusted_chat_controller(setup, monkeypa
         store.confirm_device(owner, False)
     before = controller_store.read('renewing-chat')
     renewed = enroll_via_api(setup, monkeypatch, ticket='renewed')
+    if break_continuity == 'no-stored-proof':
+        # The chat stays with the phone that has it.
+        assert renewed.status_code == 409
+        assert controller_store.read('renewing-chat') == before
+        controller_identity.revalidate(before)
+        return
     if break_continuity == 'denied':
         assert renewed.status_code == 409
     else:
         assert renewed.status_code == 200, renewed.text
-        if break_continuity in ('revoked', 'no-stored-proof'):
+        if break_continuity == 'revoked':
             device = database.get_mobile_device(owner['device_id'])
             store.confirm_device(owner, True, mobile_record_id=device['id'])
         mint_chat_controller(setup, renewed.json()['api_key'], purpose)

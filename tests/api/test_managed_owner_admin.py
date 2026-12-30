@@ -10,7 +10,7 @@ from app.api import auth, mobile, mobile_hub, settings as settings_api
 from app.core import account_hub, encryption, pairing
 from app.core.config import settings
 from app.core.models import DeviceInfo
-from app.db import database, mobile_hub as hub_store, pairing as pairing_store
+from app.db import browser_signins, database, mobile_hub as hub_store, pairing as pairing_store
 
 HUB = 'https://hub.example.com'
 SERVER = '11111111-1111-1111-1111-111111111111'
@@ -138,9 +138,11 @@ def enroll_from_hub(app, monkeypatch, device_id=DEVICE):
 
 
 def decide(client, local_id, approved=True):
+    """The owner's answer to the request a phone opens when it tries this worker."""
     owner = hub_store.ownership(local_id)
+    asked = browser_signins.ask(owner, 'ABC-234', '198.51.100.7', datetime.now(timezone.utc) + timedelta(minutes=15))
     return client.post(f'/api/v1/mobile/hub/devices/{local_id}/confirmation', json={
-        'paired_client_id': owner['paired_client_id'],
+        'paired_client_id': owner['paired_client_id'], 'match_code': asked[0]['match_code'] if asked else None,
         'mobile_record_id': database.get_mobile_device(local_id)['id'], 'approved': approved})
 
 
@@ -148,14 +150,17 @@ def mobile_session(client, key):
     return client.post('/api/v1/mobile/web-session', headers={'Authorization': 'Bearer ' + key})
 
 
-def test_same_account_ticket_connects_without_worker_confirmation(owner_app, monkeypatch):
+def test_same_account_ticket_connects_after_one_worker_confirmation(owner_app, monkeypatch):
     monkeypatch.setattr(settings, 'shuffle_local_access', True)
     body, local_id = enroll_from_hub(owner_app, monkeypatch)
-    remote = worker_client(owner_app, remote=True)
-    # Android renews before opening a session; neither call needs a local owner.
-    assert remote.post('/api/v1/mobile/key/renew', headers={'Authorization': 'Bearer ' + body['api_key']}).status_code == 200
-    assert hub_store.confirmation(hub_store.ownership(local_id)) == 'approved'
-    local = worker_client(owner_app)
+    remote, local = worker_client(owner_app, remote=True), worker_client(owner_app)
+    # Android renews before opening a session; neither call works before the decision.
+    key = {'Authorization': 'Bearer ' + body['api_key']}
+    assert remote.post('/api/v1/mobile/key/renew', headers=key).status_code == 403
+    assert mobile_session(remote, body['api_key']).status_code == 403
+    assert hub_store.confirmation(hub_store.ownership(local_id)) == 'pending'
+    assert decide(local, local_id).status_code == 200
+    assert remote.post('/api/v1/mobile/key/renew', headers=key).status_code == 200
     inventory = local.get('/api/v1/mobile/hub/devices/confirmations')
     assert inventory.status_code == 200
     assert inventory.json()[0]['confirmation'] == 'approved'
@@ -302,6 +307,7 @@ def test_upgrade_allows_existing_account_credential_without_extending_deadline(o
         with database.get_db() as conn:
             hub_store.create_schema(conn.cursor())
             hub_store.create_schema(conn.cursor())  # restart/upgrade is idempotent
+            hub_store.approve_phones_in_use(conn.cursor())
         remote = worker_client(owner_app, remote=True)
         assert mobile_session(remote, 'aim_owner-test').status_code == 200
         clock.tick(timedelta(days=200))
@@ -683,9 +689,10 @@ def test_owner_admin_cookie_retains_same_origin_csrf_protection(owner_app, monke
     assert change_voice(client, headers={'Origin': 'https://worker.example.com'}).status_code == 200
 
 @pytest.mark.parametrize('purpose', ['web', 'native'])
-async def test_same_account_first_session_and_websocket_need_no_manual_approval(owner_app, monkeypatch, purpose):
+async def test_same_account_session_and_websocket_after_approval(owner_app, monkeypatch, purpose):
     from app.api.ws_auth import authenticate_websocket
     body, local_id = enroll_from_hub(owner_app, monkeypatch)
+    hub_store.confirm_device(hub_store.ownership(local_id), True)
     remote = worker_client(owner_app, remote=True)
     response = remote.post('/api/v1/mobile/web-session',
         headers={'Authorization': 'Bearer ' + body['api_key']}, json={'purpose': purpose})
@@ -702,13 +709,13 @@ async def test_same_account_first_session_and_websocket_need_no_manual_approval(
     assert principal['owner'] == 'account:' + ACCOUNT
 
 
-def test_account_authorization_fences_binding_change(owner_app, monkeypatch):
+def test_approval_during_a_sign_out_gives_no_access(owner_app, monkeypatch):
+    monkeypatch.setattr(settings, 'shuffle_local_access', True)
     body, local_id = enroll_from_hub(owner_app, monkeypatch)
     confirm = hub_store.confirm_device
     def disconnect_before_commit(owner, approved, **kwargs):
         hub_store.disconnect()
         return confirm(owner, approved, **kwargs)
     monkeypatch.setattr(hub_store, 'confirm_device', disconnect_before_commit)
-    remote = worker_client(owner_app, remote=True)
-    assert mobile_session(remote, body['api_key']).status_code == 403
-    assert hub_store.confirmation(hub_store.ownership(local_id)) == 'pending'
+    decide(worker_client(owner_app), local_id)
+    assert mobile_session(worker_client(owner_app, remote=True), body['api_key']).status_code == 401

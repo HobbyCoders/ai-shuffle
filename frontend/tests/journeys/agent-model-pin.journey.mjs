@@ -6,7 +6,7 @@
 // Only a throwaway instance's cookie may save an agent; on an installed worker
 // the same cookie stays read-only (tests/api/test_preview_project_management.py).
 import { runJourney } from './runner.mjs';
-import { api, expect, gotoApp, isPhone, showSidebar } from './lib/app.mjs';
+import { api, expect, gotoApp, isPhone, openPlace, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const AGENT = 'dev-agent';
@@ -39,22 +39,19 @@ async function restoreAgent(page, seeded) {
 }
 
 async function openAgentModels(page, variant) {
-	if (isPhone(variant)) await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Agents', exact: true }).click();
+	await openPlace(page, 'Agents');
 	await page.locator('[data-settings-item]').filter({ hasText: 'Dev agent' }).first().click();
 	await page.getByRole('tab', { name: /^Models/ }).click();
 	await page.getByRole('radiogroup', { name: 'Model for this agent' }).waitFor();
 }
 
-/** After a reload the app is back on the Agents list or on this agent: reach its Models tab either way. */
+/** After a reload the app is back on Agents: its list, or beside the list the first agent. Open this agent and its Models tab. */
 async function reopenAgentModels(page, variant) {
 	const models = page.getByRole('tab', { name: /^Models/ });
 	const row = page.locator('[data-settings-item]').filter({ hasText: 'Dev agent' }).first();
 	await models.or(row).first().waitFor({ timeout: 90_000 });
-	if (!(await models.isVisible())) {
-		if (isPhone(variant) && !(await row.isVisible())) await showSidebar(page);
-		await row.click();
-	}
+	if (isPhone(variant) && !(await models.isVisible()) && !(await row.isVisible())) await showSidebar(page);
+	if (await row.isVisible()) await row.click();
 	await models.click();
 	await page.getByRole('radiogroup', { name: 'Model for this agent' }).waitFor();
 }
@@ -136,6 +133,8 @@ await runJourney({
 				expect(await page.locator('[data-mode="single"]').getAttribute('aria-checked') === 'true', 'the reopened agent uses one model');
 				const shown = (await singleModelRow(page).locator('.mpk-trigger').innerText()).trim();
 				expect(shown === PINNED_LABEL, `the reopened agent shows the saved model: ${shown}`);
+				const voice = (await page.locator('.st-row').filter({ hasText: 'Voice calls' }).locator('.mpk-trigger').innerText()).trim();
+				expect(voice === `Same as this agent (${PINNED_LABEL})`, `voice calls follow the agent's model: ${voice}`);
 				log(`One model saved and read back: ${models.__any__}`);
 			} finally {
 				await restoreAgent(page, seeded);

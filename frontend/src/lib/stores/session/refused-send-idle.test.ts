@@ -57,7 +57,6 @@ const REFUSAL = "The preview link can't send to a chat another worker runs.";
 
 function baseState(): ActiveSessionState {
 	return {
-		worktreeCheckoutPending: false,
 		sessionId: null, mode: 'code', title: '', messages: [], isStreaming: false,
 		liveTurnId: null, liveModel: null, liveRequestedModel: null, liveProvider: null,
 		wsConnected: true, wsReconnectRequired: false, wsManualReconnect: 'idle', error: null, profile: 'default',

@@ -22,6 +22,9 @@
 //                   attached to the first message: it sends, the agent
 //                   answers, and rewinding it brings the file back as a chip
 //                   (#1084 review S1, S2)
+//   settled-attachment  a settled worktree chat whose folder was cleaned up:
+//                   a file attaches at once, and sending brings the worktree
+//                   back and hands the agent the file
 //   main-checkout   control: the plain new-chat send in the main checkout
 //                   → WebSocket query path
 //   narrow-chips-*  Auto with long names in a 480/600px desktop chat column:
@@ -36,12 +39,13 @@
 //                   after the name; the bound chat then shows a ~22-character
 //                   generated name whole
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { api, pick, projectPickerItem, withChatSetup } from './lib/app.mjs';
-import { readFile } from 'node:fs/promises';
+import { PROJECT, api, gotoApp, openNewChat, openPopup, turnOnWorktree, waitChatOpen, waitTurnSettled, worktreeBranch } from './lib/app.mjs';
+import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
-const PROJECT = 'Dev sandbox';
-const AGENT = 'Dev agent';
+const run = promisify(execFile);
 
 let counter = 0;
 const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
@@ -49,62 +53,7 @@ const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
  *  first one holding a digit, so a word that keeps it unique has none. */
 const uniqWord = () => uniq().replace(/\d/g, (d) => 'ghijklmnop'[d]);
 
-async function openNewChat({ page, status }, agent = AGENT) {
-	await page.goto(status.urls.ui);
-	await page.locator('[data-ui-state="chat"][data-ui-surface="new"]').waitFor({ timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
-	await hero.waitFor();
-	// Pick the engine explicitly; the default only exercises the native harness.
-	await page.getByRole('button', { name: /^Model: / }).waitFor({ timeout: 60_000 });
-	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		agentMenu,
-		agentMenu.getByRole('button', { name: agent, exact: true }),
-		hero.getByRole('button', { name: `Agent: ${agent}` })
-	);
-	return hero;
-}
-
-/** Click a trigger until its popup shows (an early click can land before hydration). */
-async function openPopup(trigger, popup) {
-	for (let attempt = 0; attempt < 3; attempt++) {
-		if (await popup.isVisible()) return popup;
-		await trigger.click();
-		try {
-			await popup.waitFor({ timeout: 10_000 });
-			return popup;
-		} catch {
-			/* retry */
-		}
-	}
-	throw new Error('popup never opened');
-}
-
-async function pickProject(page, hero) {
-	const item = projectPickerItem(page, PROJECT);
-	await pick(hero.getByRole('button', { name: /^No project/ }), item, item, hero.getByRole('button', { name: `Workspace folders: ${PROJECT}` }));
-}
-
-async function worktreeOn(page, hero) {
-	await withChatSetup(page, async () => {
-		// A sentence word on a wide screen, a labelled switch in the Setup sheet.
-		await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click();
-		await hero.getByRole('button', { name: /^Worktree branch:/ }).waitFor();
-	});
-}
-
-/** The worktree's branch reads `name` on the hero (`name` may be a pattern). */
-async function expectBranch(page, hero, name, options) {
-	await withChatSetup(page, () => hero.getByRole('button', { name }).waitFor(options));
-}
-
-async function openBranchMenu(page, hero) {
-	return openPopup(
-		hero.getByRole('button', { name: /^Worktree branch:/ }),
-		page.getByRole('dialog', { name: 'Worktree branch' }).or(hero.locator('.branch-dropdown'))
-	);
-}
+const openBranchMenu = (page) => openPopup(worktreeBranch(page), page.getByRole('dialog', { name: 'Worktree branch' }));
 
 /** Type the first message, send it and wait for the fake AI's reply to settle. */
 async function sendFirstMessage(ctx, label, words) {
@@ -238,6 +187,48 @@ async function sendWithAttachmentThenRewind(ctx, label) {
 	if (/@\/\S*uploads\//.test(text)) throw new Error(`the upload path came back as text: ${JSON.stringify(text)}`);
 }
 
+const onDisk = (path) => access(path).then(() => true, () => false);
+
+/** Make a worktree chat, settle it and remove its worktree, then open it again. */
+async function openSettledWorktreeChat(ctx) {
+	const { page, status } = ctx;
+	const word = uniqWord();
+	await openNewChat(ctx, { project: PROJECT });
+	await turnOnWorktree(page);
+	await worktreeBranch(page, /^Worktree branch: a new branch from/).waitFor();
+	const createdResponse = page.waitForResponse((r) => r.url().includes('/sessions/with-worktree') && r.request().method() === 'POST');
+	await sendFirstMessage(ctx, 'settled', `settled ${word}`);
+	const { session_id: id, worktree_path: worktreePath } = await (await createdResponse).json();
+	await api(page, 'PATCH', `/sessions/${id}/active`, { is_active: false });
+	// The app's own cleanup route is refused to the preview cookie; it ends in this command.
+	await run('git', ['-C', status.seed.projects['dev-sandbox'], 'worktree', 'remove', '--force', worktreePath]);
+	ctx.worktreePath = worktreePath;
+	await gotoApp(page, status, `/?session=${encodeURIComponent(id)}`);
+	await waitChatOpen(page, { messagesAtLeast: 2 });
+}
+
+async function attachAndSendToSettledChat(ctx) {
+	const { page, variant, mark } = ctx;
+	const file = `late-${uniq()}.txt`;
+	const box = page.getByRole('textbox', { name: 'Message' });
+	await mark('attach a file');
+	const uploaded = page.waitForResponse((r) => /\/upload$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST');
+	await page.locator('input[type="file"]').first().setInputFiles({ name: file, mimeType: 'text/plain', buffer: Buffer.from('late attachment\n') });
+	const response = await uploaded;
+	if (!response.ok()) throw new Error(`the attachment was refused: ${response.status()} ${await response.text()}`);
+	const { full_path: path } = await response.json();
+	await box.locator('[data-file-chip]').first().waitFor({ timeout: 20_000 });
+	if (await onDisk(ctx.worktreePath)) throw new Error('attaching a file brought the worktree back before Send');
+	await mark('send');
+	await box.click();
+	await box.pressSequentially(` read this ${fakeAiTag(variant)}`.trimEnd());
+	await page.getByRole('button', { name: 'Send', exact: true }).click();
+	await waitTurnSettled(page, { messagesAtLeast: 4 });
+	if (!(await onDisk(join(ctx.worktreePath, '.git')))) throw new Error('sending did not bring the worktree back');
+	if (await readFile(path, 'utf8') !== 'late attachment\n') throw new Error('the attached bytes differ');
+	await expectAttachmentRequest(ctx, path);
+}
+
 /** Assert the actual provider request, not a raw path hidden by sent-file chips. */
 async function expectAttachmentRequest(ctx, path) {
 	const entries = (await readFile(ctx.status.fake_ai.request_log, 'utf8')).trim().split('\n');
@@ -261,10 +252,9 @@ await runJourney({
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
-				const hero = await openNewChat(ctx);
-				await pickProject(ctx.page, hero);
-				await worktreeOn(ctx.page, hero);
-				await expectBranch(ctx.page, hero, /^Worktree branch: (a new branch from|Auto from)/);
+				await openNewChat(ctx, { project: PROJECT });
+				await turnOnWorktree(ctx.page);
+				await worktreeBranch(ctx.page, /^Worktree branch: a new branch from/).waitFor();
 			}),
 			act: (ctx) => sendFirstMessage(ctx, 'auto')
 		},
@@ -274,18 +264,15 @@ await runJourney({
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
 				const { page } = ctx;
-				const hero = await openNewChat(ctx);
-				await pickProject(page, hero);
-				await worktreeOn(page, hero);
-				await withChatSetup(page, async () => {
-					const menu = await openBranchMenu(page, hero);
-					await menu.getByRole('button', { name: /New branch/ }).click();
-					const branch = `journey/${uniq()}`;
-					await page.getByPlaceholder('Enter a branch name').fill(branch);
-					await withoutCheckoutRefusal(page, async () => {
-						await page.getByRole('button', { name: 'Continue', exact: true }).click();
-						await expectBranch(page, hero, `Worktree branch: ${branch}`, { timeout: 20_000 });
-					});
+				await openNewChat(ctx, { project: PROJECT });
+				await turnOnWorktree(page);
+				const menu = await openBranchMenu(page);
+				await menu.getByRole('button', { name: /New branch/ }).click();
+				const branch = `journey/${uniq()}`;
+				await page.getByPlaceholder('Enter a branch name').fill(branch);
+				await withoutCheckoutRefusal(page, async () => {
+					await page.getByRole('button', { name: 'Continue', exact: true }).click();
+					await worktreeBranch(page, `Worktree branch: ${branch}`).waitFor({ timeout: 20_000 });
 				});
 			}),
 			act: (ctx) => sendFirstMessage(ctx, 'new-branch')
@@ -295,20 +282,33 @@ await runJourney({
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
-				const hero = await openNewChat(ctx);
-				await pickProject(ctx.page, hero);
-				await worktreeOn(ctx.page, hero);
-				await expectBranch(ctx.page, hero, /^Worktree branch: (a new branch from|Auto from)/);
+				await openNewChat(ctx, { project: PROJECT });
+				await turnOnWorktree(ctx.page);
+				await worktreeBranch(ctx.page, /^Worktree branch: a new branch from/).waitFor();
 			}),
 			act: (ctx) => sendWithAttachmentThenRewind(ctx, 'auto-attachment')
+		},
+		{
+			name: 'settled-attachment',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			setup: settled(openSettledWorktreeChat),
+			act: attachAndSendToSettledChat,
+			// Until Send restores the worktree there is no Git status to read: a 409,
+			// or a 503 while the app still remembers the folder this case removed.
+			allow: [409, 503].map((status) => ({
+				kind: 'failed_requests',
+				status,
+				url: /\/git\/status(\?|$)/,
+				reason: 'the settled chat has no worktree until its message restores it'
+			}))
 		},
 		{
 			name: 'main-checkout',
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
-				const hero = await openNewChat(ctx);
-				await pickProject(ctx.page, hero);
+				await openNewChat(ctx, { project: PROJECT });
 			}),
 			act: (ctx) => sendFirstMessage(ctx, 'main-checkout')
 		}

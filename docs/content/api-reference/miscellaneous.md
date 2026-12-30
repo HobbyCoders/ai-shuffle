@@ -18,7 +18,7 @@ These shared services use the owner-only `/api/v1/owner` prefix:
 - `PATCH` or `PUT /api/v1/owner/limits` changes only supplied limit fields. Disabling
   the daily cap requires `confirm_spend_limit_off: true`; it is not a model-facing tool.
 - `GET /api/v1/owner/agents` lists the names of ordinary agents.
-- `PATCH /api/v1/owner/agents/{id}/identity` changes only the name, preserving
+- `PATCH /api/v1/owner/agents/{id}/identity` changes only an ordinary agent's name, preserving
   the agent's prompts, tools, model and other configuration.
 - `GET /api/v1/owner/agent` returns the owner's always-on agent (name, conversation
   session, quiet hours, models, `status`, `waiting_count` and `needs_reply`), or `null`
@@ -72,6 +72,16 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   refused. A task has no budget of its own. Ending a task (cancelled or done) does not
   stop its chat: it can finish what it is doing and be used afterwards.
   The chat cannot be moved to another worker.
+- `PATCH /api/v1/owner/agent` with `{"name": "..."}` renames that agent, from any worker
+  (others pass it to the agent's own worker). The name is trimmed and is one line of 1 to
+  80 characters; anything else is `422`. The sidebar row on every worker, the
+  conversation's title, notifications and the name the agent knows itself by all follow,
+  and clearing the conversation or restarting keeps it. Answers the agent as `GET` does.
+  `409`, with nothing renamed, when there is no agent or when its worker is offline or
+  needs an update. If its worker received the request but its answer was lost, the `409`
+  says to check the name before trying again. In the app, the agent conversation's title
+  menu offers **Rename…**; asking the agent works too, for names of up to 40 letters,
+  digits and spaces.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason
   "The agent was retired" (alert watches made in the chat keep running), posts not yet
@@ -953,7 +963,15 @@ A subagent's model is chosen in this order:
 3. `model`. When it names another provider than the calling session's, the subagent runs on that provider, the same way a pin that names another provider does.
 4. Ask the owner. The owner's chat shows a question card, "Which model should subagents use?", with a picker of every model this install can run. The model they pick is saved here and the start goes ahead on it; several starts at once share one card. If they choose "Not now", do not answer within 15 minutes, or the chat has no owner present to answer (an automation run, an API key's chat, a hidden chat, voice, or Away mode), the start is refused and the lead agent is told to ask the owner to set a default; with no owner present the owner also gets one notification. After "Not now" the card comes back at a later start. A subagent never falls back to the session's model.
 
-Voice calls are unchanged: they dispatch only agents with a `__voice__` entry in `config.provider_models`. Agents defined in files or plugins have no pin; they run on `model` when it is on the calling session's provider, and on the session's model otherwise.
+A voice call that hands work to agents uses the same choice. It has no calling provider, so an agent's own models are tried in this order and the first that can run is used (its provider is on, still lists the model and has a working sign-in or key):
+
+1. The pin for Claude callers (`__native__`), else the one model for every provider (`__any__`).
+2. The pins for other providers, in the order the agent's **Models** tab lists them.
+3. `model`, only when the agent has no model of its own.
+
+An agent with no usable model is not offered in the call, and neither is one the call's own agent may not call. When the call's own agent may not use the Task tool, or its settings cannot be read, the call offers no agents. A call started with an API key offers only that key's assigned agents, and passes over an agent's models that run on the owner's subscriptions. It offers none once the key is deleted, deactivated or no longer has access to the conversation. A `__voice__` entry in `config.provider_models` replaces all of this: a model there is used in calls only, and `prov:off` keeps the agent out of calls.
+
+Agents defined in files or plugins have no pin; they run on `model` when it is on the calling session's provider, and on the session's model otherwise.
 
 ### PUT /api/v1/settings/subagent-default
 
@@ -1252,7 +1270,7 @@ An `install` on a worker with running chats or background tasks is refused, and 
 
 ### GET /api/v1/settings/application-updates/workers
 
-Update status of this worker and, when `update_all_workers` is on or an install is being tracked, every other worker on the account.
+Update status of this worker and, when `update_all_workers` is on or an install is being tracked, every other worker on the account. Another worker's status can be up to 30 seconds old; add `?fresh=true` to ask every worker now.
 
 **Auth:** Owner only
 

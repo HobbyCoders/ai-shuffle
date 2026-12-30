@@ -416,6 +416,80 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     pc.keyboard.type.assert_called_once_with("a")
 
 
+async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch):
+    """Noise, a resting hand and a pointer moved by software are not a person."""
+    import asyncio
+
+    safety = sdk.safety
+    at = [500, 500]
+    clock = [100.0]
+    monkeypatch.setattr(safety, "_cursor", lambda: tuple(at))
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    watcher = safety.TypedTakeover(call.lease.call, asyncio.get_running_loop())
+    watcher.handoff = False
+    monkeypatch.setattr(safety, "_watch", watcher)
+
+    def move(dx, dy=0, *, came_from=None):
+        x, y = came_from or at
+        clock[0] += .008
+        watcher.pointer(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=x + dx, y=y + dy)))
+        at[:] = x + dx, y + dy
+
+    for _ in range(400):
+        move(0)
+        move(2)
+        move(-2, 1)
+        move(0, -1)
+    at[:] = 1500, 900  # an app, or the agent, placed the pointer elsewhere
+    move(0)
+    watcher.left = ((500, 500), clock[0])  # an event from just before the agent's own move
+    move(1, came_from=(500, 500))
+    watcher.pointer(0x202, SimpleNamespace(flags=0))
+    clock[0] += 1
+    move(0)  # a push counts from its own start, not from the last noise
+    clock[0] += .48
+    move(6)
+    clock[0] += .02
+    assert watcher.pending is None and not call.lease.paused
+    move(6)
+    assert watcher.pending == call.lease.revision
+    await asyncio.sleep(0)
+    assert call.lease.paused
+
+    watcher.pending = None
+    call.lease.call.taken = 0.0
+    clock[0] += 1
+    move(-10)
+    assert watcher.pending is None
+    move(20)  # back past its start, so the sum alone is only 10
+    assert watcher.pending == call.lease.revision
+
+
+async def test_travel_during_the_handoff_does_not_count_afterwards(direct, call, monkeypatch):
+    import asyncio
+
+    safety = sdk.safety
+    clock = [100.0]
+    monkeypatch.setattr(safety, "_cursor", lambda: (100, 100))
+    monkeypatch.setattr(safety, "physical_held", lambda: False)
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    watcher = safety.TypedTakeover(call.lease.call, asyncio.get_running_loop())
+    monkeypatch.setattr(safety, "_watch", watcher)
+
+    def move(at, dx):
+        clock[0] = 100 + at
+        watcher.pointer(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=100 + dx, y=100)))
+
+    move(.5, 10)  # below a push, so the quiet time goes on
+    clock[0] = 100.61
+    watcher.settle(None)
+    assert not watcher.handoff
+    move(.7, 2)
+    assert watcher.pending is None
+    move(.8, 10)
+    assert watcher.pending == call.lease.revision
+
+
 async def test_wrong_search_text_never_presses_enter(pc, direct, monkeypatch):
     monkeypatch.setattr(pc.uia, "focused_value", lambda: ((3,), "Unrelated"), raising=False)
     outcome = await direct({"app": "Paint", "actions": []})

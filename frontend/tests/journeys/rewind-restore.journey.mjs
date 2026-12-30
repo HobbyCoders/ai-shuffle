@@ -25,7 +25,7 @@
 //                         out of the text. Before the rewind, the sent bubble
 //                         shows that same file as a chip (#1264).
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, composer, expect, openNewChat, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, expect, openNewChat, typeAndSend, uniq, waitChat, waitSeated, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 async function sendAndSettle(page, variant, words, messagesAtLeast) {
@@ -63,6 +63,8 @@ await runJourney({
 				await page.keyboard.press('ControlOrMeta+End');
 				await box.pressSequentially(` ${state.words} ${fakeAiTag(variant)}`.trimEnd());
 				expect(await box.locator('[data-file-chip]').count() === 1, 'the chip is still in the composer when sending');
+				// The upload brought Send: it takes presses once it has been there a moment.
+				await waitSeated(page, 'Send');
 				await page.getByRole('button', { name: 'Send', exact: true }).click();
 				await waitTurnSettled(page, { messagesAtLeast: 4, text: `You said:` });
 				await mark('the sent bubble shows a chip');

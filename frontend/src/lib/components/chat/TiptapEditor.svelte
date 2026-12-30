@@ -9,6 +9,7 @@
 	 */
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { createChatEditor, insertPlainText as insertPlainTextInView, setEditorPlaceholder, type Editor } from './tiptap/editorConfig';
+	import { addBlocks } from './tiptap/add-blocks';
 	import { createLiveDictation } from './tiptap/liveDictation';
 	import { createPlainPasteIntent } from './tiptap/large-paste';
 	import type { FileChipAttributes } from './tiptap/FileChipNode';
@@ -239,6 +240,16 @@
 	 */
 	export function clear() {
 		editor?.commands.clearContent();
+	}
+
+	/**
+	 * Bring the draft being written to `content`, which adds words to it. The
+	 * rest stays in place, with the caret and a live dictation. For another
+	 * draft use setContent, which also withdraws a removed file's Undo.
+	 */
+	export function addToContent(content: string) {
+		const json = tryParseTiptapJSON(content);
+		if (!editor || !json || !addBlocks(editor, json)) setContent(content);
 	}
 
 	/**

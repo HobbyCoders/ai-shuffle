@@ -12,7 +12,7 @@ Automations run while you are away, so use an API key for them rather than a sub
 
 ## Create an automation
 
-1. Open **Automations** in the sidebar and choose **New automation**.
+1. Open **Automations** from the menu at the foot of the side panel and choose **New automation**.
 2. Pick one or more **triggers** (see below).
 3. Write the **prompt**: what the agent should do each time.
 4. Choose the **agent**, and optionally the **model**. Without a model, runs use the same default as a new chat.
@@ -114,6 +114,8 @@ Turn on **Requires approval** and each run waits for you. You see the finished p
 ## Run history
 
 Each automation keeps a history of its runs: what started it, its status, cost, tokens, how long it took, the reply, and whether the result was delivered. Open a run to read its whole chat. The statistics show totals, successes and failures, cost and today's usage.
+
+The **Automations** page puts what needs your approval or failed first, then what runs next. The times are worked out from each schedule and shown in the time zone set in **Settings > General**.
 
 ## Examples
 

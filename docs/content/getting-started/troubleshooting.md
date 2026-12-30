@@ -55,6 +55,10 @@ Changing `OWNER_PASSWORD` in `.env` does **not** reset the password. It is only 
 - **A browser keeps asking for the password:** its sign-in expired after 30 days, or the password was changed. Sign in again.
 - **"Too many wrong passwords":** after five wrong tries, sign-in pauses for up to 15 minutes.
 - **A phone stopped working:** phones do not use the owner password. Check **Settings → Devices**.
+- **A phone says it waits for approval or confirmation:** it is new to this worker. Allow it once under **Settings → Devices**, where you are already the owner, then try again on the phone. See [Remote access](/docs/getting-started/remote-access#set-it-up), also for when the phone is your only device.
+- **A phone waits, but there is no request under Settings → Devices:** three other phones or browsers are waiting already. Allow or deny them, or wait up to 15 minutes, then try again on the phone.
+- **The app keeps saying a worker connection needs authorization, and retrying does not help:** the worker no longer accepts this phone's earlier sign-in. This can happen when the phone first signed in with an app before version 1.2. In the app, sign out of your account and sign in again. Allow the phone under **Settings → Devices** only when it shows the same code as the request. Deny a request that was there before you signed in again. Remove the old entry of that phone there too.
+- **Requests keep coming from phones or browsers you do not know:** deny them and change the password of your HobbyCoders account. They cannot read or do anything while they wait.
 - **Desktop app:** it never asks for a password. If a browser shows "Desktop listener token required", use **Open in Browser** from the app's menu.
 
 ## Agents do not start

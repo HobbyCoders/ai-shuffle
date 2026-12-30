@@ -374,6 +374,7 @@ def _submit_blocking(
     reactivated: dict[str, Any] | None = None,
     caller: Optional[str] = None,
     person_entered: Any = False,
+    received_at: Optional[float] = None,
 ) -> str:
     """Every BLOCKING part of :func:`submit` (reactivation, run binding,
     wakeup supersede, enqueue) — and nothing else.
@@ -601,6 +602,7 @@ def _submit_blocking(
             parent_turn_id=parent_turn_id,
             instance_id=instance_id,
             person_entered=_entry(person_entered),
+            received_at=received_at,
         )
     return turn["id"]
 
@@ -622,6 +624,7 @@ def submit(
     no_kick: bool = False,
     caller: Optional[str] = None,
     person_entered: Any = False,
+    received_at: Optional[float] = None,
 ) -> str:
     """Enqueue a new turn and kick the scheduler — the SYNCHRONOUS form.
 
@@ -661,6 +664,7 @@ def submit(
             reactivated=reactivated,
             caller=caller,
             person_entered=person_entered,
+            received_at=received_at,
         )
     finally:
         if reactivated:
@@ -690,6 +694,7 @@ async def submit_async(
     no_kick: bool = False,
     caller: Optional[str] = None,
     person_entered: Any = False,
+    received_at: Optional[float] = None,
     announced: Optional[Dict[str, Any]] = None,
 ) -> str:
     """:func:`submit` for async callers — identical semantics, off the loop.
@@ -703,6 +708,8 @@ async def submit_async(
     owner's own input pass True (the chat socket's composer send, a worktree
     chat's opening prompt) or the value of the row they carry (hand-off).
     It is never read from a payload (``turns.PERSON_ENTERED_KEY``).
+
+    ``received_at`` (both forms): see :func:`turns.enqueue_turn`.
 
     ``caller`` (both forms): who sent a ``user`` or ``queue`` turn, as
     ``session_modes.caller_of`` names the authenticated principal. Omitted,
@@ -753,6 +760,7 @@ async def submit_async(
                 reactivated=reactivated,
                 caller=caller,
                 person_entered=person_entered,
+                received_at=received_at,
             )
             turn_id = await (_to_the_end(blocking) if picks_speed else blocking)
         finally:

@@ -1147,6 +1147,20 @@ class StreamJsonMapper:
             category=category if rerouted else None,
         )]
 
+    def _answering(self, frame: dict[str, Any], model: Any) -> list[Event]:
+        """``_served`` for the model a main-thread reply names itself.
+
+        Must go out before the reply's text: a host labels streamed text with
+        the last model it was told of, which at the turn's start is the
+        requested one, maybe an alias (``opus``).
+        """
+        if (
+            frame.get("parent_tool_use_id")
+            or not isinstance(model, str) or not model or model == "<synthetic>"
+        ):
+            return []
+        return self._served(model)
+
     def _on_thinking_tokens(self, frame: dict[str, Any]) -> Mapped:
         """The CLI's live thinking estimate, at most once a second.
 
@@ -1232,7 +1246,8 @@ class StreamJsonMapper:
             # no-op, a refusing hook). Not a reply: the turn's result carries
             # the same text, and the host shows it as the compaction card.
             return Mapped()
-        events: list[Event] = []
+        model = msg.get("model")
+        events: list[Event] = self._answering(frame, model)
         content: list[Any] = []
 
         for index, block in enumerate(blocks):
@@ -1287,15 +1302,12 @@ class StreamJsonMapper:
 
         if frame.get("error") == "authentication_failed":
             self._auth_failed = True
-        model = msg.get("model")
         if (
             isinstance(model, str) and model and self.reported_model is None
             and not frame.get("parent_tool_use_id")
         ):
             self.reported_model = model
         main_thread = not frame.get("parent_tool_use_id")
-        if main_thread and isinstance(model, str) and model and model != "<synthetic>":
-            events.extend(self._served(model))
         if main_thread and msg.get("stop_reason") == "refusal" and self.refusal is None:
             # The refused reply itself; older CLIs send no structured frame.
             details = msg.get("stop_details")
@@ -1418,6 +1430,8 @@ class StreamJsonMapper:
             message = p.get("message")
             msg_id = message.get("id") if isinstance(message, dict) else None
             self._stream_msg_id = msg_id if isinstance(msg_id, str) and msg_id else None
+            if isinstance(message, dict):
+                events.extend(self._answering(frame, message.get("model")))
         elif kind == "usage":
             # message_delta: the call's final usage (output_tokens is the
             # real count here; message_start and the assistant frames carry

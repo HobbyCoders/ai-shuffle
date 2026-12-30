@@ -6,7 +6,7 @@
 // menu and panel is a step over it, Back closes the top-most thing, and only
 // Back on home leaves the app.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, chatState, composerPanel, countUserRows, expect, gotoApp, isPhone, openChatSetup, openNewChat, openPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, useTool, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -35,7 +35,7 @@ async function pick(page, title) {
 	// The list can still be loading when the drawer first opens.
 	await row.or(showSidebar).filter({ visible: true }).first().waitFor({ timeout: 10_000 });
 	if (!(await row.isVisible())) {
-		// The icon rail alone (a narrow window): Show sidebar floats the list over the page.
+		// The panel is hidden (a narrow window): Show sidebar floats the list over the page.
 		await showSidebar.click();
 		await row.waitFor({ timeout: 10_000 });
 	}
@@ -62,7 +62,7 @@ async function back(page, origin, log, what) {
 
 const settingsShown = (page) => visible(settingsNav(page)).isVisible().catch(() => false);
 
-/** Web UI only: a window that changes size, browser Forward, the narrow icon rail. */
+/** Web UI only: a window that changes size, browser Forward, the panel hidden in a narrow window. */
 const webCases = mobileShell ? [] : [ {
 	// The Rewind confirmation is one Back step of its own, like the other
 	// overlays: Back cancels it and stays in the chat, Forward shows it again,
@@ -131,7 +131,7 @@ async function expectPhoneShows(page, want, what) {
 }
 
 async function openPhonePage(page, label) {
-	await openRailPlace(page, label);
+	await openPlace(page, label);
 	await expectPhoneShows(page, label, 'the menu');
 	await page.waitForTimeout(400);
 }
@@ -236,16 +236,24 @@ const phoneCases = !mobileShell ? [] : [{
 		await settleServiceWorker(page, status);
 	},
 	async act({ page, mark }) {
-		const name = page.getByRole('button', { name: /Switch worker$/ }).filter({ visible: true }).first();
+		// The menu names the worker; home does not repeat it.
+		const menuButton = page.getByRole('button', { name: 'Open menu', exact: true }).filter({ visible: true }).first();
+		const menu = page.getByRole('dialog', { name: 'Places', exact: true });
+		const name = menu.getByRole('button', { name: /Switch worker$/ });
 		const sheet = page.getByRole('dialog', { name: 'Workers', exact: true });
 		const editor = () => visible(page.locator('[data-message-editor] [contenteditable="true"]'));
-		await name.waitFor({ timeout: 30_000 });
+		await menuButton.waitFor({ timeout: 30_000 });
 		await page.waitForFunction(() => window.appHeard.some((m) => m.type === 'ui-ready'), null, { timeout: 10_000 });
-		expect((await name.innerText()).trim() === 'Home server', 'home names the connected worker as the app does');
+		await menuButton.tap();
+		await name.waitFor({ timeout: 10_000 });
+		expect((await name.innerText()).trim() === 'Home server', 'the menu names the connected worker as the app does');
+		await menu.getByRole('button', { name: 'Close menu', exact: true }).tap();
+		await menu.waitFor({ state: 'hidden', timeout: 5000 });
+		expect(await page.getByRole('button', { name: /Switch worker$/ }).filter({ visible: true }).count() === 0, 'home does not repeat the worker');
 
 		await mark('type a new chat in a project and leave it');
 		await startPhoneChat(page);
-		await pickProject(page, page.getByRole('region', { name: 'New chat' }));
+		await pickProject(page);
 		await editor().tap();
 		await page.keyboard.type('plan the garden beds');
 		await back(page, new URL(page.url()).origin, () => {}, 'the new chat');
@@ -257,7 +265,8 @@ const phoneCases = !mobileShell ? [] : [{
 		await back(page, new URL(page.url()).origin, () => {}, 'the chat');
 		await expectPhoneShows(page, 'home', 'Back');
 
-		await mark('two taps switch');
+		await mark('the menu, its worker and another one switch');
+		await menuButton.tap();
 		await name.tap();
 		await sheet.waitFor({ timeout: 5000 });
 		const rows = (await sheet.getByRole('radio').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
@@ -270,7 +279,7 @@ const phoneCases = !mobileShell ? [] : [{
 		await page.evaluate(() => window.appSays('shuffleconnect', { worker: 'w2', state: 'connecting' }));
 		await page.evaluate(() => window.appSays('shuffleconnect', { worker: 'w2', state: 'refused', message: 'Workstation did not answer' }));
 		await sheet.getByRole('radio', { name: /Workstation did not answer/ }).waitFor({ timeout: 5000 });
-		expect((await name.innerText()).trim() === 'Home server', 'home still names the connected worker');
+		expect(/^Home server/.test((await sheet.getByRole('radio', { checked: true }).innerText()).trim()), 'the list still marks the connected worker');
 
 		await mark('the app opens a new page on this worker');
 		await sheet.getByRole('radio', { name: /^Workstation/ }).tap();
@@ -278,7 +287,7 @@ const phoneCases = !mobileShell ? [] : [{
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 		await mark('each draft is in its own chat');
-		await name.waitFor({ timeout: 30_000 });
+		await menuButton.waitFor({ timeout: 30_000 });
 		// It is the chat that was open, so `pick` would wait for another one.
 		await sidebarRow(await openDrawer(page), SEEDED.no_project).tap();
 		await expectPhoneShows(page, chat, 'the row');
@@ -430,7 +439,7 @@ const phoneCases = !mobileShell ? [] : [{
 		const chatB = await pick(page, SEEDED.worktree);
 		const panel = page.getByRole('complementary', { name: 'Session side panel' });
 		await mark('open the browser panel over chat B');
-		await visible(page.getByRole('button', { name: 'Toggle live browser view', exact: true })).click();
+		await useTool(page, 'browser');
 		await visible(panel).waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(500);
 		await mark('Back closes the panel');
@@ -450,32 +459,28 @@ const phoneCases = !mobileShell ? [] : [{
 	async act({ page, mark, log }) {
 		const origin = new URL(page.url()).origin;
 		const chatB = await pick(page, SEEDED.worktree);
-		const setup = page.getByRole('dialog', { name: 'Setup', exact: true });
 		const folders = page.getByRole('dialog', { name: 'Workspace folders', exact: true });
 		const openFolders = async () => {
-			await page.getByRole('button', { name: /^Setup: / }).click();
-			await setup.getByRole('button', { name: 'More', exact: true }).click();
-			await visible(setup.getByRole('button', { name: /^Workspace folders/ })).click();
+			await openChatSetup(page);
+			await composerPanel(page).getByRole('button', { name: /^Workspace folders/ }).click();
 			await folders.waitFor({ timeout: 5000 });
 			await page.waitForTimeout(500);
 		};
-		await mark('open Workspace folders in Setup over chat B');
+		await mark('open Workspace folders in the panel over chat B');
 		await openFolders();
-		await mark('Back closes the list and keeps Setup');
+		await mark('Back closes the list and keeps the panel');
 		await back(page, origin, log, 'Workspace folders');
 		expect(!(await folders.isVisible()), 'Back closes Workspace folders');
-		expect(await setup.isVisible(), 'Back keeps Setup open');
-		await mark('the next Back closes More, then Setup');
-		await back(page, origin, log, 'More');
-		expect(await setup.getByRole('button', { name: 'More', exact: true }).isVisible(), 'Back closes More and keeps Setup');
-		await back(page, origin, log, 'Setup');
-		await setup.waitFor({ state: 'hidden', timeout: 5000 });
+		expect(await composerPanel(page).isVisible(), 'Back keeps the panel open');
+		await mark('the next Back closes the panel');
+		await back(page, origin, log, 'the panel');
+		await composerPanel(page).waitFor({ state: 'hidden', timeout: 5000 });
 		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 10_000 });
 		await mark('a tap outside closes both and leaves no Back step');
 		await openFolders();
-		// Setup with More open reaches almost to the top: tap the strip above it.
-		await page.touchscreen.tap(195, Math.round((await setup.boundingBox()).y / 2));
-		await setup.waitFor({ state: 'hidden', timeout: 5000 });
+		// Tap the strip above it.
+		await page.touchscreen.tap(195, Math.round((await composerPanel(page).boundingBox()).y / 2));
+		await composerPanel(page).waitFor({ state: 'hidden', timeout: 5000 });
 		await page.waitForTimeout(500);
 		await backTo(page, origin, log, 'chat B', 'home');
 	}
@@ -606,7 +611,7 @@ await runJourney({ name: 'back-navigation', allow: [...DEV_INSTANCE_NOISE, NO_GI
 		const chatB = await pick(page, SEEDED.worktree);
 		await mark('open Settings, then Providers');
 		await openDrawer(page);
-		await openRailPlace(page, 'Settings');
+		await openPlace(page, 'Settings');
 		await visible(settingsNav(page)).waitFor({ timeout: 10_000 });
 		await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).click();
 		await visible(page.getByRole('heading', { name: 'Providers', exact: true, level: 1 })).waitFor({ timeout: 10_000 });

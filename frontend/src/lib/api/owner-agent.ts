@@ -5,7 +5,7 @@
  * another worker published (`remote: true`), or null when none exists.
  * `POST /owner/agent` creates it on `worker_id`, or returns the one that
  * already exists; a refusal is a 409 whose detail is a sentence for the owner.
- * `DELETE /owner/agent` retires it.
+ * `PATCH /owner/agent` renames it and `DELETE /owner/agent` retires it.
  * `GET /owner/agent/actions` and `POST /owner/agent/actions/{id}/decide` list
  * and decide what the agent asked to send, post or delete (below).
  */
@@ -48,6 +48,20 @@ export async function getOwnerAgent(): Promise<OwnerAgent | null> {
 export async function retireOwnerAgent(): Promise<boolean> {
 	const body = await api.delete<unknown>('/owner/agent');
 	return !!body && typeof body === 'object' && (body as Record<string, unknown>).retired === true;
+}
+
+/** The longest name the server takes. */
+export const AGENT_NAME_MAX = 80;
+
+/**
+ * Rename the agent and its conversation (`PATCH /owner/agent`), wherever it
+ * lives. Resolves to the renamed agent; throws the API error, a 409 whose
+ * detail is a sentence when nothing was renamed.
+ */
+export async function renameOwnerAgent(name: string): Promise<OwnerAgent> {
+	const body = await api.patch<unknown>('/owner/agent', { name });
+	if (!isOwnerAgent(body)) throw new Error('The agent could not be renamed.');
+	return body;
 }
 
 /** Create the agent on `workerId` (or get the existing one). Throws the API error. */

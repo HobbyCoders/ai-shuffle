@@ -349,7 +349,7 @@ describe('a paste or attachment started on a New chat that takes its id (#1659)'
 		navigateTo('chat-b');
 		await new Promise(r => setTimeout(r, 20));
 		finish(uploaded);
-		await waitFor(() => expect(storedDraft(null)).toContain('uploads/a.txt'));
+		await waitFor(() => expect(sessionStorage.getItem('__aihub_draft_kept-words')).toContain('uploads/a.txt'));
 		expect(editor.innerHTML).not.toContain('uploads/a.txt');
 		expect(storedDraft('chat-b')).not.toContain('uploads/a.txt');
 	});

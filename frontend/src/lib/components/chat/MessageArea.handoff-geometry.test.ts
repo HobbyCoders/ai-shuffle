@@ -46,6 +46,8 @@ const ROW_GAP = 18, BUBBLE_GAP = 12, BOTTOM = 24;
 type Layout = {
 	clientHeight: number; scrollTop: number; proseEnd: number; anchorTop: number;
 	bubbles: number[]; banner: number; width?: number;
+	/** The safe area and call room the column's padding adds under the reserve. */
+	room?: number;
 	/** The window paged the latest prompt out of the mounted rows. */
 	unmounted?: boolean;
 };
@@ -66,7 +68,7 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		document: { getElementById: () => (layout.unmounted ? null : anchorEl),
 			addEventListener: (type: string, fn: (e: unknown) => void) => { listeners[type] = fn; } },
 		liveActiveSession: { clearError: () => {} },
-		getComputedStyle: () => ({ rowGap: String(ROW_GAP), marginTop: '0', marginBottom: '0', getPropertyValue: () => '0' }),
+		getComputedStyle: () => ({ rowGap: String(ROW_GAP), scrollMarginBottom: `${layout.room ?? 0}px`, marginTop: '0', marginBottom: '0', getPropertyValue: () => '0' }),
 	};
 	// A name only some revisions declare (or a no-op side channel) resolves here.
 	const scope = new Proxy(store, {
@@ -95,11 +97,12 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		const cancelAnimationFrame = () => {};
 
 		// What the browser has applied: Svelte state reaches the DOM on commit.
-		let padding = MIN_TRANSCRIPT_TAIL_RESERVE, minHeight = 0, errorOffset = 0;
+		const room = layout.room ?? 0;
+		let padding = MIN_TRANSCRIPT_TAIL_RESERVE + room, minHeight = 0, errorOffset = 0;
 		const maxTop = () => Math.max(0, layout.proseEnd + padding - layout.clientHeight);
 		const clamp = () => { layout.scrollTop = Math.min(Math.max(0, layout.scrollTop), maxTop()); };
 		function commit() {
-			padding = Math.max(tailReservePx, latestTurnTailPx);
+			padding = Math.max(tailReservePx, latestTurnTailPx) + room;
 			minHeight = tailQueueSlotPx;
 			errorOffset = tailErrorOffsetPx;
 			clamp();
@@ -107,7 +110,7 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		const tick = () => Promise.resolve().then(commit);
 		const docked = () => layout.bubbles.length ? layout.bubbles.reduce((a, b) => a + b, 0) + ${BUBBLE_GAP} * (layout.bubbles.length - 1) : 0;
 		// .tail-controls: bottom: calc(24px - var(--transcript-tail-reserve)) under the zero-height spacer.
-		const slotBottom = () => layout.proseEnd + padding - ${BOTTOM} - layout.scrollTop;
+		const slotBottom = () => layout.proseEnd + padding - room - ${BOTTOM} - layout.scrollTop;
 		const slotHeight = () => Math.max(minHeight, docked());
 		const containerRef = {
 			get clientHeight() { return layout.clientHeight; },
@@ -223,6 +226,23 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 				handleScroll();
 				await settle();
 			},
+			/** The same, with the observer running again on the refilled reserve before the place is restored. */
+			async shrinkSeenTwice(px) {
+				layout.proseEnd -= px;
+				clamp();
+				onMutation();
+				await Promise.resolve();
+				onMutation();
+				await settle();
+				commit();
+			},
+			/** A move with no input the chat knows (Tab, find in page), seen by the observer before its one scroll event. */
+			async jumpTo(top) {
+				layout.scrollTop = top;
+				onMutation();
+				handleScroll();
+				await settle();
+			},
 			savedTop: () => scrollPositionCache.get('chat'),
 			/** The banner's dismiss button. */
 			dismiss() { dismissTailError(); },
@@ -247,6 +267,8 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		key(key: string): void;
 		stepUp(px: number): Promise<void>;
 		shrink(px: number): Promise<void>;
+		shrinkSeenTwice(px: number): Promise<void>;
+		jumpTo(top: number): Promise<void>;
 		savedTop(): number | undefined;
 		dismiss(): void;
 		start(id: string): void;
@@ -305,6 +327,48 @@ describe('a reader scrolling up while a reply streams', () => {
 		layout.proseEnd += 40;
 		await v.stepUp(8);
 		expect(v.read().following).toBe(true);
+	});
+
+	/** A short followed turn with its prompt at the top, and both scroll baselines taken there. */
+	async function shortAnchoredTurn() {
+		const v = view({ clientHeight: 600, scrollTop: 984, proseEnd: 1400, anchorTop: 1000, bubbles: [], banner: 0 }, true);
+		await v.update(turn(4, 0));
+		await v.place();
+		await v.drag(0);
+		await v.frame();
+		await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
+		return v;
+	}
+
+	it('keeps the prompt at the top over a phone\'s safe area at the bottom of a short turn', async () => {
+		// 34px under the reserve: each pass used to owe it again, so the bottom,
+		// where a follower is scrolled to, went 34px further into blank space.
+		const v = view({ clientHeight: 600, scrollTop: 984, proseEnd: 1100, anchorTop: 1000, bubbles: [], banner: 0, room: 34 }, false);
+		await v.update(turn(4, 0));
+		await v.drag(99999);
+		for (let i = 0; i < 6; i++) {
+			await v.frame();
+			await v.update(turn(5 + i, 0));
+			await v.grow(20);
+			await v.frame();
+			await v.drag(99999);
+			expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
+		}
+	});
+
+	it('does not take a clamp under an anchored prompt for the reader', async () => {
+		const v = await shortAnchoredTurn();
+		await v.shrinkSeenTwice(80);
+		expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
+	});
+
+	it('keeps and saves a jump up that the observer sees before its scroll event', async () => {
+		const v = await shortAnchoredTurn();
+		await v.jumpTo(300);
+		await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
+		expect(v.savedTop()).toBe(300);
 	});
 
 	it('does not take a fold that clamps the view for the reader, even while a button is held', async () => {

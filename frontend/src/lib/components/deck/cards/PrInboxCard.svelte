@@ -9,6 +9,9 @@
 	 * not read are listed under the results, with why.
 	 */
 	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import StateLine from '$lib/components/ui/StateLine.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import { onMount } from 'svelte';
 	import { GitPullRequest, GitPullRequestDraft, GitMerge, GitPullRequestClosed, RefreshCw, ListFilter, Check, X, MessageSquare, ExternalLink, Eye } from 'lucide-svelte';
 	import { prWatches, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
@@ -23,6 +26,7 @@
 		DEFAULT_FILTERS,
 		filterInbox,
 		inboxProjects,
+		prStanding,
 		REVIEW_LABELS,
 		STATE_OPTIONS,
 		type InboxFilters,
@@ -40,11 +44,34 @@
 
 	const projects = $derived(inbox ? inboxProjects(inbox.items) : []);
 	const shown = $derived(inbox ? filterInbox(inbox.items, filters) : []);
+	/** The desktop's rows: what is done waiting first, newest first within that. */
+	const rows = $derived(shown.map((pr) => ({ pr, stands: prStanding(pr) })).sort((a, b) => a.stands.order - b.stands.order));
+	const facts = $derived.by(() => {
+		if (!inbox) return '';
+		const count = `${shown.length} ${serverState === 'all' ? (shown.length === 1 ? 'pull request' : 'pull requests') : serverState}`;
+		const checked = (checks: string) => shown.filter((pr) => pr.state !== 'merged' && pr.state !== 'closed' && pr.checks === checks).length;
+		const passed = checked('passing'), failed = checked('failing');
+		return [count, passed ? `checks passed on ${passed}` : '', failed ? `checks failed on ${failed}` : ''].filter(Boolean).join(', ');
+	});
 	const filterCount = $derived(Number(filters.review !== 'any') + Number(filters.checks !== 'any') + Number(filters.project !== 'any') + Number(filters.hideDrafts));
  const filtered = $derived(filterCount > 0);
  let filtersOpen = $state(false);
  closeOnPhoneBack('prFilters', () => filtersOpen, () => { filtersOpen = false; });
  let stacked = $state(false);
+ /** The side panel holds the states and the refresh; hidden, they come back onto the page. */
+ const inPanel = $derived(platform.isDesktop && !!sidePanel.list && sidePanel.open);
+
+	/** The desktop's filters open at their button. */
+	let surface = $state<HTMLElement>();
+	let filtersAt = $state<{ top: number; bottom: number; height: number; right: number } | null>(null);
+	function toggleFilters(event: MouseEvent) {
+		if (platform.isDesktop && surface) {
+			const page = surface.getBoundingClientRect();
+			const button = (event.currentTarget as HTMLElement).getBoundingClientRect();
+			filtersAt = { top: button.top - page.top, bottom: button.bottom - page.top, height: page.height, right: page.right - button.right };
+		}
+		filtersOpen = !filtersOpen;
+	}
 
 	async function load() {
 		const mine = ++request;
@@ -105,7 +132,7 @@
 	let detailOpen = $state(false);
 </script>
 
-<div class="pri-surface settings-shell" data-stacked={stacked ? '' : undefined}>
+<div bind:this={surface} class="pri-surface settings-shell" style:--filters-right={filtersAt ? `${filtersAt.right}px` : undefined} data-stacked={stacked ? '' : undefined}>
 <ViewShell inheritScope label="Pull requests" contentFirst bind:stacked {detailOpen} onBack={() => detailOpen = false}>
  {#snippet panel()}
   <ViewPanel title="Pull requests" {loading}>
@@ -119,13 +146,28 @@
   </ViewPanel>
  {/snippet}
  {#snippet main()}
-  <DetailPane width="data" contentFirst name={`${STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests`} subtitle={`${shown.length} ${shown.length === 1 ? 'pull request' : 'pull requests'}`}>
+  {#snippet filterButton()}<button type="button" class="st-btn pri-filter" aria-label={`Filter pull requests${filterCount ? `, ${filterCount} active` : ''}`} aria-expanded={filtersOpen} onclick={toggleFilters}><ListFilter size={16} /><span>Filters</span>{#if filterCount}<span class="pri-count">{filterCount}</span>{/if}</button>{/snippet}
+  {#snippet watchButton(pr: InboxPullRequest)}
+		{#if watchable(pr)}
+			{@const watch = prWatches.active(pr.repo, pr.number)}
+			{@const key = watchKey(pr.repo, pr.number)}
+			<button type="button" class="st-btn pri-watch" aria-pressed={!!watch} data-on={watch ? '' : undefined}
+				disabled={!!prWatches.busy[key]}
+				aria-label={watch ? `Stop watching ${pr.repo}#${pr.number}` : `Watch ${pr.repo}#${pr.number}`}
+				title={prWatches.error[key] || (watch ? `Watching: ${watchSummary(watch)}. Click to stop.` : 'Watch for failed CI, reviews and conflicts, and wake the chat that opened this PR. Limits are in Settings > Usage > PR watch.')}
+				onclick={() => prWatches.toggle({ repo: pr.repo, number: pr.number, url: pr.url, title: pr.title })}>
+				<Eye size={14} aria-hidden="true" /><span>{watch ? (watch.needs_owner ? 'Needs you' : 'Watching') : 'Watch'}</span>
+			</button>
+		{/if}
+  {/snippet}
+  {#snippet refresh()}<button type="button" class="st-btn icon" title="Refresh pull requests" aria-label="Refresh pull requests" onclick={load} disabled={loading}><RefreshCw size={16} class={loading ? 'spin' : ''} /></button>{/snippet}
+  <DetailPane width="data" contentFirst primary={platform.isDesktop && !inPanel ? refresh : undefined} name={platform.isDesktop && !inPanel ? 'Pull requests' : `${STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests`} subtitle={platform.isDesktop ? facts : `${shown.length} ${shown.length === 1 ? 'pull request' : 'pull requests'}`}>
    {#snippet heading()}
-    <div class="pri-heading"><h2>{STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests</h2>
-    <button type="button" class="st-btn pri-filter" aria-label={`Filter pull requests${filterCount ? `, ${filterCount} active` : ''}`} aria-expanded={filtersOpen} onclick={() => filtersOpen = !filtersOpen}><ListFilter size={16} /><span>Filters</span>{#if filterCount}<span class="pri-count">{filterCount}</span>{/if}</button>
-    </div>
+    {#if platform.isDesktop && !inPanel}<h2>Pull requests</h2>{:else}<div class="pri-heading"><h2>{STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests</h2>
+    {@render filterButton()}
+    </div>{/if}
    {/snippet}
-   {#if stacked}<div class="pri-toolbar"><Segmented label="Pull request state" options={STATE_OPTIONS} value={serverState} onchange={setServerState} /></div>{/if}
+   {#if stacked || (platform.isDesktop && !inPanel)}<div class="pri-toolbar"><Segmented label="Pull request state" options={STATE_OPTIONS} value={serverState} onchange={setServerState} />{#if platform.isDesktop}{@render filterButton()}{/if}</div>{/if}
    {#if error}<div role="alert"><InlineBanner tone="warn">{error}</InlineBanner></div>
    {:else if loading && !inbox}<EmptyDetail title="Loading pull requests" message="Fetching repository status…" />
    {:else if inbox}
@@ -135,6 +177,23 @@
 					</div>
 				{:else if shown.length === 0}
 					<EmptyDetail title="No matching pull requests" message="No pull requests match these filters." actionLabel="Clear filters" onAction={clearFilters} />
+				{:else if platform.isDesktop}
+					<ul class="pri-rows" aria-label="Pull requests">
+						{#each rows as { pr, stands } (`${pr.repo}#${pr.number}`)}
+							{@const key = watchKey(pr.repo, pr.number)}
+							<li class="pri-line" data-state={pr.state}>
+								<StateLine state={stands.mark} />
+								<div class="pri-main">
+									<a class="pri-name" href={pr.url} target="_blank" rel="noopener noreferrer" title={pr.title}>{pr.title}</a>
+									<span class="pri-detail" title={metaLine(pr)}>{pr.repo}#{pr.number}{#if branchLabel(pr)}, <span class="pri-branch">{pr.head_branch || pr.base_branch}</span>{/if}, by {pr.author}</span>
+								</div>
+								<span class="pri-note" class:strong={stands.strong}>{stands.note}</span>
+								{@render watchButton(pr)}
+								<span class="pri-when" title={new Date(pr.updated_at).toLocaleString()}>{activityAge(pr.updated_at, now)}</span>
+								{#if prWatches.error[key]}<div class="pri-watch-error" role="alert">{prWatches.error[key]}</div>{/if}
+							</li>
+						{/each}
+					</ul>
 				{:else}
 					<ul class="pri-list st-card" aria-label="Pull requests">
 						{#each shown as pr (`${pr.repo}#${pr.number}`)}
@@ -169,17 +228,7 @@
 									{/if}
 									<span class="pri-age" title={new Date(pr.updated_at).toLocaleString()}>{activityAge(pr.updated_at, now)}</span>
 								</div>
-								{#if watchable(pr)}
-									{@const watch = prWatches.active(pr.repo, pr.number)}
-									{@const key = watchKey(pr.repo, pr.number)}
-									<button type="button" class="st-btn pri-watch" aria-pressed={!!watch} data-on={watch ? '' : undefined}
-										disabled={!!prWatches.busy[key]}
-										aria-label={watch ? `Stop watching ${pr.repo}#${pr.number}` : `Watch ${pr.repo}#${pr.number}`}
-										title={prWatches.error[key] || (watch ? `Watching: ${watchSummary(watch)}. Click to stop.` : 'Watch for failed CI, reviews and conflicts, and wake the chat that opened this PR. Limits are in Settings > Usage > PR watch.')}
-										onclick={() => prWatches.toggle({ repo: pr.repo, number: pr.number, url: pr.url, title: pr.title })}>
-										<Eye size={14} aria-hidden="true" /><span>{watch ? (watch.needs_owner ? 'Needs you' : 'Watching') : 'Watch'}</span>
-									</button>
-								{/if}
+								{@render watchButton(pr)}
 							</li>
 						{/each}
 					</ul>
@@ -199,7 +248,7 @@
   </DetailPane>
  {/snippet}
 </ViewShell>
-<SidebarSheet open={filtersOpen} label="Filter pull requests" phone={stacked} onClose={() => filtersOpen = false}>
+<SidebarSheet open={filtersOpen} label="Filter pull requests" phone={stacked && platform.isMobile} anchor={filtersAt} onClose={() => filtersOpen = false}>
  <div class="pri-filters">
   <h3>Filter pull requests</h3>
   <PanelField label="Review"><SelectField bind:value={filters.review} label="Review" options={[{value:'any', label:'Any'}, ...Object.entries(REVIEW_LABELS).map(([value, label]) => ({value, label}))]} /></PanelField>
@@ -270,5 +319,32 @@
   .pri-chip, .pri-checks { min-width: 0; }
   .pri-chip > span, .pri-checks > span:last-child { overflow: hidden; text-overflow: ellipsis; }
   .pri-watch { grid-column: 2; justify-self: start; min-height: 44px; }
+ }
+ .pri-surface > :global(.sheet.popover) { right: var(--filters-right, 12px); left: auto; transform-origin: 100% 0; }
+ /* The desktop page's rows: a mark, a name with its detail, how it stands, when. */
+ .pri-rows { margin: 10px -16px 0; padding: 0; list-style: none; }
+ .pri-line { position: relative; display: grid; grid-template-columns: 26px minmax(180px, 44%) minmax(0, 1fr) auto auto; align-items: center; column-gap: 14px; min-height: 66px; padding: 8px 16px; border-radius: 12px; }
+ .pri-line:hover { background: var(--st-hover); }
+ .pri-line .pri-main { display: grid; }
+ .pri-name { min-width: 0; overflow: hidden; color: var(--st-fg); font-size: 17px; font-weight: 600; line-height: 24px; letter-spacing: -0.014em; text-overflow: ellipsis; white-space: nowrap; outline: none; }
+ /* The whole row opens it; Watch lies above. */
+ .pri-name::after { content: ''; position: absolute; inset: 0; border-radius: 12px; }
+ .pri-name:focus-visible::after { outline: 2px solid var(--ring); outline-offset: -2px; }
+ .pri-line .pri-watch { position: relative; z-index: 1; grid-column: 4; }
+ .pri-detail { overflow: hidden; color: var(--st-mfg); font-size: 14px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+ .pri-detail .pri-branch { font-family: inherit; }
+ .pri-note { overflow: hidden; padding-left: 14px; color: var(--st-mfg); font-size: 15px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
+ .pri-note.strong { color: var(--st-fg); }
+ .pri-when { grid-column: 5; min-width: 44px; color: var(--st-mfg); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; }
+ .pri-line > .pri-watch-error { grid-column: 2 / -1; margin: 0; }
+ .pri-surface :global(.spin) { animation: pri-spin 900ms linear infinite; }
+ @keyframes pri-spin { to { transform: rotate(360deg); } }
+ @media (prefers-reduced-motion: reduce) { .pri-surface :global(.spin) { animation: none; } }
+ @container st-detail (max-width: 760px) {
+  .pri-line { grid-template-columns: 26px minmax(0, 1fr) auto auto; }
+  .pri-line .pri-note { grid-row: 2; grid-column: 2; padding-left: 0; }
+  .pri-line .pri-watch { grid-row: 1; grid-column: 3; }
+  .pri-line .pri-when { grid-row: 1; grid-column: 4; }
+  .pri-line .pri-detail { display: none; }
  }
 </style>

@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
 	// session-switcher reads auth.current.status to skip a preview's device-key write.
-	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } } };
+	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { ...writable({ status: null }), current: { status: null } } };
 });
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable } = await import('svelte/store');
@@ -45,8 +45,7 @@ vi.mock('$lib/stores/session/v2/feed-controller', () => ({
 	feedController: { start: vi.fn(), stop: vi.fn(), invalidate: vi.fn(), isFeeding: () => false, isReducerStreaming: () => false, retractOptimisticSend: vi.fn(), clearOptimisticSend: vi.fn(), cachedPatch: () => null, reconcileRunningTasks: () => false, hasAppliedUsage: () => false },
 	OPTIMISTIC_STREAMING_ON: { isStreaming: true, optimisticStreaming: true }
 }));
-vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => ({ default: () => ({}) }));
-vi.mock('$lib/components/voice/GlobalVoiceInput.svelte', () => ({ default: () => ({}) }));
+vi.mock('$lib/components/voice/VoiceIsland.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/KeyboardShortcutsModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));
@@ -342,7 +341,7 @@ for (const remounted of [false, true]) {
 	it.each([
 		'missing-worktree', 'worktree-in-flight', 'compact-first', 'connection-timeout', 'connection-throws', 'stray-session',
 		'dispatch-refused', 'dispatch-throws', 'create-refused', 'create-throws',
-		'auto-refused', 'auto-throws', 'existing-no-profile', 'existing-no-project'
+		'auto-refused', 'auto-throws'
 	])(`restores and reconnects after %s (remounted=${remounted})`, async refusal => {
 		mocks.get.mockResolvedValue({ value: { sessionId: 'saved', title: 'Saved chat', profile: 'saved-profile' } });
 		const ctx = setup();
@@ -355,7 +354,6 @@ for (const remounted of [false, true]) {
 		if (refusal === 'stray-session') state.update(s => ({ ...s, messages: [{ id: 'old', role: 'user', content: 'old chat' }] }));
 		if (refusal.startsWith('create-')) state.update(s => ({ ...s, ...worktree, worktreeBranch: 'feature/test' }));
 		if (refusal.startsWith('auto-')) state.update(s => ({ ...s, ...worktree }));
-		if (refusal.startsWith('existing-no-')) state.update(s => ({ ...s, ...worktree, worktreeMode: 'existing', worktreeId: 'wt', profile: refusal === 'existing-no-profile' ? '' : s.profile }));
 		if (refusal === 'dispatch-refused') ctx.send.mockReturnValue(false);
 		if (refusal === 'dispatch-throws') ctx.send.mockImplementation(() => { throw new Error('dispatch failed'); });
 		if (refusal === 'create-throws') ctx.createWorktree.mockRejectedValue(new Error('creation failed'));

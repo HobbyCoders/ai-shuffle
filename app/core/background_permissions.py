@@ -34,8 +34,9 @@ engine does not prompt, and its ceiling
 (``session_modes.work_run_ceiling``) allows or denies every call on its own.
 A call outside that ceiling is denied; it is never turned into an approval
 request the owner could wave through. So ``gmail_invoke`` stays high here for
-owner chats, while a work run gets only the Gmail actions its capabilities
-list and nothing else.
+owner chats (except, in the agent's own conversation, a draft or a send the
+gateway turns into the owner's action card), while a work run
+gets only the Gmail actions its capabilities list and nothing else.
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ LOW, HIGH = "low", "high"
 #   roots            absolute paths of registered projects, their checkouts,
 #                    the app workspace and the temp directory
 #   cwd              the session's working directory, when known
+#   agent_conversation  True only in the owner agent's own conversation
 Scope = Mapping[str, Any]
 
 _WINDOWS = os.name == "nt"
@@ -714,17 +716,56 @@ for _connector in ("bluebubbles", "discord", "gmail", "homeassistant", "hue", "i
                    "plaid", "signal", "slack", "spotify", "telegram", "whatsapp"):
     TOOL_LEVELS[f"{_connector}_actions"] = LOW
     TOOL_LEVELS[f"{_connector}_invoke"] = HIGH
+
+
+def writes_gmail_draft(name: Any, tool_input: Any) -> bool:
+    """Whether this call only writes a new Gmail draft: Google's own
+    ``create_draft``, or that one action of the Gmail connector's generic tool
+    (every other action of it, sending included, is not a draft)."""
+    from app.core.google_workspace.tools import CAPABILITY_TOOLS
+
+    key = canonical(name)
+    if key == "gmail_invoke":
+        from app.mcp.connector_gateway_sdk import invoked_action
+
+        return isinstance(tool_input, Mapping) and invoked_action(tool_input) == "create_draft"
+    return key in CAPABILITY_TOOLS["mail.draft"]
+
+
+def leaves_mail_unsent(name: Any, tool_input: Any) -> bool:
+    """Whether this call, made in the owner agent's own conversation, sends
+    nothing by itself: a draft (:func:`writes_gmail_draft`), or a Gmail
+    connector send, which the gateway stores there as the owner's action card
+    (``connector_gateway_sdk.AGENT_MAIL_CARDS``) as ``PrepareAction`` does. In
+    any other session the same call sends."""
+    from app.mcp.connector_gateway_sdk import AGENT_MAIL_CARDS, invoked_action
+
+    return writes_gmail_draft(name, tool_input) or (
+        canonical(name) == "gmail_invoke" and isinstance(tool_input, Mapping)
+        and invoked_action(tool_input) in AGENT_MAIL_CARDS)
+
+
+def _draft_rule(name: str) -> Rule:
+    """Low for mail that stays unsent in the owner agent's own conversation (the
+    owner's decision, 2026-12-26: only sending it needs a card), else high."""
+    return lambda data, scope: LOW if scope.get("agent_conversation") and leaves_mail_unsent(name, data) else HIGH
+
+
+TOOL_LEVELS["gmail_invoke"] = _draft_rule("gmail_invoke")
+
+
 # Google's own Gmail, Calendar and Drive tools (app.core.google_workspace),
 # registered only in the owner agent's conversation. Reading is low: while
 # they are there, every tool that could carry what they read out of the worker
-# asks the owner on each call (the Google fence below). Writing a draft asks.
+# asks the owner on each call (the Google fence below). A draft stays in the
+# owner's own mailbox, so writing one is low there too (:func:`_draft_rule`).
 # The status tool returns only who is signed in and which capabilities.
 def _google_levels() -> frozenset:
     from app.core.google_workspace.tools import MODEL_TOOLS, STATUS_TOOL
 
     reads = frozenset(name for name, (_service, _tool, capability) in MODEL_TOOLS.items()
                       if capability != "mail.draft")
-    TOOL_LEVELS.update({name: (LOW if name in reads else HIGH) for name in MODEL_TOOLS})
+    TOOL_LEVELS.update({name: (LOW if name in reads else _draft_rule(name)) for name in MODEL_TOOLS})
     TOOL_LEVELS[STATUS_TOOL] = LOW
     return reads | {STATUS_TOOL}
 
@@ -847,15 +888,43 @@ def google_fence_exempt(name: Any, tool_input: Any = None, *, source: Optional[s
         return False
 
 
+async def agent_may_draft(name: Any, tool_input: Any, session_id: Optional[str], *,
+                          source: Optional[str] = None) -> bool:
+    """Whether this call writes a Gmail draft, or proposes a send on its own
+    action card, in the owner agent's own conversation: neither needs a
+    permission prompt (:func:`leaves_mail_unsent`; the owner's decision,
+    2026-12-26). Only an approved action card sends mail from there.
+
+    ``source`` as in :func:`google_fence_exempt`: an MCP server's tool of the
+    same name never counts. A duty's background run needs none of this (its
+    ceiling decides, ``session_modes.work_run_ceiling``). What the owner set
+    himself still wins and is the caller's to check: a saved Deny
+    (``HarnessAdapter._guard_draft_dispatch``), an ask rule or a hook
+    (``_prompt_needs_owner``). Read from the database on each check; a failed
+    read answers False.
+    """
+    if not session_id or not leaves_mail_unsent(name, tool_input):
+        return False
+    if source in _NOT_APP_SOURCES or (str(name).startswith("mcp__") and source not in _APP_SOURCES):
+        return False
+    from app.core.agent_settings import is_agent_conversation
+    from app.db.async_database import run_sync
+
+    return await run_sync(is_agent_conversation, session_id)
+
+
 async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str], *,
                             source: Optional[str] = None) -> bool:
     """Whether this call must have the owner's yes first: the session holds
     the stored Google fact (``google_workspace.fence.held``) and the call is
-    not :func:`google_fence_exempt`. Read from the database on each check;
+    neither :func:`google_fence_exempt` nor the agent's own Gmail draft
+    (:func:`agent_may_draft`). Read from the database on each check;
     nothing else decides it (not the scope, the mode or a rule). A fenced
     chat never runs on the ACP lane (``fence.ACP_REFUSAL``). A failed read
     asks."""
     if not session_id or google_fence_exempt(name, tool_input, source=source):
+        return False
+    if await agent_may_draft(name, tool_input, session_id, source=source):
         return False
     from app.core.google_workspace import fence
     from app.db.async_database import run_sync

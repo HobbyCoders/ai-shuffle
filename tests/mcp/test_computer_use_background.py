@@ -553,7 +553,13 @@ async def test_not_quiet(desktop, monkeypatch, reason):
         monkeypatch.setattr(safety, "presentation_busy", lambda: True)
     await call(desktop, "focus_window", window_id=101, view=False)
     result = await call(desktop, "key", text="a", view=False)
-    assert result["code"] == "USER_BUSY" and not desktop.native.focused
+    assert not desktop.native.focused
+    if reason == "lost_hook":
+        assert result["code"] == "USER_BUSY"
+    else:
+        # The person's input isn't the cause. Never tell the agent it is.
+        assert result["code"] == "FULL_SCREEN_APP" and result["outcome"] == "rejected"
+        assert "full-screen" in result["error"] and "still active" not in result["error"]
 
 
 @pytest.mark.parametrize("user", ["active", "elevated", "injected"])

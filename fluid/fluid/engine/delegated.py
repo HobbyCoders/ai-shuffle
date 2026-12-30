@@ -134,6 +134,7 @@ from fluid.events.model import (
     PermissionRequest,
     SteerDelivered,
     ToolResult,
+    ToolStarted,
     TurnComplete,
     TurnStarted,
     Usage,
@@ -1144,8 +1145,13 @@ SKILL_LISTING_DESC_CHARS = 300
 #: DesignSync, SendToProject, SendToProjectContext and McpTaskCheck walled by
 #: the host (skill listing 1,205 -> 829, deferred-tool list 160 -> 82 by the
 #: CLI's own context report).
+#: ``anthropic-skills:computer-use`` comes from the same claude.ai account. It
+#: teaches the Claude desktop app's own computer-use tools and tells the model
+#: to read it before any desktop step, against AI Shuffle's desktop tools and
+#: rules (owner request, 2026-12-27).
 HIDDEN_BUNDLED_SKILLS = (
-    "anthropic-skills:android-widget-builder", "anthropic-skills:iphone-widget-builder",
+    "anthropic-skills:android-widget-builder", "anthropic-skills:computer-use",
+    "anthropic-skills:iphone-widget-builder",
     "claude-approvals", "fewer-permission-prompts", "keybindings-help",
     "plugin-authoring", "workflow-authoring",
 )
@@ -2664,6 +2670,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 http_token=self._mod_token if routes else None,
                 http_routes=routes or None,
                 deferred=self.bridge_deferred,
+                read_only_hints=True,
                 agent_id_for_tool=self._bridge_agent_id,
                 work=self.bridge_work,
             )
@@ -6118,6 +6125,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         peers: list[AgentMessage | Steer] = []
         call = request.tool_use_id or request.input.get("tool_use_id")
         event = None
+        started = False
         if request.callback_id.startswith(_HOOK_CALLBACK_PREFIX):
             event = request.callback_id[len(_HOOK_CALLBACK_PREFIX):]
         response: dict[str, Any]
@@ -6150,6 +6158,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     self._started_calls.add(str(call))
                     if main is not None and call in main.main_tool_use_ids:
                         self._running_calls.add(str(call))
+                        started = True
             else:
                 if event in _PEER_BOUNDARY_HOOK_EVENTS and not request.input.get("agent_id"):
                     self._running_calls.discard(str(call))
@@ -6188,7 +6197,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if failed is not None or response["subtype"] != "success":
             self._reject_note(hook=True)
             return
+        if started:
+            await self._report_started(str(call))
         await self._acknowledge_note(hook=True)
+
+    async def _report_started(self, call: str) -> None:
+        """Say that ``call`` runs now: the CLI asks PreToolUse when it reaches
+        the call, not when the model made it. Display only, so it never raises."""
+        try:
+            await self._emit(ToolStarted(
+                session_id=self.session_id, turn_id=self._active_turn_id, tool_use_id=call))
+        except Exception:  # noqa: BLE001 — a label never fails a turn
+            logger.warning("could not report a started call", exc_info=True)
 
     async def _pre_tool_use_unless_cut(
         self, request: HookCallbackRequest, main: bool,
@@ -6383,6 +6403,27 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         call's hooks and gates it, so the CLI's hooks leave it alone."""
         return tool_name.startswith(_BUNDLED_PREFIX) and self._socket_server is not None
 
+    @property
+    def tool_calls_gated(self) -> bool:
+        """Whether this CLI process asks the loop before every tool it runs.
+        A host that narrows the tools mid-turn must not do so without it: the
+        CLI's own tools would stay open."""
+        return self.cli_hooks_registered and "PreToolUse" in self._cli_hook_events()
+
+    def _surface_refusal(self, tool_name: str, bridged: bool, agent_id: Any) -> str | None:
+        """Why the host's transient tool surface refuses this call, or None.
+
+        The native loop swaps the tools it sends (``surface.project``). The
+        CLI's tool list is fixed for the process, so calls outside the
+        surface are refused here, in every permission mode.
+        """
+        surface = self.ctx.extra.get("primary_turn_surface")
+        refuse = getattr(surface, "cli_refusal", None)
+        if refuse is None:
+            return None
+        name = tool_name[len(_BUNDLED_PREFIX):] if bridged else tool_name
+        return refuse(name, bridged=bridged, agent_id=agent_id if isinstance(agent_id, str) else None)
+
     async def _policy_denial(
         self, tool_name: str, tool_input: dict[str, Any], cwd: str | None = None,
         agent_id: str | None = None,
@@ -6435,7 +6476,15 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         name = str(data.get("tool_name") or "")
         raw_input = data.get("tool_input")
         tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
-        if self._bridge_serves(name):
+        bridged = self._bridge_serves(name)
+        refusal = self._surface_refusal(name, bridged, data.get("agent_id"))
+        if refusal:
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": refusal,
+            }}
+        if bridged:
             tid = data.get("tool_use_id") or tool_use_id
             agent = data.get("agent_id")
             # Missing hook agent_id is not proof of the main thread. Only a

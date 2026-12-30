@@ -19,8 +19,8 @@ Which entries are kept, per group:
   too: something still used it after the keeper existed (a second install with
   the same name), or it was enrolled later and not used yet.
 - Only entries last active before the keeper was enrolled are revoked: the
-  phone had already moved on to the keeper's identity. Denied entries and
-  entries with unknown times are left alone.
+  phone had already moved on to the keeper's identity. Entries the owner has
+  not approved and entries with unknown times are left alone.
 """
 from __future__ import annotations
 
@@ -57,8 +57,10 @@ def stale_entries(rows):
     """The duplicate entries to revoke (see the module docstring)."""
     groups = defaultdict(list)
     for row in rows:
-        if row.get('decision') == 'denied':
-            continue
+        if row.get('decision') != 'approved':
+            continue  # No access, so never the phone in use either.
+        if row.get('platform') == 'browser':
+            continue  # Two browsers of the same kind are two devices.
         name = ' '.join(str(row.get('device_name') or '').split()).casefold()
         if not name:
             continue

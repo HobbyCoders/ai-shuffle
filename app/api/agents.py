@@ -223,6 +223,13 @@ async def get_profile(request: Request, profile_id: str, token: str = Depends(re
     return await run_sync(_load)
 
 
+def _check_provider_models(new: Optional[dict], old: Optional[dict] = None) -> None:
+    from app.core.agent_provider_models import provider_models_error
+
+    if error := provider_models_error(new, old):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=error)
+
+
 def _require_rule_profile(profile_id: str) -> None:
     if database.get_profile(profile_id) is None:
         raise HTTPException(status_code=404, detail=f"Profile not found: {profile_id}")
@@ -779,6 +786,8 @@ async def delete_profile_agent(
 @router.post("", response_model=Profile, status_code=status.HTTP_201_CREATED)
 async def create_profile(request: ProfileCreate, token: str = Depends(require_admin)):
     """Create a custom profile - Admin only"""
+    _check_provider_models(request.config.provider_models)
+
     def _load() -> dict:
         """The id-uniqueness probe loop and the insert in ONE hop.
 
@@ -836,6 +845,10 @@ async def update_profile(
 
         config = None
         if request.config:
+            _check_provider_models(
+                request.config.provider_models,
+                (existing.get("config") or {}).get("provider_models"),
+            )
             from app.core.profiles import preserve_profile_presentation
             config = preserve_profile_presentation(
                 existing.get("config") or {},
@@ -1225,6 +1238,7 @@ async def import_profile(
         )
 
     agent_data = import_request.agent
+    _check_provider_models(agent_data.provider_models)
 
     # Determine profile name
     profile_name = import_request.new_name or agent_data.name

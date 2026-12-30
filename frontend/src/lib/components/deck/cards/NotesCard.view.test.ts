@@ -4,7 +4,6 @@ import NotesCard from './NotesCard.svelte';
 import NotesViewHarness from './test-fixtures/NotesViewHarness.svelte';
 import { layout } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
-import { viewPanel } from '$lib/stores/view-panel.svelte';
 import { resourceSync } from '$lib/services/resource-sync';
 import { getNote, getNotes, updateNote } from '$lib/api/client';
 
@@ -25,22 +24,19 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); resourceSync.clear(); platform.set('desktop'); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
-it('docks only its list and retains a selected dirty buffer when the rail destination changes', async () => {
+it('keeps its list beside the detail and a selected dirty buffer while another page is on screen', async () => {
 	const view = render(NotesViewHarness);
 	await fireEvent.click(await screen.findByRole('button', { name: /Note A content A/ }));
 		await fireEvent.click(screen.getByRole('tab', { name: 'Edit' }));
 	const body = screen.getByRole('textbox', { name: 'Note body' }) as HTMLTextAreaElement;
-	await fireEvent.input(body, { target: { value: 'Unsaved across rail navigation' } });
-	const host = view.container.querySelector('[data-test-host]')!;
+	await fireEvent.input(body, { target: { value: 'Unsaved across navigation' } });
+	const host = view.container.querySelector('.inline-panel')!;
 	expect(host.contains(screen.getByRole('searchbox'))).toBe(true);
 	expect(host.contains(body)).toBe(false);
-	expect(viewPanel.panel).not.toBeNull();
 	await view.rerender({ active: false });
-	expect(viewPanel.panel).toBeNull();
 	await view.rerender({ active: true });
-	expect(viewPanel.panel).not.toBeNull();
 	expect(screen.getByRole('textbox', { name: 'Note body' })).toBe(body);
-	expect(body.value).toBe('Unsaved across rail navigation');
+	expect(body.value).toBe('Unsaved across navigation');
 	expect(screen.getByRole('button', { name: /Note A content A/ }).getAttribute('aria-current')).toBe('true');
 });
 

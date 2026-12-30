@@ -21,7 +21,7 @@
  */
 
 export type HeaderTone = 'blocked' | 'behind' | 'changes' | 'push' | 'pr' | 'idle';
-export type HeaderIcon = 'alert' | 'pull' | 'branch' | 'push' | 'pr';
+export type HeaderIcon = 'alert' | 'pull' | 'branch' | 'push' | 'pr' | 'merged';
 
 export interface HeaderSummaryInput {
 	/** The open PR reports `mergeable: false`. */
@@ -214,6 +214,58 @@ export function computeHeaderSummary(input: HeaderSummaryInput): HeaderSummary {
 	};
 }
 
+/** How far an open pull request is, in the words the desktop pill shows. */
+export type PrPhase = 'open' | 'draft' | 'checks running' | 'checks failed' | 'ready to merge';
+
+/** `row` is what the forge says about checks and reviews; without it only "open" is known. */
+export function computePrPhase(
+	pr: { draft?: boolean; mergeable?: boolean | null },
+	row: { state: string; checks: string; review: string } | null
+): PrPhase {
+	if (row?.checks === 'failing') return 'checks failed';
+	if (row?.checks === 'pending') return 'checks running';
+	if (pr.draft || row?.state === 'draft') return 'draft';
+	const reviewed = row?.review !== 'changes_requested' && row?.review !== 'review_required';
+	return row?.checks === 'passing' && pr.mergeable === true && reviewed ? 'ready to merge' : 'open';
+}
+
+export interface PillInput {
+	/** Set while the named pull request is the thing to say. */
+	prPhase: PrPhase | null;
+	/** `#` on GitHub, `!` on GitLab. */
+	prSign: string;
+	prNumber: number | null;
+	canCreatePr: boolean;
+	merged: boolean;
+	request: string;
+}
+
+/**
+ * The desktop chat's Git pill: the header summary, except that a pull request
+ * says how far it is and a clean branch says what is left to do. Null when
+ * there is nothing to say and nothing to do.
+ */
+export function computePill(summary: HeaderSummary, input: PillInput): HeaderSummary | null {
+	if (summary.tone === 'pr' && input.prPhase) {
+		const phase = input.prPhase;
+		return {
+			...summary,
+			tone: phase === 'checks failed' ? 'blocked' : 'pr',
+			label: `${input.prSign}${input.prNumber}`,
+			detail: phase,
+			summary: `${input.request} ${input.prSign}${input.prNumber}: ${phase}`
+		};
+	}
+	// The changed lines say it alone; the panel has the files.
+	if (summary.tone === 'changes') return { ...summary, detail: null };
+	if (summary.tone !== 'idle') return summary;
+	if (input.canCreatePr) {
+		const label = `Open a ${input.request.toLowerCase()}`;
+		return { tone: 'idle', icon: 'pr', label, detail: null, summary: `No ${input.request.toLowerCase()} yet` };
+	}
+	return input.merged ? { tone: 'idle', icon: 'merged', label: 'Merged', detail: null, summary: 'This branch is merged' } : null;
+}
+
 export interface CompactBadgeCounts {
 	filesChanged: number;
 	commitsAhead: number;
@@ -273,20 +325,25 @@ export interface PipelineInput {
 	/** Ship It is offered at all (something to ship, GitHub reachable). */
 	showShipIt: boolean;
 	mergeBlocked: boolean;
+	/** Remote commits come in first: nothing here is next until then. */
+	needsPull?: boolean;
+	/** A pull request can be opened (Ship It needs more than that). */
+	canCreatePr?: boolean;
+	merged?: boolean;
 }
 
 /**
- * The four Ship It stages with their current state. Steps before the next one
- * are done; with nothing to ship every step is a plain todo; a merge conflict
+ * The four stages of a change with their current state. Steps before the next
+ * one are done; with nothing to do every step is a plain todo; a merge conflict
  * marks the merge step as the stop.
  */
 export function computePipeline(input: PipelineInput): PipelineStep[] {
-	const { hasChanges, canPush, hasOpenPr, showShipIt, mergeBlocked } = input;
-	const next = !showShipIt ? -1 : hasChanges ? 0 : canPush ? 1 : hasOpenPr ? 3 : 2;
+	const { hasChanges, canPush, hasOpenPr, showShipIt, mergeBlocked, needsPull, canCreatePr, merged } = input;
+	const next = needsPull ? -1 : hasChanges ? 0 : canPush ? 1 : hasOpenPr ? 3 : showShipIt || canCreatePr ? 2 : merged ? 4 : -1;
 	const labels: Array<[PipelineStep['id'], string]> = [
 		['commit', 'Commit'],
 		['push', 'Push'],
-		['pr', 'PR'],
+		['pr', 'Pull request'],
 		['merge', 'Merge']
 	];
 	return labels.map(([id, label], i) => {

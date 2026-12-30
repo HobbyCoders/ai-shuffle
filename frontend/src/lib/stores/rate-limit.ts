@@ -510,16 +510,24 @@ export function effectivePct(w: UsageWindow, nowMs: number): number {
 	return _displayPct(w.utilization);
 }
 
+/**
+ * Remaining quota before rounding, for comparing: a rounded 10.4 passes for 10.
+ * Full once the window has reset. `reportsUsed`: the window counts what is used.
+ */
+export function exactRemainingPct(w: { utilization: number; resets_at?: string | null }, nowMs: number, reportsUsed: boolean): number {
+	if (windowRolledOver(w, nowMs)) return 100;
+	const pct = _clampPct(w.utilization);
+	return reportsUsed ? 100 - pct : pct;
+}
+
 /** Remaining quota as last reported; full once the window has reset. */
 export function reportedRemainingPct(w: UsageWindow, nowMs: number): number {
-	if (windowRolledOver(w, nowMs)) return 100;
-	return _displayPct(w.utilization);
+	return _displayPct(exactRemainingPct(w, nowMs, false));
 }
 
 /** Remaining quota from a used-quota report; full once the window has reset. */
 export function remainingFromUsedPct(w: { utilization: number; resets_at?: string | null }, nowMs: number): number {
-	if (windowRolledOver(w, nowMs)) return 100;
-	return _displayPct(100 - _clampPct(w.utilization));
+	return _displayPct(exactRemainingPct(w, nowMs, true));
 }
 
 /** Format a countdown like "3h 12m" / "12m 4s"; '' once the reset has passed. */
@@ -593,24 +601,6 @@ export function planDisplayWindows(
  */
 export function subscriptionBaselineWindows(noFiveHourLimit: boolean): readonly string[] {
 	return noFiveHourLimit ? ['seven_day'] : ['five_hour', 'seven_day'];
-}
-
-/**
- * A Claude section's collapsed "% left" from its drawn rows (`planDisplayWindows`
- * already left out a retired 5-hour window): the 5-hour window, the one a
- * session works against right now; on a plan without one, the weekly (all
- * models) window; else the smallest remaining. Null without any row.
- */
-export function claudeSummaryRemaining(
-	rows: { type: string; pct: number }[],
-	noFiveHourLimit: boolean
-): number | null {
-	const pick = (type: string) => rows.find((r) => r.type === type)?.pct;
-	return (
-		pick('five_hour') ??
-		(noFiveHourLimit ? pick('seven_day') : undefined) ??
-		(rows.length ? Math.min(...rows.map((r) => r.pct)) : null)
-	);
 }
 
 /** The key of the self (local install's) bucket for the given state. */

@@ -4,7 +4,7 @@ import { tick } from 'svelte';
 import { page } from '$app/state';
 import { layout } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
-import { viewPanel } from '$lib/stores/view-panel.svelte';
+import { pageRoom } from '$lib/stores/view-panel.svelte';
 import ViewHarness from './test-fixtures/ViewHarness.svelte';
 import { resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 import { readFileSync } from 'node:fs';
@@ -18,7 +18,7 @@ beforeEach(() => {
 	vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 	layout.setSidebarOverlay(false); platform.set('desktop'); page.state = {}; mocks.push.mockReset();
 });
-afterEach(() => { cleanup(); platform.set('desktop'); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); pageRoom.width = 0; platform.set('desktop'); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function resize(width: number) {
 	vi.stubGlobal('innerWidth', width);
@@ -28,17 +28,19 @@ async function resize(width: number) {
 }
 
 describe('ViewShell', () => {
-	it('releases its claim off screen and reclaims only when active', async () => {
+	it('keeps the list beside the detail in the card, and takes turns when the card is narrow', async () => {
+		vi.stubGlobal('innerWidth', 1280);
+		pageRoom.width = 900;
 		const view = render(ViewHarness);
 		await tick();
-		expect(viewPanel.panel).not.toBeNull();
-		await view.rerender({ active: false });
-		expect(viewPanel.panel).toBeNull();
-		await view.rerender({ active: true });
-		expect(viewPanel.panel).not.toBeNull();
-		view.unmount();
-		expect(viewPanel.panel).toBeNull();
-		expect(viewPanel.hostMounted).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: 'Open detail' }));
+		expect(view.container.querySelector('.view-shell > .inline-panel:not([hidden])')).toBeTruthy();
+		expect(view.container.querySelector('.view-main-slot:not([hidden])')).toBeTruthy();
+		// The side panel opens in the same window: the card is what counts.
+		pageRoom.width = 600;
+		await tick();
+		expect(view.container.querySelector('.inline-panel[hidden]')).toBeTruthy();
+		expect(view.container.querySelector('[data-pane="detail"]')).toBeTruthy();
 	});
 	it('pushes the phone detail and follows browser Back without a duplicate history step', async () => {
 		platform.set('mobile');
@@ -57,10 +59,27 @@ describe('ViewShell', () => {
 		expect(screen.getByRole('button', { name: 'Open detail' })).toBeTruthy();
 		expect(back).toHaveBeenCalledOnce();
 	});
+	it('gives the page to the list until an item opens, and to the list again on Back', async () => {
+		vi.stubGlobal('innerWidth', 1440);
+		pageRoom.width = 1000;
+		mocks.push.mockImplementation((_url, state) => { page.state = state; });
+		const view = render(ViewHarness);
+		await tick();
+		const mode = () => view.container.querySelector<HTMLElement>('.view-shell')?.dataset.mode;
+		expect(mode()).toBe('index');
+		await fireEvent.click(screen.getByRole('button', { name: 'Open detail' }));
+		expect(mode()).toBe('split');
+		await tick();
+		// Browser Back closes the item on a wide window as well.
+		page.state = {};
+		await tick();
+		expect(mode()).toBe('index');
+	});
 	it('drops history ownership popped while wide before re-entering stacked', async () => {
 		vi.stubGlobal('innerWidth', 1440);
 		mocks.push.mockImplementation((_url, state) => { page.state = state; });
-		const view = render(ViewHarness);
+		// A list that is always there takes no Back step while it is beside the detail.
+		const view = render(ViewHarness, { beside: true });
 		await tick();
 		await fireEvent.click(screen.getByRole('button', { name: 'Open detail' }));
 		await resize(390);
@@ -72,12 +91,5 @@ describe('ViewShell', () => {
 		await resize(390);
 		expect(mocks.push).toHaveBeenCalledTimes(2);
 		expect(view.container.querySelector('[data-pane="detail"]')).toBeTruthy();
-	});
-	it('keeps a newer token claim when an older page releases', () => {
-		const older = Symbol(), newer = Symbol();
-		const snippet = (() => {}) as unknown as NonNullable<typeof viewPanel.panel>;
-		viewPanel.claim(older, snippet); viewPanel.claim(newer, snippet); viewPanel.release(older);
-		expect(viewPanel.panel).toBe(snippet);
-		viewPanel.release(newer); expect(viewPanel.panel).toBeNull();
 	});
 });

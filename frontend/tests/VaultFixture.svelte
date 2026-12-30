@@ -1,11 +1,11 @@
 <script lang="ts">
 	import VaultPanel from '../src/lib/components/chat/VaultPanel.svelte';
-	import VaultChip from '../src/lib/components/chat/VaultChip.svelte';
+	import VaultTrigger from '../src/lib/test-stubs/VaultTrigger.svelte';
 	const sessionId = new URLSearchParams(location.search).get('session') || 'remote-chat';
 </script>
 
 <!-- A chat-sized frame: the Vault sits with the composer the way ChatView
-     mounts it. Waiting requests show inline above the composer, and the chip
+     mounts it. Waiting requests show inline above the composer, and a button
      in the composer row opens the panel that lists active access. The header
      carries no Vault control. -->
 <div class="frame">
@@ -25,7 +25,7 @@
 		<div class="composer-wrap">
 			<div class="composer">
 				<span class="placeholder" aria-hidden="true">Message…</span>
-				<div class="row"><VaultChip /></div>
+				<div class="row"><VaultTrigger /></div>
 			</div>
 		</div>
 	</div>

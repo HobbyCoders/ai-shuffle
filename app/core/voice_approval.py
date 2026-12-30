@@ -423,23 +423,16 @@ class SpokenApprovals:
 
     def _refusal(self, request_id: str) -> Optional[str]:
         """The tap's authority checks, re-run for this call. Synchronous."""
-        from fastapi import HTTPException
-
-        from app.api.sessions_helpers import check_session_access_for_api_user
+        from app.core.api_user_scope import attached_refusal
         from app.core.permission_handler import permission_handler
         from app.db import database
 
         row = database.get_session(self.session_id)
         if not row:
             return "the conversation no longer exists."
-        if self.api_user_id:
-            user = database.get_api_user(self.api_user_id)
-            if not user or not user.get("is_active", True):
-                return "this call's API key no longer has access."
-            try:
-                check_session_access_for_api_user(dict(user), dict(row))
-            except HTTPException:
-                return "this call's API key may not answer requests in this conversation."
+        refusal = attached_refusal(self.api_user_id, row)
+        if refusal:
+            return refusal
         try:
             from app.network import control
             owner = control.owner_of(dict(row))

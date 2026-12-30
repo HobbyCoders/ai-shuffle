@@ -57,3 +57,10 @@
  .ui-onboarding-card { padding: 24px 20px; }
 }
 @media (prefers-reduced-motion: reduce) { .ui-dialog { animation: none; } .ui-button { transition: none; } }
+
+/* The desktop draws every dialog as one of its floating surfaces (app.css --float-*). */
+@media (min-width: 601px) {
+ html[data-platform='desktop'] .ui-surface { --ui-dialog-shadow: var(--float-edge), var(--float-shadow); }
+ html[data-platform='desktop'] .ui-dialog { border-radius: var(--float-radius); }
+ html[data-platform='desktop'] .ui-dialog .ui-button:not(.icon) { border-radius: 16px; padding-inline: 14px; }
+}

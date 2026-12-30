@@ -71,6 +71,7 @@ vi.mock('$lib/stores/git.svelte', () => ({
 
 import ExecutionModeBar from './ExecutionModeBar.svelte';
 import { activeSession } from '$lib/stores/active-session';
+import { loadWorkerWorktrees } from '$lib/stores/session/draft-checkout';
 import { getClusterGitState, listInstalls } from '$lib/api/installs';
 import { getPersistedDeviceIntent } from '$lib/stores/worker-selection';
 import { composerPreferences } from '$lib/stores/composer-preferences';
@@ -95,9 +96,7 @@ beforeEach(() => {
 	composerPreferences.set('project', {projectId:'repo',projectV2Id:null});
 	mocks.git.set({ projectId: 'repo', worktreeId: null, sessionId: null, hydrated: true, status: { is_git_repo: true } });
 	activeSession.setDeviceIntent(null);
-	activeSession.setWorktreeIntent('worktree');
-	activeSession.clearWorktreeSelection();
-	activeSession.setWorktreeBaseBranch('main');
+	activeSession.setCheckout({ kind: 'auto', from: 'main' });
 	mocks.setupNeed.set(null);
 	mocks.worktrees.set([]);
 	mocks.branches.set([
@@ -322,8 +321,8 @@ describe('worker presence dots', () => {
 describe('ExecutionModeBar merged worktree branch chip', () => {
 	it('selects canonical checkout branches without storing a legacy worktree ID', async () => {
 		mocks.worktrees.set([{ id: 'ck-local', resource_kind: 'checkout', runner_id: 'local-runner', branch_name: 'feature/native', exists: true }]);
+		activeSession.setCheckout({ kind: 'row', id: 'legacy-worktree', branch: 'old-branch' });
 		activeSession.setDeviceIntent({ id: 'other-worker', name: 'Other worker' });
-		activeSession.selectWorktreeBranch('old-branch', 'legacy-worktree');
 		render(ExecutionModeBar);
 		await fireEvent.click(screen.getByRole('button', { name: /worktree branch:/i }));
 		await fireEvent.click(screen.getByText('feature/native'));
@@ -345,13 +344,13 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		await vi.waitFor(() => expect(activeSession.current.worktreeBranch).toBe('live/1528-explicit'));
 		expect(activeSession.current.worktreeCreateNewBranch).toBe(false);
 		expect(composerPreferences.current.checkout).toEqual({ kind: 'branch', projectId: 'repo', projectV2Id: null,
-			branch: 'live/1528-explicit', baseBranch: 'main', createNew: false, checkoutPending: true });
+			branch: 'live/1528-explicit', baseBranch: 'main', createNew: false });
 
 		await fireEvent.click(screen.getByRole('button', { name: /worktree branch:/i }));
 		await fireEvent.click(screen.getByText('develop'));
 		expect(activeSession.current.worktreeBranch).toBe('develop');
 		expect(composerPreferences.current.checkout).toEqual({ kind: 'branch', projectId: 'repo', projectV2Id: null,
-			branch: 'develop', baseBranch: 'main', createNew: false, checkoutPending: true });
+			branch: 'develop', baseBranch: 'main', createNew: false });
 	});
 
 	it('opens one dropdown with Auto, New branch, and the base-branch picker without destructive sync', async () => {
@@ -376,26 +375,26 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		const word = () => container.querySelector('button[aria-label^="Worktree branch:"]')!;
 		// The first send starts in Auto (a direct write, then a notifying setter).
 		Object.assign(activeSession.current, { isCreatingWorktree: true });
-		activeSession.setWorktreeBaseBranch('main');
+		activeSession.setCheckout({ kind: 'auto', from: 'main' });
 		await tick();
 		expect(word().getAttribute('data-pending')).toBe('true');
 		// The sender stages its candidate, the worker refuses it as taken, the
 		// sender stages a suffixed retry: no label until the worker confirms.
-		activeSession.setWorktreeBranch('feat/auto-name');
+		activeSession.setCheckout({ kind: 'branch', branch: 'feat/auto-name', create: true });
 		await tick();
 		expect(word().getAttribute('data-pending')).toBe('true');
-		activeSession.setWorktreeBranch('feat/auto-name-2');
+		activeSession.setCheckout({ kind: 'branch', branch: 'feat/auto-name-2', create: true });
 		await tick();
 		expect(word().getAttribute('data-pending')).toBe('true');
-		Object.assign(activeSession.current, { isCreatingWorktree: false, selectedWorktreeBranch: 'feat/auto-name-2' });
-		activeSession.setWorktreeBaseBranch('main');
+		Object.assign(activeSession.current, { isCreatingWorktree: false });
+		activeSession.setCheckout({ kind: 'branch', branch: 'feat/auto-name-2', create: true });
 		await tick();
 		expect(word().hasAttribute('data-pending')).toBe(false);
 		expect(word().getAttribute('aria-label')).toBe('Worktree branch: feat/auto-name-2');
 	});
 
 	it('waits for the default branch only while a Git load can still answer', async () => {
-		activeSession.setWorktreeBaseBranch('');
+		activeSession.setCheckout({ kind: 'auto', from: '' });
 		mocks.git.set({ projectId: 'repo', worktreeId: null, sessionId: null, hydrated: false, status: null as never });
 		const { container } = render(ExecutionModeBar);
 		await tick();
@@ -458,5 +457,42 @@ describe('flat worker list (matches the active session runner menu)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Runner: ServerWorker' }));
 		expect(screen.getByRole('menuitemradio', { name: 'ServerWorker' }).getAttribute('aria-checked')).toBe('true');
 		expect(screen.getByRole('menuitemradio', { name: 'Local' }).getAttribute('aria-checked')).toBe('false');
+	});
+});
+
+describe("the words under the line of the phone's New chat page", () => {
+	const fork = () => screen.getByRole('switch', { name: 'Worktree' });
+	it('says whether the worktree is there already or is made for the chat', async () => {
+		mocks.worktrees.set([{ id: 'checkout-1', resource_kind: 'checkout', branch_name: 'feature', exists: true }]);
+		mocks.branches.set([{ name: 'main', current: true, remote: false }, { name: 'topic', current: false, remote: false }]);
+		render(ExecutionModeBar, { variant: 'line' });
+		expect(fork().title).toBe('Use a new worktree');
+		const pick = async (name: string) => {
+			await fireEvent.click(screen.getByRole('button', { name: /^Worktree branch:/ }));
+			await fireEvent.click((await screen.findByText(name)).closest('button')!);
+		};
+		const said = (branches?: string[]) => vi.mocked(getClusterGitState).mockResolvedValue({ installs: [{ worktree_branches: branches }] } as never);
+		said(['feature']);
+		await pick('feature');
+		expect(screen.getByRole('button', { name: 'Worktree branch: feature' })).toBeTruthy();
+		await vi.waitFor(() => expect(fork().title).toBe('Use its worktree'));
+		// Another worker has none of it; back here it is the same worktree again.
+		activeSession.setDeviceIntent({ id: 'runner-1', name: 'ServerWorker' });
+		await vi.waitFor(() => expect(fork().title).toBe('Use a worktree'));
+		said([]);
+		await loadWorkerWorktrees(activeSession.current);
+		await vi.waitFor(() => expect(fork().title).toBe('Use a new worktree'));
+		activeSession.setDeviceIntent(null);
+		await vi.waitFor(() => expect(fork().title).toBe('Use its worktree'));
+		said(['feature']);
+		await pick('topic');
+		expect(fork().title).toBe('Use a new worktree');
+		// A worker that cannot say: neither is promised.
+		said(undefined);
+		await loadWorkerWorktrees(activeSession.current);
+		await vi.waitFor(() => expect(fork().title).toBe('Use a worktree'));
+		await fireEvent.click(fork());
+		expect(fork().title).toBe('Use a new worktree');
+		expect(activeSession.current.worktreeBranch).toBe('');
 	});
 });

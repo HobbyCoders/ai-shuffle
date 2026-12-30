@@ -6,8 +6,10 @@
 // Every state the circles can be in, with a call available and without one:
 //   idle, empty        mic · Talk            mic · Send (disabled)
 //   idle, text         mic · Send            mic · Send
-//   working, empty     mic · Talk · Stop     mic · Stop
-//   working, text      mic · Send · Stop     mic · Send · Stop
+//   working, empty     mic · Stop            mic · Stop
+//   working, text      Stop · mic · Send     Stop · mic · Send
+// The mic and the filled circle at the end never move: Stop has the circle
+// while there is nothing to send, and steps left of the mic for a draft.
 // The cluster's every box shows a button, and its last button sits at its
 // right edge. Stop arriving and leaving keeps the composer's height.
 //
@@ -32,9 +34,13 @@ const VIEWPORTS = ['desktop', 'phone', 'fold-cover'];
 
 /** The visible circles by kind, any box in the cluster that shows no button, and the cluster's height. */
 const actionRow = (page) =>
-	page.evaluate(() => {
+	page.evaluate(async () => {
 		const cluster = [...document.querySelectorAll('.send-cluster')].find((el) => el.getClientRects().length);
 		if (!cluster) return null;
+		// A button grows into its seat: read the row where it comes to rest.
+		await Promise.allSettled(cluster.getAnimations({ subtree: true })
+			.filter((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+			.map((animation) => animation.finished));
 		const shown = (el) => el.getClientRects().length > 0 && el.getBoundingClientRect().width > 0;
 		const kind = (b) =>
 			b.classList.contains('voice-btn') ? 'mic'
@@ -42,7 +48,9 @@ const actionRow = (page) =>
 			: b.classList.contains('creating-worktree') ? 'busy'
 			: b.classList.contains('send-btn') ? 'send'
 			: b.classList.contains('stop-btn') ? 'stop' : null;
-		const buttons = [...cluster.querySelectorAll('button')].filter((b) => shown(b) && kind(b));
+		// In the order they are seen, which CSS may set apart from the document's.
+		const buttons = [...cluster.querySelectorAll('button')].filter((b) => shown(b) && kind(b))
+			.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
 		// Boxes laid out in the row (display: contents unwrapped).
 		const boxes = [];
 		const walk = (el) => {
@@ -56,7 +64,12 @@ const actionRow = (page) =>
 			.filter((box) => !(box.tagName === 'BUTTON' || [...box.querySelectorAll('button')].some(shown)))
 			.map((box) => `${box.tagName.toLowerCase()}.${[...box.classList].join('.')} ${Math.round(box.getBoundingClientRect().width)}px`);
 		const right = cluster.getBoundingClientRect().right;
-		const lastRight = Math.max(...buttons.map((b) => b.getBoundingClientRect().right));
+		// A circle is drawn a little inside its seat: its press target (::after) fills it.
+		const reach = (b) => {
+			const target = getComputedStyle(b, '::after');
+			return target.content !== 'none' && target.position === 'absolute' ? Math.max(0, -parseFloat(target.right) || 0) : 0;
+		};
+		const lastRight = Math.max(...buttons.map((b) => b.getBoundingClientRect().right + reach(b)));
 		const box = document.querySelector('[aria-label="Chat input with file drop"]')?.getBoundingClientRect();
 		return {
 			circles: buttons.map(kind),
@@ -109,7 +122,7 @@ const seatCase = (call) => ({
 	},
 	async act({ page, mark, variant, log }) {
 		const idleEmpty = call ? ['mic', 'talk'] : ['mic', 'send'];
-		const workingEmpty = call ? ['mic', 'talk', 'stop'] : ['mic', 'stop'];
+		const workingEmpty = ['mic', 'stop'];
 
 		await mark('new chat: idle, empty');
 		await expectRow(page, idleEmpty, 'new chat, idle, empty', log);
@@ -127,7 +140,7 @@ const seatCase = (call) => ({
 		await mark('working: type');
 		await composer(page).click();
 		await page.keyboard.type('next');
-		await expectRow(page, ['mic', 'send', 'stop'], 'chat, working, text', log);
+		await expectRow(page, ['stop', 'mic', 'send'], 'chat, working, text', log);
 		await clearDraft(page);
 		await expectRow(page, workingEmpty, 'chat, working, cleared', log);
 

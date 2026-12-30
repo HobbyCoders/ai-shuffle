@@ -19,7 +19,8 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { projects: writable([]) };
+	return { projects: writable([{ id: 'shop', name: 'Storefront' }]), clusterProjects: writable([]), sessions: writable([]), projectCatalogReady: writable(true),
+		appData: { projectCatalogLoaded: true, whenProjectCatalogLoaded: async () => {} } };
 });
 vi.mock('$lib/stores/hotkeyPreferences.svelte', async () => {
 	const { writable } = await import('svelte/store');
@@ -41,7 +42,6 @@ const chat = { sessionId: 's-1', title: 'Fix login', messages: [{ role: 'user', 
 
 function renderBar(notable: string | null = null) {
 	const props = {
-		onNewChat: vi.fn(),
 		onHome: vi.fn(),
 		worker: { label: 'Connected to Home server', notable, labelId: 'worker', onOpen: vi.fn() }
 	};
@@ -87,21 +87,21 @@ describe('AppTopBar in a chat', () => {
 		expect(screen.getByRole('button', { name: 'Back to chats (2 chats need you)' })).toBeTruthy();
 	});
 
-	it('offers New chat, but not on an empty new chat', async () => {
-		const { props } = renderBar();
-		expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
+	it('leaves New chat to home, so the title has the room', async () => {
+		renderBar();
 		activeSession.set(chat);
 		await tick();
-		await fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-		expect(props.onNewChat).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
 	});
 
-	it('goes home when the open chat is settled from its actions', async () => {
-		const { props } = renderBar();
-		activeSession.set(chat);
+	it('names the projects over a new chat until its first message is on its way', async () => {
+		renderBar();
+		activeSession.set({ ...empty, project: 'shop' });
 		await tick();
-		await fireEvent.click(screen.getByRole('button', { name: 'Stub settle' }));
-		expect(props.onHome).toHaveBeenCalledOnce();
+		expect(screen.getAllByRole('button').map((b) => [b.textContent?.trim(), b.getAttribute('aria-pressed')])).toEqual([['', null], ['Storefront', 'true'], ['No project', 'false']]);
+		activeSession.set({ ...empty, project: 'shop', messages: chat.messages });
+		await tick();
+		expect(screen.queryByRole('group', { name: 'Project' })).toBeNull();
 	});
 
 	it('shows the worker only when there is something to say about it', async () => {

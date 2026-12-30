@@ -2658,6 +2658,83 @@
       "title": "ToolResult",
       "type": "object"
     },
+    "ToolStarted": {
+      "description": "A call announced by ``tool.use`` began running.\n\nRecorded from fluid's ``ToolStarted``, by engines that know it. Until then\na call behind a running one of its batch is only waiting its turn.",
+      "properties": {
+        "command_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command Id"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "tool_use_id": {
+          "title": "Tool Use Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Turn Id"
+        },
+        "type": {
+          "const": "tool.started",
+          "default": "tool.started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id",
+        "seq",
+        "created_at",
+        "tool_use_id"
+      ],
+      "title": "ToolStarted",
+      "type": "object"
+    },
     "ToolUse": {
       "properties": {
         "command_id": {
@@ -3576,6 +3653,7 @@
       "team.member_started": "#/$defs/TeamMemberStarted",
       "tool.input_delta": "#/$defs/ToolInputDelta",
       "tool.result": "#/$defs/ToolResult",
+      "tool.started": "#/$defs/ToolStarted",
       "tool.use": "#/$defs/ToolUse",
       "transcript.rewound": "#/$defs/TranscriptRewound",
       "turn.aborted": "#/$defs/TurnAborted",
@@ -3682,6 +3760,9 @@
     },
     {
       "$ref": "#/$defs/TurnProviderAlive"
+    },
+    {
+      "$ref": "#/$defs/ToolStarted"
     },
     {
       "$ref": "#/$defs/QueuedMessageWithdrawn"

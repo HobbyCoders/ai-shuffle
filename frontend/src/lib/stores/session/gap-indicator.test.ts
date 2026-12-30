@@ -1,26 +1,21 @@
 /**
- * Tests for the gap-indicator derivation (the recurring "streaming indicator
- * not showing after tools" bug).
+ * Tests for the streaming anchor and the thought the working line speaks for.
  *
- * The gap indicator fills the dead air while a turn is still streaming but no
- * visible element signals activity — most importantly the pause AFTER a tool
- * call completes and BEFORE the next assistant message, while the model thinks.
- *
- * The historical failure: the turn-start synthetic (an EMPTY streaming
- * assistant-text) gets re-appended to the tail by the WS-merge and, naively,
- * looked like live streaming — suppressing the dots and stealing the streaming
- * anchor. These tests pin the "phantom is transparent" contract.
+ * The turn-start synthetic (an EMPTY streaming assistant-text) gets re-appended
+ * to the tail by the WS-merge and, naively, looks like live streaming: it once
+ * stole the streaming anchor. These tests pin that the phantom is transparent.
  */
 
 import { holdNotSentRows } from '$lib/utils/not-sent-hold';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '../types';
 import {
 	findStreamingAnchorIndex,
 	streamingAnchorId,
 	isEmptyStreamingAssistantText,
+	liveThought,
 	shouldRenderAssistantText,
-	shouldShowGapIndicator
+	workingLineShown
 } from './gap-indicator';
 
 let _id = 0;
@@ -49,9 +44,6 @@ const streamingThinking = (content = 'hmm') =>
 const runningSubagent = () =>
 	msg({ role: 'assistant', type: 'subagent', agentStatus: 'running' });
 
-const SHOWN = true; // thinking blocks shown (default)
-const HIDDEN = false; // thinking blocks hidden by preference
-
 describe('isEmptyStreamingAssistantText', () => {
 	it('flags an empty streaming assistant text (the synthetic phantom)', () => {
 		expect(isEmptyStreamingAssistantText(phantom())).toBe(true);
@@ -69,9 +61,8 @@ describe('streamingAnchorId', () => {
 		const shown = holdNotSentRows(raw, 'live').messages;
 		expect(findStreamingAnchorIndex(raw)).toBe(2);
 		expect(findStreamingAnchorIndex(shown)).toBe(1);
-		// The same message either way, so its inline cursor shows instead of neither indicator.
+		// The same message either way, so its inline cursor shows.
 		expect(streamingAnchorId(shown)).toBe('late');
-		expect(shouldShowGapIndicator(shown, true, true)).toBe(false);
 	});
 
 	it('is null when nothing is streaming', () => {
@@ -106,56 +97,37 @@ describe('shouldRenderAssistantText', () => {
 	});
 });
 
-describe('shouldShowGapIndicator', () => {
-	it('is false when the turn is not streaming', () => {
-		expect(shouldShowGapIndicator([completeTool()], false, SHOWN)).toBe(false);
+describe('workingLineShown', () => {
+	it.each([
+		['the prompt', []], ['a running tool', [runningTool()]], ['a finished tool', [completeTool()]],
+		['a reply being written', [streamingText('typing…')]], ['thinking', [streamingThinking()]],
+		['a running subagent', [runningSubagent()]], ['a phantom', [completeTool(), phantom()]]
+	])('stands under %s while the turn runs, and goes when it ends', (_name, tail) => {
+		const messages = [userMsg(), ...tail];
+		expect(workingLineShown(messages, true, false)).toBe(true);
+		expect(workingLineShown(messages, false, false)).toBe(false);
 	});
 
-	// ── THE BUG: dead air after a completed tool call ──────────────────────
-	it('shows the dots after a completed tool while the model thinks', () => {
-		const msgs = [userMsg(), finalText('Found #1...'), completeTool('Grep')];
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
+	it('gives way to a question that waits for the owner', () => {
+		expect(workingLineShown([userMsg(), runningTool()], true, true)).toBe(false);
+	});
+});
+
+describe('liveThought', () => {
+	it('is the thought the reducer has open, whatever landed behind it', () => {
+		const thought = streamingThinking('reasoning');
+		const peer = msg({ role: 'system', type: 'system', systemSubtype: 'agent_message', content: 'One more thing' });
+		expect(liveThought([userMsg(), thought], thought.id)).toBe(thought);
+		expect(liveThought([userMsg(), thought, phantom()], thought.id)).toBe(thought);
+		expect(liveThought([userMsg(), thought, peer, completeTool()], thought.id)).toBe(thought);
 	});
 
-	// ── THE PHANTOM: empty streaming synthetic re-appended at the tail ─────
-	it('shows the dots when a phantom synthetic sits at the tail after a tool', () => {
-		const msgs = [userMsg(), completeTool('Grep'), phantom()];
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
-	});
-
-	it('shows the dots when the tail is nothing but a phantom (turn start)', () => {
-		const msgs = [userMsg(), phantom()];
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
-	});
-
-	// ── Already-visible activity: do NOT double up ─────────────────────────
-	it('is false while a real text is streaming (inline cursor covers it)', () => {
-		expect(shouldShowGapIndicator([userMsg(), streamingText('typing…')], true, SHOWN)).toBe(false);
-	});
-
-	it('is false while a tool is running (spinner covers it)', () => {
-		expect(shouldShowGapIndicator([userMsg(), runningTool()], true, SHOWN)).toBe(false);
-	});
-
-	it('is false while a subagent is running/pending (its status covers it)', () => {
-		expect(shouldShowGapIndicator([userMsg(), runningSubagent()], true, SHOWN)).toBe(false);
-	});
-
-	it('shows the dots when a HIDDEN streaming thinking block is masked by a trailing phantom', () => {
-		const msgs = [userMsg(), completeTool(), streamingThinking(), phantom()];
-		expect(shouldShowGapIndicator(msgs, true, HIDDEN)).toBe(true);
-		// And when shown, the thinking block's own indicator covers it.
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(false);
-	});
-
-	it('shows the dots when a HIDDEN streaming thinking block is masked by a trailing streaming TEXT (SDK reorder)', () => {
-		// live_session_store.append_thinking inserts the thinking block AHEAD of an
-		// unfinalized streaming text (block_stop never cleared its streaming flag),
-		// so the tail is a streaming text while the model is actually thinking.
-		// Hidden thinking renders nothing → the dots are still needed.
-		const msgs = [userMsg(), completeTool(), streamingThinking('reasoning'), streamingText('partial…')];
-		expect(shouldShowGapIndicator(msgs, true, HIDDEN)).toBe(true);
-		// Shown: the thinking block's own header dots cover it → no double indicator.
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(false);
+	it('reads nothing while nothing is being thought, and only the tail while something is', () => {
+		const read = vi.fn();
+		const history = Array.from({ length: 500 }, () => new Proxy(finalText('old'), { get(row, key) { read(); return Reflect.get(row, key); } }));
+		const thought = streamingThinking();
+		expect(liveThought([...history, thought], null)).toBeNull();
+		expect(liveThought([...history, thought], thought.id)).toBe(thought);
+		expect(read).not.toHaveBeenCalled();
 	});
 });

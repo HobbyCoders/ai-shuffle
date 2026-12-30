@@ -100,15 +100,13 @@ const list = () => within(screen.getByRole('region', { name: 'Agent list' }));
 describe('starter team', () => {
 	it('installs, lists the new agents and drops the offer', async () => {
 		render(ProfileCard);
-		await waitFor(() => expect(installButtons()).toHaveLength(2));
+		await waitFor(() => expect(installButtons()).toHaveLength(1));
 		await fireEvent.click(installButtons()[0]);
 		await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(INSTALL));
 		await waitFor(() => expect(installButtons()).toHaveLength(0));
 		expect(list().getByRole('button', { name: /^General Purpose/ })).toBeTruthy();
 		expect(list().getByRole('button', { name: /^Frontend Designer/ })).toBeTruthy();
 		expect(mocks.notify).toHaveBeenCalledWith('Installed the starter team.', { severity: 'success' });
-		// The first new agent opens.
-		await screen.findByRole('heading', { level: 2, name: 'General Purpose' });
 	});
 
 	it('hides the header offer when any starter role already exists', async () => {
@@ -116,7 +114,7 @@ describe('starter team', () => {
 		teamTemplates = [starter(null, 'fd-1')];
 		await appData.loadProfiles();
 		render(ProfileCard);
-		await screen.findByRole('heading', { level: 2, name: 'Frontend Designer' });
+		await list().findByRole('button', { name: /^Frontend Designer/ });
 		await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/agents/team-templates'));
 		expect(installButtons()).toHaveLength(0);
 	});
@@ -124,14 +122,14 @@ describe('starter team', () => {
 	it('says why an install failed and lets the owner retry', async () => {
 		installFails = true;
 		render(ProfileCard);
-		await waitFor(() => expect(installButtons()).toHaveLength(2));
-		await fireEvent.click(installButtons()[1]);
+		await waitFor(() => expect(installButtons()).toHaveLength(1));
+		await fireEvent.click(installButtons()[0]);
 		await waitFor(() =>
 			expect(mocks.notify).toHaveBeenCalledWith('Failed to install the starter team: disk full', {
 				severity: 'error'
 			})
 		);
-		await waitFor(() => expect(installButtons()).toHaveLength(2));
+		await waitFor(() => expect(installButtons()).toHaveLength(1));
 		for (const b of installButtons()) expect((b as HTMLButtonElement).disabled).toBe(false);
 	});
 });

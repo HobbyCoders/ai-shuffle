@@ -513,8 +513,10 @@ def test_two_processes_initialising_one_file(tmp_path):
     db_file = tmp_path / "shared.db"
     flag = tmp_path / "go"
     child = os.path.join(os.path.dirname(__file__), "schema_init_child.py")
+    # One worker started twice: some markers name the worker they were set for.
+    env = {**os.environ, "INSTANCE_ID": str(database.settings.effective_instance_id)}
     procs = [
-        subprocess.Popen([sys.executable, child, str(db_file), str(flag)],
+        subprocess.Popen([sys.executable, child, str(db_file), str(flag)], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         for _ in range(2)
     ]

@@ -6,10 +6,10 @@
 	 * Routes between ChatView, SettingsView, and other feature pages
 	 * based on the layout store's activeView state.
 	 */
-	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+	import { onDestroy, setContext, tick, untrack, type Snippet } from 'svelte';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { MediaQuery } from 'svelte/reactivity';
-	import { activeView, settingsTargetForView } from '$lib/stores/layout.svelte';
+	import { activeView, settingsTargetForView, VIEW_TITLES } from '$lib/stores/layout.svelte';
 	import { projects, sessions } from '$lib/stores/app-data.svelte';
 	import { pendingDeepLink } from '$lib/stores/pending-deep-link';
 	import { activeSession } from '$lib/stores/active-session';
@@ -62,12 +62,16 @@
 	import { platform } from '$lib/stores/platform.svelte';
 	import type { MainPanelHeaderContext } from './main-panel-header';
 	import StudioTopBar from './StudioTopBar.svelte';
+	import ChatEdge from './ChatEdge.svelte';
+	import { CHAT_FRAME, cornerGeometry, PILL_ROOM, type ChatFrame, type ChatPlace } from './chat-frame.svelte';
+	import RunningTasksList from '$lib/components/chat/RunningTasksList.svelte';
 	import { phoneLayout } from '$lib/components/chat/phone/phone-layout.svelte';
 	import NotificationDock from '$lib/components/NotificationDock.svelte';
 	import FeaturePanelHost from './FeaturePanelHost.svelte';
 	import NoProjectPill from './NoProjectPill.svelte';
 	import GitHeaderActions from '$lib/components/git/GitHeaderActions.svelte';
 	import { draftSetupPending, workerGitTargetFromKey, workerGitTargetKey } from './worker-git-target';
+	import { loadWorkerWorktrees, workerWorktrees } from '$lib/stores/session/draft-checkout';
 	import { forgeSignedIn, shouldShowHeaderGitActions } from './git-header-visibility';
 	import { chatHeaderTitle, NEW_CHAT_LABEL } from './chat-empty-state';
 	import { warmHighlighter } from '$lib/utils/shiki';
@@ -105,7 +109,7 @@
 	interface Props {
 		onOpenSession?: (sessionId: string) => void;
 		/**
-		 * Replaces the StudioTopBar with the shell's own header. The mobile app
+		 * Replaces the bar with the shell's own header. The mobile app
 		 * uses this for its one-bar AppTopBar; the web UI leaves it unset.
 		 */
 		header?: Snippet<[MainPanelHeaderContext]>;
@@ -134,22 +138,6 @@
 	const narrowPanel = new MediaQuery('(max-width: 700px)');
 	const panelOverlay = $derived(isMobile || narrowPanel.current);
 
-	// View type → page title mapping
-	const viewTitles: Record<string, string> = {
-		'settings': 'Settings',
-		'profile': 'Agents',
-		'project': 'Projects',
-		'file-browser': 'Files',
-		'plugins': 'Plugins',
-		'mcp': 'MCP Servers',
-		'notes': 'Notes',
-		'automations': 'Automations',
-		'hooks': 'Hooks',
-		'prs': 'Pull requests',
-		'stats': 'Stats',
-		'docs': 'Docs',
-		'terminal': 'Terminal',
-	};
 
 	// Feature pages that provide their own header.
 	// These don't need the generic PageHeader
@@ -264,7 +252,7 @@
 				listTitle: activeSessionRow?.title
 			});
 		}
-		return viewTitles[$activeView.type] || '';
+		return VIEW_TITLES[$activeView.type] || '';
 	});
 
 	// Project name for header context
@@ -295,7 +283,7 @@
 		if (type === 'board') return 'Chats';
 		if (isBuildView) return 'Agents';
 		if (type === 'settings' || type === 'plugins' || type === 'mcp' || type === 'hooks') return 'Settings';
-		return viewTitles[type] || '';
+		return VIEW_TITLES[type] || '';
 	});
 
 	// Worktree branch for the GitHeaderActions context (passed through to its
@@ -395,7 +383,13 @@
 	const activeWorktreeDeleted = $derived(activeSessionRow?.worktree_deleted ?? activeTab?.worktreeDeleted ?? false);
 	// Keyed by value so the Git load effect below re-runs only when the
 	// target really changes (see worker-git-target.ts).
-	const selectedWorkerTargetKey = $derived(workerGitTargetKey(activeTab));
+	const selectedWorkerTargetKey = $derived(workerGitTargetKey(activeTab, $workerWorktrees));
+	// Which worktrees its worker has decides where a draft with Worktree on runs.
+	const draftPlaceKey = $derived(activeTab && !activeTab.sessionId && activeTab.worktreeIntent === 'worktree'
+		? JSON.stringify([activeTab.project, activeTab.projectV2Id, activeTab.deviceIntent?.id]) : null);
+	$effect(() => {
+		if (draftPlaceKey) untrack(() => { void loadWorkerWorktrees($activeSession); });
+	});
 	const selectedWorkerTarget = $derived(workerGitTargetFromKey(selectedWorkerTargetKey));
 	const workerSetupPending = $derived(!!$newChatSetupNeed);
 	// A sent draft whose project is being set up, or whose chat is being created,
@@ -607,6 +601,36 @@
 	});
 	const gitUiVisible = $derived(!!activeTab && shouldShowHeaderGitActions(headerGitInput));
 
+	// The desktop chat has no bar: see chat-frame.svelte.ts. The phone width, and
+	// pages that still want one, keep theirs.
+	const framed = $derived(!header && !phoneLayout.active && showChatSurface);
+	/** Height of the desktop window's header bar over the chat; 0 in a browser and in fullscreen. */
+	let headerBar = $state(0);
+	let titleInView = $state(false);
+	let transcriptScrolled = $state(false);
+	const corner = $derived(cornerGeometry({ width: chatColumnWidth, bar: headerBar,
+		git: !!activeProject && !activeIsSubagent && $gitStatus?.is_git_repo !== false }));
+	const place = $derived<ChatPlace>({
+		sessionId: activeSessionId,
+		title: headerTitle,
+		// Another worker's project may not be one of this worker's own.
+		project: headerProjectName ?? activeSessionRow?.project_name ?? null,
+		branch: activeWorktreeBranch ?? (gitUiVisible ? $gitStatus?.current_branch ?? null : null),
+		worker: activeIsRemote ? workerDisplayName(activeSessionRow?.device_name ?? $activeSession.ownerDeviceName, 'another worker') : null
+	});
+	const frame: ChatFrame = {
+		get active() { return framed; },
+		get place() { return place; },
+		get topRoom() { return corner.topRoom; },
+		get cornerRoom() { return corner.cornerRoom; },
+		get tight() { return corner.tight; },
+		get titleInView() { return titleInView; },
+		set titleInView(value) { titleInView = value; },
+		get scrolled() { return transcriptScrolled; },
+		set scrolled(value) { transcriptScrolled = value; }
+	};
+	setContext(CHAT_FRAME, frame);
+
 	function gitPollNow() {
 		// Skip polling while a commit/push/PR/pull operation is in progress
 		// (those make their own calls and would saturate the 6-connection pool),
@@ -704,6 +728,25 @@
 			scheduleGitPoll();
 		});
 	});
+
+	// While Changes is open beside a chat at work, each finished step may have
+	// written a file: read the list again, at most every two seconds. The end of
+	// the work reads it once more, below.
+	const CHANGES_READ_MS = 2_000;
+	let changesRead: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		void activeTab?.messages.length;
+		if (activeSidePanel.active !== 'changes' || !gitCheckoutBusy) {
+			clearTimeout(changesRead);
+			changesRead = undefined;
+			return;
+		}
+		changesRead ??= setTimeout(() => {
+			changesRead = undefined;
+			void git.refreshChangedFiles();
+		}, CHANGES_READ_MS);
+	});
+	onDestroy(() => clearTimeout(changesRead));
 
 	// Re-read owner status when the active chat's work ends. These fields also
 	// clear on navigation, so this is only a refresh hint, not proof of an idle
@@ -1027,10 +1070,10 @@
 </script>
 
 <!--
-	Header actions are declared once and rendered by whichever bar is on screen:
-	the desktop StudioTopBar, or the shell's own `header` snippet (the mobile
-	app's AppTopBar). The git cluster is the existing GitHeaderActions
-	instance with its existing handlers. Chat export lives in the title's
+	Header actions are declared once and rendered where the window has room for
+	them: the desktop chat's own corner, the bar at phone width, or the shell's
+	`header` snippet (the mobile app's AppTopBar). The git cluster is one
+	GitHeaderActions with its handlers. Chat export lives in the title's
 	chat actions menu (SessionTitleMenu), not here.
 -->
 
@@ -1066,7 +1109,7 @@
 	{/if}
 {/snippet}
 
-<div class="main-panel" class:no-bar={!header && hideTopBar}>
+<div class="main-panel" class:no-bar={!header && hideTopBar} class:narrow={!!header || phoneLayout.active}>
 	{#if header}
 		<!-- The mobile shell owns its header: one bar with these actions on its right. -->
 		{@render header({
@@ -1076,9 +1119,9 @@
 			headerActions,
 			subagentChat: activeIsSubagent
 		})}
-	{:else if !hideTopBar}
-		<!-- Desktop: one bar for the whole main panel — sidebar toggle,
-		     breadcrumbs, and the action cluster. -->
+	{:else if !hideTopBar && !framed}
+		<!-- Phone width, and pages without a head of their own: one bar with the
+		     sidebar toggle, the title and the action cluster. -->
 		<StudioTopBar
 			projectLabel={crumbProject}
 			title={crumbTitle}
@@ -1094,7 +1137,12 @@
 		</StudioTopBar>
 	{/if}
 
-	<div class="main-content" bind:this={contentEl}>
+	<div class="main-content" class:framed bind:this={contentEl} style:--chat-top-room={framed ? `${corner.topRoom}px` : undefined}>
+		<!-- The desktop window's header bar over the chat and what opens beside it: it
+		     drags the window and holds nothing but the window's own buttons. Controls
+		     start below it, so none is mistaken for closing the app. First, because
+		     of two window regions the later one wins (app.css). -->
+		{#if framed}<div class="edge-drag" aria-hidden="true" bind:clientHeight={headerBar}></div>{/if}
 		<div class="main-surface" inert={!!activeSidePanel.active && (activeSidePanel.expanded || panelOverlay)} bind:clientWidth={chatColumnWidth}>
 		<!--
 			One mount site for the chat, whether it is the default landing (no
@@ -1116,6 +1164,7 @@
 					bind:mirrorSyncPending={chatMirrorSyncPending}
 				/>
 				</div>
+				{#if framed}<ChatEdge {frame} titled={!onEmptyNewChat && !!headerTitle} />{/if}
 			</div>
 		{/if}
 		{#if $activeView}
@@ -1165,6 +1214,14 @@
 			{/each}
 		{/if}
 		</div>
+		{#if framed}
+			<!-- Not in the chat's own column: its panel may be wider than that is
+			     beside an open side view. -->
+			<div class="chat-corner" inert={!!shownPanel && (activeSidePanel.expanded || panelOverlay)}
+				style:right={`calc(100% - ${chatColumnWidth}px + 16px)`} style:--git-shift={`${Math.max(0, 432 - chatColumnWidth)}px`} style:--pill-room={corner.cornerRoom ? `${PILL_ROOM}px` : undefined}>
+				{@render headerActions()}
+			</div>
+		{/if}
 		{#if shownPanel}
 			<!-- On the phone the panel is a Back step of the chat it covers: one per chat. -->
 			{#key platform.isMobile ? panelScope : null}
@@ -1177,6 +1234,8 @@
 				{#key `${panelScope}:${shownPanel}`}
 					{#if shownPanel === 'computer' && activeTab?.sessionId}
 						<ComputerUsePanel sessionId={activeTab.sessionId} {panelActions} />
+					{:else if shownPanel === 'tasks' && activeTab?.sessionId}
+						<div class="tasks-view"><RunningTasksList sessionId={activeTab.sessionId} variant="page" beside onClose={closeSidePanel} /></div>
 					{:else if shownPanel === 'browser' && activeTab?.sessionId}
 						<LazyPanel handle={BrowserSidePanel} props={{ sessionId: activeTab.sessionId, embedded: true, panelActions }} label="the live browser" fallbackActions={panelActions} />
 					{:else if shownPanel === 'terminal' && activeTab?.sessionId}
@@ -1196,8 +1255,10 @@
 			{/key}
 		{/if}
 		<!-- Every notification draws here (#1823): under the header, centred on
-		     the chat column (not the side panel), outside the inert surface. -->
-		<NotificationDock span={chatColumnWidth} />
+		     the chat column (not the side panel), outside the inert surface. The
+		     phone's home has its own dock: under it, this one would draw each
+		     notice a second time, out of sight. -->
+		{#if !navigationOverlayOpen}<NotificationDock span={chatColumnWidth} />{/if}
 	</div>
 </div>
 
@@ -1218,6 +1279,19 @@
 		overflow: hidden;
 		background: var(--background);
 	}
+
+	/* The Git pill, over the chat's top right; in the desktop app under the window's
+	   header bar, on one line with the small title and the project names. */
+	.chat-corner { --pill-top: 14px; position: absolute; top: var(--pill-top); z-index: 15; -webkit-app-region: no-drag; app-region: no-drag; }
+	.chat-corner:has(:global(.git-panel)) { z-index: 160; }
+	:global(html.desktop:not(.desktop-fullscreen)) .chat-corner { --pill-top: calc(var(--desktop-overlay-top) + 4px); }
+	.edge-drag { display: none; }
+	:global(html.desktop:not(.desktop-fullscreen)) .edge-drag { display: block; position: absolute; inset: 0 0 auto; height: var(--desktop-overlay-top); pointer-events: none; -webkit-app-region: drag; app-region: drag; }
+	/* A floating chat list lies over it but comes before it in the document (app.css). */
+	:global(html.desktop .app-body:has(> .sidebar-slot.floating:not(.tucked))) .edge-drag { -webkit-app-region: no-drag; app-region: no-drag; }
+	/* What lies on the chat's top edge keeps its line. */
+	.main-content.framed { --dock-top: var(--chat-top-room); }
+	.tasks-view { height: 100%; overflow-y: auto; }
 
 	.git-actions-host {
 		position: relative;
@@ -1248,6 +1322,12 @@
 		min-height: 0;
 		overflow: hidden;
 	}
+
+	/* A narrow page starts right under the header with a field or a button: the
+	   docked voice island gets a line of its own above it. */
+	.feature-panel { box-sizing: border-box; transition: padding-top var(--dur-move) var(--spring-move); }
+	.narrow .main-content:has(> :global(.notification-dock .island)) .feature-panel { padding-top: 56px; }
+	@media (prefers-reduced-motion: reduce) { .feature-panel { transition: none; } }
 
 	/* Kept-alive but off-screen panel: no layout, no paint, not focusable. */
 	.feature-panel.is-inactive {

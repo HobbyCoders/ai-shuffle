@@ -36,3 +36,6 @@ export function providerLine(item: ProviderUpdate): string {
 export function providerNames(items: ProviderUpdate[]): string {
 	return new Intl.ListFormat('en').format([...new Set(items.map((item) => item.name))]);
 }
+
+/** Whether a click would start this one: found, or tried and still behind. */
+export const outstanding = (item: ProviderUpdate) => item.state === 'available' || item.state === 'failed';

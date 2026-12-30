@@ -415,9 +415,24 @@ In the replay, each run of consecutive `assistant.text_delta` (or `assistant.thi
 
 When `from_seq` is `0` and the conversation has been compacted, the replay skips the compacted part, except for its durable `system.compaction_boundary` audit records. Those arrive first with their original `id`, sequence and timestamp. Then one synthetic `event: system.compaction_boundary` frame (no `id`; `data.elidedEvents` counts the skipped prefix) precedes the events from the first turn kept after compaction. A reconnect with `from_seq` above `0` replays from that point and never skips. Add `full=1` to a load from `0` to get every event, whether or not the conversation was compacted.
 
-With `from_seq=0&tail=1`, a long chat opens at its newest turns: about 30, or fewer when they are large. The newest turn always arrives whole, and so does every turn that still has a running task or an unanswered question or permission request. The stream then starts with one `event: window_start` frame (`{"seq": S, "launches": [...]}`, no `id`): the replay starts at event `S`, and older events exist before it. `launches` holds the older events that started other chats and agents, which can still be working. To show the older turns, request `from_seq=0&full=1` and build the transcript from that replay. Do not join separately built parts, because a later event can change an older turn. Without a `window_start` frame, the replay is the whole transcript, also when the conversation was compacted. This happens for shorter chats and for chats whose open turns reach too far back. A reconnect with `from_seq` above `0` ignores `tail`.
+With `from_seq=0&tail=1`, a long chat opens at its newest turns: about 30, or fewer when they are large. The newest turn always arrives whole, and so does every turn that still has a running task or an unanswered question or permission request. The stream then starts with one `event: window_start` frame (`{"seq": S, "launches": [...]}`, no `id`): the replay starts at event `S`, and older events exist before it. `launches` holds the older events that started other chats and agents, which can still be working. To show older turns, read them page by page from `/events/earlier` (below), or request `from_seq=0&full=1` for all of them. Build the transcript again from the page's events followed by the ones you already have. Do not join separately built parts, because a later event can change an older turn. Without a `window_start` frame, the replay is the whole transcript, also when the conversation was compacted. This happens for shorter chats and for chats whose open turns reach too far back. A reconnect with `from_seq` above `0` ignores `tail`.
 
-After the replay, the stream sends one `event: caught_up` frame (`{"seq": N}`, no `id`). Idle streams send `: keepalive` comment lines.
+After the replay, the stream sends one `event: caught_up` frame (`{"seq": N}`, no `id`). When many events arrive at once later, for example after another worker was away, they come between an `event: catching_up` frame and another `caught_up`, so that a client can show them in one step. Idle streams send `: keepalive` comment lines.
+
+### GET /api/v1/sessions/{session_id}/events/earlier
+
+Read the turns before the ones you hold, one page at a time. Use it after a load with `tail=1`.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `before` | integer | The first event you hold: `seq` from `window_start`, or `start` from the page before. Required |
+| `turns` | integer | Turns per page, `1` to `120` (default: about 30, or fewer when they are large) |
+
+```json
+{"start": 1204, "epoch": "...", "launches": [], "events": [{"type": "turn.started", "seq": 1204, "...": "..."}]}
+```
+
+`events` are the same events, in the same order, as a `full=1` replay sends for that range. `start` is the `before` of the next page, or `null` when nothing older is left. `launches` holds the older events that started other chats and agents before `start`. `epoch` names the log, like the `X-Log-Epoch` header of the event stream: when it differs from the one your stream gave you, load the chat again. The answer is `409` when the log is replaced during the read.
 
 ### GET /api/v1/sessions/{session_id}/live
 
@@ -683,7 +698,7 @@ In a worker network, this is shared sidebar state, not an execution command. Any
 
 Older clients may still send `"archived": true`; this means ordinary Settle, even when the execution owner is offline. `"archived": false` uses the explicit `is_active` value and does not restore old work or clear Stop. The legacy metadata query `status=archived` also means ordinary Settle. Signed legacy catalog updates and full snapshots are normalized on upgraded peers; an older server may still display its own archive UI until it upgrades.
 
-There is no Archived settings page, Restore bar, Archive hover action or bulk Archive action. Desktop and the real mobile shell show former archived conversations in bounded Settled history and search. On touch, a left swipe settles a row or brings it back to Active (in the phone app a "Chat settled" notice offers **Undo**), and a right swipe opens the snooze picker for that row (see Snooze below): it moves to **Snoozed** once you pick a time, and stays where it was if you close the picker. Holding a row in Needs you or Active lifts it: drag it to move it among its project's chats, or let go in place to start selecting (in the phone app this also opens the chat's actions).
+There is no Archived settings page, Restore bar, Archive hover action or bulk Archive action. Desktop and the real mobile shell show former archived conversations in bounded Settled history and search. On touch, a left swipe settles a row or brings it back to Active, and a right swipe opens the snooze picker for that row (see Snooze below): it moves to **Snoozed** once you pick a time, and stays where it was if you close the picker. Holding a row in Needs you or Active lifts it: drag it to move it among its project's chats, or let go in place to start selecting (in the phone app this also opens the chat's actions).
 
 Row swipes are judged where you lift, not at the last move the page received. Drag past 40% of the row (capped at 160px), or move at least 60px horizontally from the press and lift within 350ms. That short-swipe route includes brisk drags and counts any pause before moving; returning below 60px before lifting cancels it. The existing speed-based flick route also remains available for later flicks, but a short flick after a pause longer than 350ms can still cancel when a busy page misses its speed samples. The first decisive move locks the axis: a horizontal lock stays horizontal even if you lift diagonally, while a vertical start stays with list scrolling even if it ends horizontally. Only when no decisive move arrived does the lift choose the axis; horizontal displacement must then exceed vertical displacement.
 
@@ -814,7 +829,7 @@ Cancel a swarm and its unfinished tasks. Returns `{"swarm": {...}}`, `404` for a
 
 When an agent asks for access to a folder on this worker, a machine over SSH, or an HTTPS API service, the owner answers here. Access is temporary, lasts until it expires or the worker restarts, and each write, command or state-changing API request the agent attempts needs a separate approval (unless the session is in Bypass).
 
-**Auth:** Owner only, and only from the desktop app window, the Android app signed in to the worker's HobbyCoders account, or a browser on the same machine using `localhost`, for a native worker that runs without Docker and without the desktop app. Other connections get `403`, including plain `http://` LAN addresses and `X-Forwarded-Proto` headers sent to port 8000 (see [Remote access](/docs/getting-started/remote-access#vault-details)). Refused (`403`) for agent previews.
+**Auth:** Owner only, and only from the desktop app window, the Android app signed in to the worker's HobbyCoders account, a browser at the worker's remote access address that signed in with that account and was approved, or a browser on the same machine using `localhost`, for a native worker that runs without Docker and without the desktop app. Other connections get `403`, including plain `http://` LAN addresses and `X-Forwarded-Proto` headers sent to port 8000 (see [Remote access](/docs/getting-started/remote-access#vault-details)). Refused (`403`) for agent previews.
 
 ### GET /api/v1/vault/sessions/{session_id}
 
@@ -1113,9 +1128,11 @@ Create a session without a first message. The composer's call button uses it: it
 
 **Auth:** Required
 
-All fields are optional. `project_id` or `project_v2_id` (not both) files the session under a project; with neither it is projectless. `mode` is `code` (default) or `chat`; `voice` is refused with 400. `worktree_id` runs the session in an existing worktree of `project_id`. `overrides` takes the same `model`, `effort`, `permission_mode`, `context_window`, `fast`, `speed` and `workspace_project_ids` as a query and stores them as the session's run settings. Agent rules match `with-worktree` below.
+All fields are optional. `project_id` or `project_v2_id` (not both) files the session under a project; with neither it is projectless. `mode` is `code` (default) or `chat`; `voice` is refused with 400. `worktree_id` runs the session in an existing worktree of `project_id`. `overrides` takes the same `model`, `effort`, `permission_mode`, `context_window`, `fast`, `speed` and `workspace_project_ids` as a query and stores them as the session's run settings. `away_mode` (`true` or `false`; anything else is refused) creates the session with Away on (questions get their recommended answer, approval requests are declined); the reply's `away_mode` says whether it is on, and is `false` when the device that runs the session needs an update to take it. Agent rules match `with-worktree` below.
 
 `target_instance_id` (a device `id` from `GET /api/v1/cluster/installs`) creates the session on that device, which then runs it, as a first message with a device pick does. This install keeps a read-only copy. A call on it still runs here: see [Calling a chat another worker runs](/docs/features/voice#calling-a-chat-another-worker-runs). It returns `409` when the device is unknown, offline, awaiting approval or does not have the project checked out, and when the device does not accept the session; nothing is left behind in that case. If the device was reached but did not answer, even when asked a second time, it returns `409` and keeps the read-only copy here, since the device may have created the session. If the session does not respond, delete it and start a new one. It cannot be combined with `worktree_id` (`400`).
+
+A refusal adds `"not_created": true` next to `detail` when no session was made, here and for `with-worktree`. Without it the session may exist, as in the last case above.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/sessions \
@@ -1128,7 +1145,7 @@ curl -X POST http://localhost:8000/api/v1/sessions \
   }'
 ```
 
-Returns `{"session_id": "...", "mode": "code"}`.
+Returns `{"session_id": "...", "mode": "code", "away_mode": false}`.
 
 ## Worktree Sessions
 
@@ -1138,7 +1155,7 @@ Create a session linked to a git worktree for isolated development.
 
 **Auth:** Required
 
-For an API key with assigned agents, `profile_id` must be one of them (403 otherwise). When it is omitted the key's only agent is used, or 400 if it has several; the project's default agent is not used. With a `prompt`, `overrides` apply to the first turn; without one they are stored as the session's run settings.
+For an API key with assigned agents, `profile_id` must be one of them (403 otherwise). When it is omitted the key's only agent is used, or 400 if it has several; the project's default agent is not used. With a `prompt`, `overrides` apply to the first turn; without one they are stored as the session's run settings. `away_mode` works as in `POST /api/v1/sessions` above.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/sessions/with-worktree \

@@ -232,4 +232,59 @@ class DeviceToolsRuntimeTest {
             assertNull(field("server").get(null))
         }
     }
+    private fun pick(picked: Boolean) = field("picked").setBoolean(null, picked)
+
+    /** A new phone with two workers: only the one its owner picks may be asked, and its answer stays on screen. */
+    @Test fun pickingAWorkerAsksOnceAndKeepsItsAnswer() = runBlocking {
+        val other = target.copy(id = "other", name = "Other")
+        val code = "Waiting for approval. Code: K7M-4PX."
+        val calls = mutableListOf<Boolean>()
+        suspend fun refused(server: Server) = DeviceToolsRuntime.announce(server) { background ->
+            calls += background
+            throw ToolsAuthorizationRevoked(if (background) "Waiting for worker confirmation." else code)
+        }
+        // Nobody picked this one: no reason to show, and nothing was asked.
+        assertFalse(refused(target))
+        assertNull(DeviceToolsRuntime.refusal.value)
+        pick(true)
+        assertFalse(refused(other))
+        assertEquals("other" to code, DeviceToolsRuntime.refusal.value)
+        assertEquals("authorization_revoked", DeviceToolsRuntime.availability.value)
+        // Back on this screen after comparing the code: the automatic call does not hide it.
+        assertFalse(refused(other))
+        assertEquals("other" to code, DeviceToolsRuntime.refusal.value)
+        assertEquals(listOf(true, false, true), calls)
+        // Allowed: the automatic call is enough.
+        assertTrue(DeviceToolsRuntime.announce(other) { calls += it })
+        assertNull(DeviceToolsRuntime.refusal.value)
+        assertEquals(true, calls.last())
+    }
+
+    @Test fun aWorkerPickedDuringAnAutomaticCallIsStillAsked() = runBlocking {
+        val calls = mutableListOf<Boolean>()
+        assertFalse(DeviceToolsRuntime.announce(target) { background ->
+            calls += background
+            if (background) pick(true)
+            throw ToolsAuthorizationRevoked("Other phones are waiting.")
+        })
+        assertEquals(listOf(true, false), calls)
+        assertEquals("Other phones are waiting.", DeviceToolsRuntime.refusal.value?.second)
+    }
+
+    @Test fun aPickedWorkerThatIsOfflineIsAskedWhenItAnswers() = runBlocking {
+        val calls = mutableListOf<Boolean>()
+        pick(true)
+        try { DeviceToolsRuntime.announce(target) { calls += it; throw IOException("offline") }; fail("Offline") } catch (_: IOException) { }
+        assertTrue(DeviceToolsRuntime.announce(target) { calls += it })
+        assertTrue(DeviceToolsRuntime.announce(target) { calls += it })
+        assertEquals(listOf(false, false, true), calls)
+    }
+
+    @Test fun signingOutForgetsTheAnswer() = runBlocking {
+        pick(true)
+        DeviceToolsRuntime.announce(target) { throw ToolsAuthorizationRevoked("Denied.") }
+        DeviceToolsRuntime.stop()
+        assertNull(DeviceToolsRuntime.refusal.value)
+        assertEquals("signed_out", DeviceToolsRuntime.availability.value)
+    }
 }

@@ -164,6 +164,32 @@ describe('ModelPickerPanel', () => {
 		expect(row?.dataset.value).toBe(options[1].value);
 	});
 
+	it('shows the row Enter will choose as a sheet is searched, and leaves the desktop list alone', async () => {
+		const shown = vi.fn();
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = function (this: HTMLElement, how) { shown(this.dataset.value, how); };
+		const type = async (query: string) => {
+			await fireEvent.input(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: query } });
+			await tick();
+		};
+		try {
+			const props = { ...buildModelPickerCatalog(), value: 'opus', onSelect: vi.fn() };
+			const view = render(ModelPickerPanel, { props: { ...props, sheet: true } });
+			await tick();
+			expect(shown).not.toHaveBeenCalled();
+			await type('gpt');
+			expect(shown.mock.calls).toEqual([['prov:openai:gpt-6-astra', { block: 'nearest' }]]);
+			expect(document.querySelector<HTMLElement>('.mpp-row.highlighted')!.dataset.value).toBe('prov:openai:gpt-6-astra');
+			await type('');
+			expect(shown).toHaveBeenCalledTimes(1);
+			view.unmount();
+			render(ModelPickerPanel, { props });
+			await type('gpt');
+			expect(shown).toHaveBeenCalledTimes(1);
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
+	});
 	it('names the plain rows too, and arrows on from an empty choice (#1220)', async () => {
 		render(ModelPickerPanel, { props: {
 			groups, options, value: '', onSelect: vi.fn(),

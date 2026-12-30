@@ -33,16 +33,27 @@ export type ViewType =
 	| 'terminal';
 
 /** `board` is the retired Chats board: MainPanel renders the chat surface for it. */
+/** Whether a full page (Settings, Notes…) is in the main card instead of a chat. */
 export function viewOwnsPanel(type: ViewType | null | undefined): boolean {
 	return !!type && type !== 'session' && type !== 'board';
 }
 
-/** Title used before a destination's lazy panel has claimed its slot. */
-export const viewPanelTitles: Record<Exclude<ViewType, 'session' | 'board'>, string> = {
-	build: 'Agents', profile: 'Agents', settings: 'Settings', project: 'Projects',
-	'file-browser': 'Files', plugins: 'Settings', mcp: 'Settings', hooks: 'Settings',
-	automations: 'Automations', notes: 'Notes', prs: 'Pull requests', stats: 'Stats',
-	docs: 'Docs', terminal: 'Terminal'
+/** What a page is called wherever the app names it. */
+export const VIEW_TITLES: Partial<Record<ViewType, string>> = {
+	settings: 'Settings',
+	build: 'Agents',
+	profile: 'Agents',
+	project: 'Projects',
+	'file-browser': 'Files',
+	plugins: 'Plugins',
+	mcp: 'MCP Servers',
+	notes: 'Notes',
+	automations: 'Automations',
+	hooks: 'Hooks',
+	prs: 'Pull requests',
+	stats: 'Stats',
+	docs: 'Docs',
+	terminal: 'Terminal'
 };
 
 export interface ActiveView {
@@ -71,12 +82,15 @@ interface LayoutState {
 // ============================================
 
 const STORAGE_KEY = 'ai-shuffle-layout';
-// The sidebar is an icon rail plus the session column; below 280px the
-// column beside a 56px rail is too narrow for a two-line row.
-const DEFAULT_SIDEBAR_WIDTH = 320;
+// Below 280px the column is too narrow for a two-line row.
+const DEFAULT_SIDEBAR_WIDTH = 384;
 const MIN_SIDEBAR_WIDTH = 280;
 const MAX_SIDEBAR_WIDTH = 440;
 const clampSidebarWidth = (width: number) => Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, width));
+/** The default while an icon rail took 56px of it. It was saved with every
+ *  collapse, so it says nothing about what the owner wants. */
+const OLD_DEFAULT_WIDTH = 320;
+const savedWidth = (width: number) => clampSidebarWidth(width === OLD_DEFAULT_WIDTH ? DEFAULT_SIDEBAR_WIDTH : width);
 
 // ============================================
 // Persistence
@@ -154,7 +168,7 @@ let _state = $state<LayoutState>({
 	sidebarCollapsed: persisted?.sidebarCollapsed ?? false,
 	activeView: persisted?.activeView ?? null,
 	sidebarOverlay: false,
-	sidebarWidth: clampSidebarWidth((browser && Number(localStorage.getItem('sidebar-width'))) || persisted?.sidebarWidth || DEFAULT_SIDEBAR_WIDTH)
+	sidebarWidth: savedWidth((browser && Number(localStorage.getItem('sidebar-width'))) || persisted?.sidebarWidth || DEFAULT_SIDEBAR_WIDTH)
 });
 
 // ============================================
@@ -283,7 +297,7 @@ preferenceSync.register('layout', {
   const raw = (value ?? {}) as Partial<LayoutState>;
   savedSidebarCollapsed = typeof raw.sidebarCollapsed === 'boolean' ? raw.sidebarCollapsed : false;
   const sidebarWidth = typeof raw.sidebarWidth === 'number' && Number.isFinite(raw.sidebarWidth)
-   ? Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, raw.sidebarWidth)) : DEFAULT_SIDEBAR_WIDTH;
+   ? savedWidth(raw.sidebarWidth) : DEFAULT_SIDEBAR_WIDTH;
   _state = { ..._state, sidebarWidth, sidebarCollapsed: _state.sidebarOverlay ? _state.sidebarCollapsed : savedSidebarCollapsed };
   _notifyAndPersist();
  }

@@ -220,6 +220,10 @@ async function paired(width, peer, host, { localFirst = false, offline = false, 
 	return { page, refresh, commands, chat, local, peerStop, hostStop, release };
 }
 
+// The finished bar, or the panel's own heading, names the computer that stopped.
+const stoppedOn = (page, name) => page.locator('aside.stopped, .summary:has(h2:text-matches("stopped|ended"))')
+	.filter({ has: page.locator(`h3[aria-label="${name}"]`) }).first();
+
 // Moving the dock for another panel is not a handoff. A later status
 // refresh must not start a fresh 600 ms lockout on either Stop.
 const dropped = [];
@@ -342,14 +346,14 @@ console.log('ok  first click and Enter after sidebar, side panel and window chan
 const prefix = 'Shared desktop display name '.repeat(5);
 // The viewport stays desktop-sized even when the sidebar and a tool leave
 // one very narrow chat column. Measure the actual dock, including its gutters.
-for (const width of [162, 160, 206, 300, 480, 640]) {
-	const viewport = width === 162 ? 860 : width + 640;
+for (const width of [220, 160, 206, 300, 480, 640]) {
+	const viewport = width === 220 ? 860 : width + 640;
 	const { page, chat, local, refresh, peerStop, hostStop } = await paired(viewport, prefix + 'A', prefix + 'B');
 	await peerStop.waitFor();
 	await page.routeWebSocket('**/api/**', () => {});
 	await page.evaluate(w => {
 		window.__dock.setSidebar(true);
-		window.__dock.openPanel('browser', false, w === 162 ? 420 : 320);
+		window.__dock.openPanel('browser', false, w === 220 ? 420 : 320);
 	}, width);
 	await page.getByRole('button', { name: 'Close side panel' }).waitFor();
 	await page.waitForFunction(w => document.querySelector('.notification-dock')?.clientWidth === w, width);
@@ -365,13 +369,18 @@ for (const width of [162, 160, 206, 300, 480, 640]) {
 			const stops = await page.locator('.cu-stop').evaluateAll(buttons => buttons.map(button => {
 				const card = button.closest('aside');
 				const b = card.getBoundingClientRect(), s = button.getBoundingClientRect();
-				const escapes = [...card.querySelectorAll('*')].filter(el => [...el.getClientRects()].some(r =>
+				// The dots are a film strip, clipped to its own box.
+					const escapes = [...card.querySelectorAll(':not(canvas)')].filter(el => [...el.getClientRects()].some(r =>
 					r.left < b.left || r.top < b.top || r.right > b.right || r.bottom > b.bottom ||
-					(el !== button && !button.contains(el) && r.right > s.left && r.left < s.right && r.bottom > s.top && r.top < s.bottom)
+					(!el.contains(button) && !button.contains(el) && r.right > s.left && r.left < s.right && r.bottom > s.top && r.top < s.bottom)
 				));
 				if (escapes.length) throw new Error('Escaped block or covered Stop: ' + escapes.map(el => el.className));
 				for (const el of card.querySelectorAll('.cu-mode, .cu-hint, .worker-heading, button')) {
-					if (!el.clientWidth || !el.clientHeight || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) throw new Error('Clipped: ' + el.className);
+						// Words for a screen reader, and the fold button where the bar has no room for it.
+						if (getComputedStyle(el).clipPath !== 'none' || (el.matches('.cu-mark') && b.width <= 240)) continue;
+					// Beside a very long name the hint ends in an ellipsis; its title has it all.
+					const cut = el.scrollWidth > el.clientWidth && !(el.matches('.cu-hint') && el.title === el.textContent);
+					if (!el.clientWidth || !el.clientHeight || el.scrollHeight > el.clientHeight || cut) throw new Error('Clipped: ' + el.className);
 				}
 				if (!button.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2))) throw new Error('Stop covered');
 				return s.toJSON();
@@ -466,7 +475,7 @@ for (const panel of [false, true]) {
 				await press();
 				assert.deepEqual(await survivor.boundingBox(), before);
 			}
-			await page.getByText(`Stopped on ${upper ? 'Desk' : 'Laptop'}`).waitFor();
+			await stoppedOn(page, upper ? 'Desk' : 'Laptop').waitFor();
 			assert.deepEqual(commands, [[upper ? 'example' : 'local', 'stop']]);
 			Object.assign(chat, { active: true, stop_reason: null });
 			Object.assign(local, { active: true, stop_reason: null });
@@ -478,7 +487,7 @@ for (const panel of [false, true]) {
 		if (keyboard) await hostStop.focus();
 		Object.assign(chat, { active: false, stop_reason: 'completed' });
 		await refresh();
-		await page.getByText('Stopped on Desk').waitFor();
+		await stoppedOn(page, 'Desk').waitFor();
 		assert.deepEqual(await hostStop.boundingBox(), box);
 		if (!panel) {
 			if (keyboard) await page.mouse.move(1, 1);
@@ -486,7 +495,7 @@ for (const panel of [false, true]) {
 			assert.deepEqual(await hostStop.boundingBox(), box, 'hover or focus keeps the slot');
 			await page.mouse.move(1, 1);
 			await hostStop.evaluate(el => el.blur());
-			await page.getByText('Stopped on Desk').waitFor({ state: 'detached' });
+			await stoppedOn(page, 'Desk').waitFor({ state: 'detached' });
 			commands.length = 0;
 			assert.equal(await hostStop.getAttribute('aria-disabled'), 'true');
 			await hostStop.press('Enter');
@@ -529,8 +538,8 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 			await page.evaluate(() => window.__dock.refresh());
 			assert.deepEqual(await stop.boundingBox(), box, `${mode}: Stop moved at ${width}px, ${zoom}x`);
 			assert.deepEqual(await banner.boundingBox(), initial);
-			const open = await banner.getByText('Show desktop').boundingBox();
-			assert.ok(open.x >= box.x + box.width || open.y >= box.y + box.height);
+			const open = await banner.getByRole('button', { name: 'Show desktop' }).boundingBox();
+			assert.ok(open.x + open.width <= box.x || open.x >= box.x + box.width || open.y >= box.y + box.height);
 			assert.ok(open.x + open.width <= initial.x + initial.width);
 		}
 		const response = page.waitForResponse('**/api/v1/computer-use/control', { timeout: 3000 });
@@ -539,6 +548,107 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 		await page.close();
 		console.log(`ok  computer use: banner Stop at ${width}px, ${zoom}x`);
 	}
+}
+
+// Two computers at once: nothing the upper one does may move the lower Stop.
+// Esc arms only while the agent borrows the mouse; a turn can end while folded.
+// Names: short, too long but unlike each other, and alike once shortened.
+for (const [width, zoom] of [[412, 1], [412, 2], [600, 2], [860, 1], [1440, 1]])
+for (const names of [{}, { worker: 'Office-A-Desktop-Upstairs', host: 'Laptop' },
+	{ worker: 'Shared desktop display A in the office', host: 'Shared desktop display B in the office' }]) {
+	const page = await browser.newPage({ viewport: { width: width / zoom, height: Math.floor(915 / zoom) }, deviceScaleFactor: zoom });
+	const status = { available: true, enabled: true, active: true, remote: true, mode: 'working', overlay_available: false };
+	const host = { ...status, remote: false, overlay_available: true, host_session_id: 'other', chat_title: 'Invoices' };
+	let fail = false;
+	await page.route(url => url.pathname === '/api/v1/computer-use/status', route =>
+		fail ? route.fulfill({ status: 503, json: {} })
+			: route.fulfill({ json: new URL(route.request().url()).searchParams.has('session_id') ? status : host }));
+	await page.goto(`${base}?sidebar=0&computer=1&${new URLSearchParams(names)}`);
+	const upper = page.getByLabel('Computer use controls', { exact: true });
+	const lower = page.getByLabel('Computer use on this host').getByRole('button');
+	await lower.waitFor();
+	await page.evaluate(() => document.fonts.ready);
+	const at = `${width}px, ${zoom}x, ${names.worker || 'Desk'}`;
+	const show = async changes => {
+		Object.assign(status, changes);
+		await page.evaluate(() => window.__dock.refresh());
+	};
+	const modes = async (where, own) => {
+		await show({ overlay_available: false });
+		const box = await lower.boundingBox(), mine = own && await own.boundingBox();
+		const still = async what => {
+			assert.deepEqual(await lower.boundingBox(), box, `${where}: ${what} moved the lower Stop at ${at}`);
+			if (own) assert.deepEqual(await own.boundingBox(), mine, `${where}: ${what} moved its own Stop at ${at}`);
+		};
+		for (const mode of ['waiting', 'borrowing', 'working', 'paused', 'foreground', 'working']) {
+			await show({ mode, escape_available: ['borrowing', 'foreground'].includes(mode), app: 'Long app name '.repeat(8) });
+			await still(mode);
+		}
+		await show({ overlay_available: true });
+		await still('the overlay coming back');
+		for (const on of [true, false]) {
+			await page.evaluate(on => window.__dock.setSound(on), on);
+			await page.waitForTimeout(50);
+			await still(`the sound button ${on ? 'appearing' : 'leaving'}`);
+		}
+		if (own) {
+			fail = true;
+			for (let i = 0; i < 4; i++) await show({});
+			await still('a lost connection');
+			fail = false;
+			await show({});
+		}
+		return box;
+	};
+	await modes('banner', upper.getByRole('button', { name: /^Stop/ }));
+	await page.evaluate(() => window.__dock.setSound(true));
+	await page.waitForTimeout(50);
+	assert.deepEqual(await upper.evaluate(bar => {
+		const edge = bar.getBoundingClientRect();
+		return [...bar.querySelectorAll('button')].filter(b => {
+			const r = b.getBoundingClientRect();
+			return r.width && (r.left < edge.left || r.right > edge.right || r.bottom > edge.bottom);
+		}).map(b => b.ariaLabel);
+	}), [], `the sound button fits at ${at}`);
+	await page.evaluate(() => window.__dock.setSound(false));
+	// The narrowest bar drops its dots, and folding with them.
+	const fold = upper.getByRole('button', { name: 'Hide computer use message' });
+	if (await fold.isVisible()) await fold.click();
+	else assert.ok(width / zoom < 240, `the bar folds at ${at}`);
+	const folded = await modes('folded', upper.getByRole('button', { name: /^Stop/ }));
+	if (width === 860) { // folded while wide, then squeezed by the sidebar and a panel
+		await page.evaluate(() => window.__dock.setSound(true));
+		await page.setViewportSize({ width: 190, height: 915 });
+		await page.waitForTimeout(50);
+		const boxes = () => upper.evaluate(bar => [bar, ...bar.querySelectorAll('button, .worker-heading')].map(b => {
+			const r = b.getBoundingClientRect();
+			return [r.left, r.top, r.right, r.bottom].map(Math.round);
+		}));
+		const [bar, ...parts] = await boxes();
+		assert.equal(parts.length, 4, 'the fold control, name, PC sound and Stop');
+		parts.forEach(([l, t, r, b], i) => {
+			assert.ok(r - l > 20 && b - t > 10 && l >= bar[0] && r <= bar[2] && b <= bar[3], `squeezed: part ${i} fits`);
+			parts.slice(i + 1).forEach(([l2, t2, r2, b2]) =>
+				assert.ok(r <= l2 || r2 <= l || b <= t2 || b2 <= t, `squeezed: part ${i} is covered`));
+		});
+		await page.evaluate(() => window.__dock.setSound(false));
+		await page.waitForTimeout(50);
+		assert.deepEqual((await boxes()).at(-1), parts.at(-1), 'squeezed: the sound button leaving moved Stop');
+		await page.setViewportSize({ width, height: 915 });
+		await page.waitForTimeout(50);
+	}
+	await show({ active: false, stop_reason: 'completed' });
+	await page.getByText('The turn ended').waitFor();
+	assert.deepEqual(await lower.boundingBox(), folded, `a folded bar's end moved the lower Stop at ${at}`);
+
+	await show({ active: true, stop_reason: null, mode: 'working' });
+	await page.evaluate(() => window.__dock.openPanel('computer'));
+	await page.getByRole('region', { name: 'Computer use', exact: true }).waitFor();
+	const inPanel = await modes('panel');
+	await show({ active: false, stop_reason: 'completed' });
+	assert.deepEqual(await lower.boundingBox(), inPanel, `the turn's end moved the panel's lower Stop at ${at}`);
+	await page.close();
+	console.log(`ok  computer use: two computers at ${at}`);
 }
 
 // Check actual hit targets (not just screenshots), including both banner slots.
@@ -672,7 +782,7 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 		previous = box;
 		const local = await host.boundingBox();
 		const remote = await panel.locator('.mode').boundingBox();
-		assert.ok(local.y >= remote.y + remote.height && remote.y >= target.y + target.height);
+		assert.ok(local.y >= remote.y + remote.height && target.y >= local.y + local.height);
 		assert.match(await host.innerText(), hostMode === 'paused' ? /paused/ : /Working/);
 		assert.match(await panel.locator('.mode').innerText(), mode === 'paused' ? /paused/ : /Working/);
 		const peerRequest = page.waitForRequest('**/api/v1/computer-use/control');

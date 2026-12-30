@@ -4,7 +4,7 @@ import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { activeSession } from '$lib/stores/active-session';
 import { appMode, type SessionMode } from '$lib/stores/sessionMode.svelte';
-import ControlsDock from './ControlsDock.svelte';
+import ComposerControls from '../../test-stubs/ComposerControls.svelte';
 import { type VoiceSessionConfig } from '$lib/api/voice';
 import { resourceSync } from '$lib/services/resource-sync';
 import '../../test-stubs/composer-dom';
@@ -58,11 +58,7 @@ afterEach(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 function renderDock(props: Record<string, unknown> = {}) {
-	return render(ControlsDock, {
-		props: {
-			...props
-		}
-	});
+	return render(ComposerControls, { props });
 }
 
 describe('ControlsDock split controls', () => {
@@ -92,11 +88,11 @@ describe('ControlsDock split controls', () => {
   expect(screen.getByRole('button', { name: 'Model: Opus' })).toBeTruthy();
   expect(screen.getByRole('listbox', { name: 'Model' })).toBeTruthy();
   resolveConfig({ model: 'gpt-realtime-2.1', voice: 'alloy', provider_id: 'voice-provider' });
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Model: GPT Realtime 2.1' }) as HTMLButtonElement).disabled).toBe(true));
+  await screen.findByRole('button', { name: 'Model: GPT Realtime 2.1, locked for this chat' });
   expect(screen.queryByRole('listbox', { name: 'Model' })).toBeNull();
   expect(get(activeSession).modelOverride).toBe('opus');
   activeSession.reconcileSessionMode([{ id: 'voice-binding', mode: 'code' }]);
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Model: Opus' }) as HTMLButtonElement).disabled).toBe(false));
+  await screen.findByRole('button', { name: 'Model: Opus' });
   request.mockRestore();
  });
  it('discards a pending voice config when switching sessions or leaving voice mode', async () => {
@@ -117,40 +113,39 @@ describe('ControlsDock split controls', () => {
   await screen.findByRole('button', { name: 'Model: Sonnet' });
   pending.get('/voice/sessions/voice-old/config')!({ model: 'gpt-live-1', voice: 'alloy', provider_id: null, options: { delegation_type: 'responses' } });
   await tick();
-  expect((screen.getByRole('button', { name: 'Model: Sonnet' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole('button', { name: 'Model: Sonnet' })).toBeTruthy();
   resourceSync.invalidate(['settings']);
   await waitFor(() => expect(request.mock.calls.filter(([path]) => path.endsWith('/config')).length).toBe(3));
   activeSession.reconcileSessionMode([{ id: 'voice-new', mode: 'chat' }]);
   await tick();
   pending.get('/voice/sessions/voice-new/config')!({ model: 'gpt-realtime-2.1', voice: 'alloy', provider_id: null });
   await tick();
-  expect((screen.getByRole('button', { name: 'Model: Sonnet' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole('button', { name: 'Model: Sonnet' })).toBeTruthy();
   expect(get(activeSession).modelOverride).toBe('sonnet');
   request.mockRestore();
  });
 
-	// #1526: the phone sheet closes its picker on a choice; the desktop does the
-	// same, and the context-window controls are in the panel when it reopens.
-	it('closes the model picker after a model is chosen, as on the phone, with context on reopen', async () => {
+	// #1526: the picker closes on a choice, and the context-window controls are in the panel when it reopens.
+	it('closes the model picker after a model is chosen, with context on reopen', async () => {
 		const registryGet = vi.spyOn(api, 'get').mockResolvedValue({ models: getModels(), providers: [], claude: { auth_kind: 'subscription', plan_type: null } });
 		await hydrateModelRegistry();
 		registryGet.mockRestore();
 		renderDock();
 
 		await fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
-		expect(screen.getByRole('dialog', { name: /choose model/i })).toBeTruthy();
+		expect(await screen.findByRole('dialog', { name: 'Model' })).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('option', { name: /opus/i }));
 		expect(get(activeSession).modelOverride).toBe('opus');
-		expect(screen.queryByRole('dialog', { name: /choose model/i })).toBeNull();
-		expect(document.activeElement).toBe(screen.getByRole('button', { name: /^model:/i }));
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull());
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /^model:/i })));
 
 		await fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
-		expect(screen.getByRole('radiogroup', { name: /context window/i })).toBeTruthy();
+		expect(await screen.findByRole('radiogroup', { name: /context window/i })).toBeTruthy();
 	});
 
 	// #1526: with no level pinned the slider rests on the model's default, so the
-	// chip and the card name that level.
+	// word and the bar name that level.
 	it('names the model-default effort level the slider marks while nothing is pinned', async () => {
 		const registryGet = vi.spyOn(api, 'get').mockResolvedValue({ models: getModels(), providers: [], claude: { auth_kind: 'subscription', plan_type: null } });
 		await hydrateModelRegistry();
@@ -163,7 +158,6 @@ describe('ControlsDock split controls', () => {
 		const chip = screen.getByRole('button', { name: /^effort:/i });
 		expect(chip.textContent?.trim()).toBe('Medium');
 		await fireEvent.click(chip);
-		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('Medium');
 		expect(screen.getByRole('slider', { name: /reasoning effort/i }).getAttribute('aria-valuetext')).toBe('Medium');
 
 		// A pinned level reads as just that level.
@@ -172,55 +166,46 @@ describe('ControlsDock split controls', () => {
 		expect(chip.textContent?.trim()).toBe('High');
 	});
 
-	it('closes the model picker when Tab moves focus out of it, leaving focus there (#1407)', async () => {
+	it('keeps Tab in the model picker, and Escape gives the focus back to its word (#1407)', async () => {
 		renderDock();
-		const chip = screen.getByRole('button', { name: /^model:/i });
-		await fireEvent.click(chip);
-		const dialog = screen.getByRole('dialog', { name: /choose model/i });
-		const search = screen.getByRole('textbox', { name: /search models/i });
-
-		// Within the popover, or back to its own chip: still open.
-		const star = dialog.querySelector<HTMLButtonElement>('.mpp-row button')!;
-		await fireEvent.focusOut(search, { relatedTarget: star });
-		await fireEvent.focusOut(search, { relatedTarget: chip });
-		// Focus going nowhere (a press on plain panel text) is not leaving.
-		await fireEvent.focusOut(search, { relatedTarget: null });
-		expect(screen.getByRole('dialog', { name: /choose model/i })).toBeTruthy();
-
-		// Shift+Tab past the chip to the next dock control: closed.
-		const other = screen.getByRole('button', { name: /^effort:/i });
-		other.focus();
-		await fireEvent.focusOut(chip, { relatedTarget: other });
-		expect(screen.queryByRole('dialog', { name: /choose model/i })).toBeNull();
-		expect(chip.getAttribute('aria-expanded')).toBe('false');
-		expect(document.activeElement).toBe(other);
+		const word = screen.getByRole('button', { name: /^model:/i });
+		await fireEvent.click(word);
+		const dialog = await screen.findByRole('dialog', { name: 'Model' });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: /search models/i })));
+		const stops = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"]), input')];
+		stops.at(-1)!.focus();
+		await fireEvent.keyDown(stops.at(-1)!, { key: 'Tab' });
+		expect(dialog.contains(document.activeElement)).toBe(true);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(word.getAttribute('aria-expanded')).toBe('false'));
+		await waitFor(() => expect(document.activeElement).toBe(word));
 	});
 
-	it('returns focus to the Tool access chip after an option is picked (#1415)', async () => {
+	it('returns focus to the Permission tile after an option is picked (#1415)', async () => {
 		renderDock();
 		const chip = screen.getByRole('button', { name: /^permission mode:/i });
 		chip.focus();
 		await fireEvent.click(chip);
-		const option = screen.getByRole('menuitemradio', { name: /bypass/i });
+		const option = await screen.findByRole('radio', { name: /bypass/i });
 		option.focus();
 		expect(document.activeElement).toBe(option);
 
 		await fireEvent.click(option);
 
-		await waitFor(() => expect(screen.queryByRole('menu', { name: /tool access/i })).toBeNull());
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Permission' })).toBeNull());
 		expect(get(activeSession).permissionModeOverride).toBe('bypassPermissions');
-		expect(document.activeElement).toBe(chip);
+		await waitFor(() => expect(document.activeElement).toBe(chip));
 	});
 
 	it('offers Ask, Accept Edits and Bypass without a project', async () => {
 		setLane('chat');
-		const { container } = renderDock();
+		renderDock();
 
 		// #641: a session without a project is a normal session, so it offers
 		// the same modes as a project session (Auto needs a model with it).
 		await fireEvent.click(screen.getByRole('button', { name: /^permission mode:/i }));
-		const menu = screen.getByRole('menu', { name: /tool access/i });
-		const items = [...menu.querySelectorAll('[role="menuitemradio"]')].map((el) => el.textContent ?? '');
+		const menu = await screen.findByRole('dialog', { name: 'Permission' });
+		const items = [...menu.querySelectorAll('.mcp-mode')].map((el) => el.textContent ?? '');
 		expect(items).toHaveLength(3);
 		expect(items.some((t) => /ask/i.test(t))).toBe(true);
 		expect(items.some((t) => /bypass/i.test(t))).toBe(true);
@@ -229,7 +214,7 @@ describe('ControlsDock split controls', () => {
 		// Everything else the chat composer keeps.
 		expect(screen.getByRole('button', { name: /^model:/i })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /^effort:/i })).toBeTruthy();
-		expect(container.querySelector('.usage-context-wrapper')).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^(Context and usage|Usage)/ })).toBeTruthy();
 	});
 
 	it('keeps an Accept Edits pick when the project is cleared (#641)', async () => {

@@ -1,15 +1,20 @@
 /**
- * ControlsDock — the usage popover re-reads the cached usage rows when the
- * session's own turn ends while it is open (provider quotas such as Codex
- * headers are captured from that turn's responses and are not broadcast).
+ * ControlsDock — the cached usage rows are re-read when the session's own
+ * turn ends while the usage panel is open (provider quotas such as Codex
+ * headers are captured from that turn's responses and are not broadcast), and
+ * with it closed too, for the status line warns about the plan.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import ControlsDock from './ControlsDock.svelte';
+import ComposerLine from './phone/ComposerLine.svelte';
+import type { ComposerUsageState } from './composer-shell';
 import '../../test-stubs/composer-dom';
 import { api, getUsageLimits } from '$lib/api/client';
 import { getModels, hydrateModelRegistry } from '$lib/constants/models';
+import { activeSession } from '$lib/stores/active-session';
+import { rateLimit } from '$lib/stores/rate-limit';
 
 const streaming = vi.hoisted(() => {
 	let value = false;
@@ -83,10 +88,10 @@ async function settle() {
 }
 
 describe('ControlsDock usage refresh at turn end', () => {
-	it('re-reads the cached rows (no forced refresh) when a turn ends with the popover open', async () => {
+	it('re-reads the cached rows (no forced refresh) when a turn ends with the panel open', async () => {
 		const view = render(ControlsDock, { props: {} });
 		await settle();
-		await fireEvent.click(view.container.querySelector('.usage-indicator')!);
+		view.component.setMobileSheet('usage');
 		await settle();
 		const before = vi.mocked(getUsageLimits).mock.calls.length;
 		streaming.set(true);
@@ -95,6 +100,76 @@ describe('ControlsDock usage refresh at turn end', () => {
 		streaming.set(false);
 		await settle();
 		expect(getUsageLimits).toHaveBeenCalledTimes(before + 1);
-		expect(getUsageLimits).toHaveBeenLastCalledWith(false);
+		expect(getUsageLimits).toHaveBeenLastCalledWith(false, true);
+	});
+});
+
+describe('the status line at turn end, with the usage panel closed', () => {
+	const PLAN = { id: 'codex', name: 'ChatGPT', provider_type: 'chatgpt', auth_mode: 'codex-oauth', auth_kind: 'subscription', plan_type: 'plus',
+		models: [{ id: 'gpt-6-sample', label: 'GPT Sample' }], default_model: 'gpt-6-sample' };
+	/** What the worker has saved for the plan, and every request for it. */
+	let left = 11;
+	let asked: string[] = [];
+
+	beforeEach(async () => {
+		rateLimit.__resetForTests();
+		const actual = await vi.importActual<typeof import('$lib/api/client')>('$lib/api/client');
+		vi.mocked(getUsageLimits).mockImplementation(actual.getUsageLimits);
+		left = 11;
+		asked = [];
+		vi.mocked(fetch).mockImplementation(async (input) => {
+			const url = String(input instanceof Request ? input.url : input);
+			if (!url.includes('/usage/limits')) return { ok: false, status: 404, headers: new Headers(), json: async () => ({}), text: async () => '' } as Response;
+			asked.push(url.replace(/^.*\/usage/, '/usage'));
+			return new Response(JSON.stringify({ ...snapshot, providers: [{ provider_id: 'codex', provider_type: 'chatgpt', provider_name: 'ChatGPT',
+				plan_type: 'plus', status: 'fresh', fetched_at: Date.now(), credits: null,
+				windows: [{ type: 'seven_day', utilization: 100 - left, resets_at: new Date(Date.now() + 9e7).toISOString() }] }] }),
+				{ status: 200, headers: { 'content-type': 'application/json' } });
+		});
+		const registryGet = vi.spyOn(api, 'get').mockResolvedValue({ models: getModels(), providers: [PLAN], claude: { auth_kind: 'subscription', plan_type: null } });
+		await hydrateModelRegistry();
+		registryGet.mockRestore();
+	});
+	afterEach(() => {
+		cleanup();
+		activeSession.setModelOverride(null);
+	});
+
+	async function open(model: string) {
+		activeSession.setModelOverride(model);
+		let usage: ComposerUsageState | null = null;
+		render(ControlsDock, { onUsageChange: (state) => { usage = state; } });
+		const line = render(ComposerLine, { sheetOpen: false, usage: null });
+		await settle();
+		return async () => {
+			await line.rerender({ usage });
+			return line.container.querySelector('[data-line="usage"] .plan')?.textContent ?? null;
+		};
+	}
+	/** A turn whose response reports what is left of the plan now. */
+	async function turn(now: number) {
+		streaming.set(true);
+		await settle();
+		left = now;
+		streaming.set(false);
+		await settle();
+	}
+
+	it('says the plan runs low once the turn that used it up ends, after one plain read a turn', async () => {
+		const warns = await open('prov:codex:gpt-6-sample');
+		expect(await warns()).toBeNull();
+		const before = asked.length;
+		await turn(9);
+		expect(await warns()).toBe('Plan 9% left');
+		await turn(7);
+		expect(await warns()).toBe('Plan 7% left');
+		expect(asked.slice(before)).toEqual(['/usage/limits', '/usage/limits']);
+	});
+
+	it('asks for nothing on Claude, whose readings the worker sends', async () => {
+		await open('opus');
+		const before = asked.length;
+		await turn(9);
+		expect(asked).toHaveLength(before);
 	});
 });

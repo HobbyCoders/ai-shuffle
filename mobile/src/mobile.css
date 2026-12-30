@@ -216,12 +216,6 @@ html:root[data-platform='mobile'] .assistant-actions {
 	margin-right: 6px;
 }
 
-/* ── frontend/src/lib/components/chat/MessageArea.svelte ───────────────────── */
-
-/* Jump to latest stands in the right corner: centred, it covers the last
-   reply's Copy, which sits on the left. */
-html:root[data-platform='mobile'] .jump-latest-layer { left: auto; right: 16px; transform: none; }
-
 /* ── frontend/src/lib/components/chat/TurnNavigator.svelte ─────────────────── */
 
 /* The rail shows while the transcript scrolls or a finger is on it, and rests
@@ -275,13 +269,17 @@ html:root[data-platform='mobile'] .tiptap-editor {
 html:root[data-platform='mobile'] .top-row .top-arrow { opacity: 1;
 }
 html:root[data-platform='mobile'] .stats-empty-row { padding-block: 12px; }
-/* The column headings are hidden here, so the first row is the top of its card. */
-html:root[data-platform='mobile'] .prov-head + .prov-row { padding-top: 0; border-top: 0; }
-html:root[data-platform='mobile'] .prov-row:last-child { padding-bottom: 0; }
+/* The tiles of an automation's run summary (AutomationDetail.svelte) too. */
 @media (max-width: 380px) {
 	html:root[data-platform='mobile'] .metrics > .metric { padding: 14px; }
-	html:root[data-platform='mobile'] .metrics .bignum { font-size: 22px; }
 }
+
+/* ── frontend/src/lib/components/layout/view/ViewShell.svelte ──────────────── */
+
+/* A page scrolls by touch: a drawn scrollbar only takes width from one side
+   and pushes the page off centre. Home and the sheets hide theirs too. */
+html:root[data-platform='mobile'] .view-shell[data-stacked] .st-scroll { scrollbar-width: none; }
+html:root[data-platform='mobile'] .view-shell[data-stacked] .st-scroll::-webkit-scrollbar { display: none; }
 
 /* ── frontend/src/lib/components/git/ChangedFilesPanel.svelte ──────────────── */
 
@@ -397,7 +395,7 @@ html:root[data-platform='mobile'] .chat-view.is-empty .input-slot.empty-input-la
 html:root[data-platform='mobile'] .chat-view.is-empty .input-slot.empty-input-layout[data-panel-flow] { position: static;
 }
 
-/* SessionCard, Sidebar, SidebarRail, SidebarSheet and WorkspaceCustomize size
+/* SessionCard, Sidebar and SidebarSheet size
    their own touch targets (class:phone and @media (hover: none)). */
 
 /* Shared buttons and switches own their drawn size and invisible touch target. */

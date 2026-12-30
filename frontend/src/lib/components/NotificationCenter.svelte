@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * NotificationCenter — the bell + history panel for the unified notification
-	 * system. Lives in the desktop rail or phone drawer header and
+	 * system. Lives in the side panel's top row or the phone's home and
 	 * reads the persisted `history` slice of the notification
 	 * store.
 	 *
@@ -10,9 +10,7 @@
 	 *   per-item mark-read + dismiss, plus mark-all-read and clear-all.
 	 * - Uses the shared `header-dropdowns` store so opening this closes the
 	 *   profile, branch, and git-action popovers (single-open-at-a-time).
-	 * - Rail: a 300px panel floats just right of the rail, bottom-aligned with
-	 *   the bell, over the list column and canvas. Header instances stay
-	 *   right-anchored under their button.
+	 * - Desktop: the panel opens under the bell, inside the side panel.
 	 * - Outside-click + Escape to close.
 	 * - Phone app: the history is a PhoneSheet instead of a panel.
 	 */
@@ -42,10 +40,10 @@
 
 	const history = $derived($notificationHistory);
 	interface Props {
-		/** Desktop rail: 18px icon and a fixed-position history panel over the list column. */
-		rail?: boolean;
+		/** The side panel's top row: a quiet 36px button, its panel laid out in the window (the column clips). */
+		bar?: boolean;
 	}
-	let { rail = false }: Props = $props();
+	let { bar = false }: Props = $props();
 
 	const phone = $derived(platform.isMobile);
 	const unread = $derived($unreadCount);
@@ -70,132 +68,24 @@
 		info: 'Info'
 	};
 
-	// The rail's panel floats beside the rail, its bottom level with the bell,
-	// at 300px: from x=64 its right edge lands at 364. The default list panel
-	// ends at x=319, so the panel overruns it by about 45px into the page. It
-	// never covers the rail and keeps inside the window.
-	const RAIL_PANEL_WIDTH = 300;
-	// Past this far over the page the panel always sits on content (the old
-	// rule, kept: a collapsed list panel always gets the scrim).
-	const CONTENT_GUTTER = 48;
-	// The panel's tallest height (its max-height), for the strip checked below.
-	const RAIL_PANEL_MAX_HEIGHT = 440;
-	let railAnchor = $state({ left: 0, bottom: 8, width: RAIL_PANEL_WIDTH, railRight: 0 });
-	// When the panel sits on page content (the list panel collapsed, or a chat
-	// whose transcript and composer start right of the list at 800-1000px), the
-	// dialog scrim dims the page so no sliced words read beside the card. Only
-	// a strip of blank page under it (a centred chat at 1440px) stays undimmed.
-	let coversPage = $state(false);
-
-	const CONTENT = 'button, a[href], input, textarea, select, img, svg, canvas, video, [role="button"], [contenteditable=""], [contenteditable="true"]';
-	function isContent(el: Element): boolean {
-		if (el.matches(CONTENT) || el.closest('svg')) return true;
-		for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) return true;
-		return false;
-	}
-	/** Whether anything readable or usable lies under the page strip the panel will cover. */
-	function stripHasContent(fromX: number, toX: number, top: number, bottom: number): boolean {
-		if (typeof document.elementsFromPoint !== 'function') return true;
-		for (let x = fromX + 2; x < toX; x += 8) {
-			for (let y = top + 4; y < bottom; y += 12) {
-				// The topmost element under the point, ignoring this panel and its scrim.
-				const hit = document.elementsFromPoint(x, y).find((el) => !rootRef?.contains(el));
-				if (hit && isContent(hit)) return true;
-			}
-		}
-		return false;
-	}
-
-	/** The sidebar's list columns: the Chats column and a destination's own panel. */
-	function listColumns(): Element[] {
-		const plane = bellRef?.closest('aside')?.querySelector(':scope > .panel-plane');
-		return plane ? [...plane.querySelectorAll(':scope > .col')] : [];
-	}
-	/**
-	 * The right edge of the list the user actually sees. Measured from the shown
-	 * column, not the <aside>: when the window is narrow the list floats over the
-	 * page and the aside stays rail-wide, and when the list is collapsed only the
-	 * rail is left.
-	 */
-	function visibleListRight(railRight: number): number {
-		const columns = listColumns();
-		if (!columns.length) return bellRef?.closest('aside')?.getBoundingClientRect().right ?? railRight;
-		let right = railRight;
-		for (const col of columns) {
-			const r = col.getBoundingClientRect();
-			if (r.width > 0 && r.height > 0) right = Math.max(right, r.right);
-		}
-		return right;
-	}
-
+	const PANEL_WIDTH = 340;
+	const EDGE = 12;
+	let spot = $state({ left: 0, top: 0, width: PANEL_WIDTH });
+	/** Under the bell and inside the side panel's column, so it never covers the page. */
 	function positionPanel() {
-		if (!rail || !bellRef) return;
+		if (!bar || !bellRef) return;
 		const rect = bellRef.getBoundingClientRect();
-		const railRight = bellRef.closest('nav.rail')?.getBoundingClientRect().right ?? rect.right;
-		const width = Math.min(RAIL_PANEL_WIDTH, window.innerWidth - 16);
-		const left = Math.max(8, Math.min(railRight + 8, window.innerWidth - width - 8));
-		const bottomGap = Math.max(8, window.innerHeight - rect.bottom);
-		const a = railAnchor;
-		if (a.left !== left || a.bottom !== bottomGap || a.width !== width || a.railRight !== railRight) {
-			railAnchor = { left, bottom: bottomGap, width, railRight };
-		}
-		const listRight = visibleListRight(railRight);
-		const right = left + width;
-		const bottom = window.innerHeight - bottomGap;
-		coversPage = right > listRight + CONTENT_GUTTER
-			|| (right > listRight && stripHasContent(listRight, right, Math.max(0, bottom - RAIL_PANEL_MAX_HEIGHT), bottom));
+		const column = bellRef.closest('.col')?.getBoundingClientRect() ?? { left: 0, right: window.innerWidth, width: window.innerWidth };
+		const width = Math.min(PANEL_WIDTH, column.width - 2 * EDGE);
+		spot = { left: column.right - EDGE - width, top: rect.bottom + 8, width };
 	}
-
-	// While the rail panel is open, the list can change width or hide without a
-	// window resize (a width or collapse synced from another device), which moves
-	// the page under the panel. Watch the aside and each list column (a column
-	// that stops rendering reports a zero box) and re-measure, so the scrim never
-	// goes stale in either direction. Opening a destination (Ctrl+, for
-	// Settings) mounts a new column while the panel stays open, so also watch
-	// the plane's children and re-target the observer when the column set changes.
+	// The column can change width or hide without a window resize.
 	$effect(() => {
-		if (!rail || !showPanel || !bellRef) return;
-		const aside = bellRef.closest('aside');
-		if (!aside || typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => positionPanel());
-		const watch = () => {
-			observer.disconnect();
-			observer.observe(aside);
-			for (const col of listColumns()) observer.observe(col);
-		};
-		watch();
-		const plane = aside.querySelector(':scope > .panel-plane');
-		const columnsChanged =
-			plane && typeof MutationObserver !== 'undefined'
-				? new MutationObserver(() => {
-						watch();
-						positionPanel();
-					})
-				: null;
-		if (plane) columnsChanged?.observe(plane, { childList: true });
-		// The page under the panel can also fill in after it opens (a chat still
-		// loading when the bell is clicked), so the strip that was blank at open
-		// now holds the transcript or composer. Re-check the page on DOM changes
-		// outside this panel, at most once a frame, so the scrim follows it.
-		const body = aside.closest('.app-body') ?? document.body;
-		let frame = 0;
-		const pageChanged =
-			typeof MutationObserver !== 'undefined'
-				? new MutationObserver((records) => {
-						if (frame || records.every((r) => rootRef?.contains(r.target))) return;
-						frame = requestAnimationFrame(() => {
-							frame = 0;
-							positionPanel();
-						});
-					})
-				: null;
-		pageChanged?.observe(body, { childList: true, subtree: true, characterData: true });
-		return () => {
-			if (frame) cancelAnimationFrame(frame);
-			pageChanged?.disconnect();
-			columnsChanged?.disconnect();
-			observer.disconnect();
-		};
+		const column = bar && showPanel ? bellRef?.closest('.col') : null;
+		if (!column || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(positionPanel);
+		observer.observe(column);
+		return () => observer.disconnect();
 	});
 
 	let panelRef = $state<HTMLDivElement | null>(null);
@@ -299,7 +189,7 @@
 	</div>
 {/snippet}
 
-<div class="notif-center" class:rail bind:this={rootRef} style:--notif-left={`${railAnchor.left}px`} style:--notif-bottom={`${railAnchor.bottom}px`} style:--notif-width={`${railAnchor.width}px`} style:--notif-rail-right={`${railAnchor.railRight}px`}>
+<div class="notif-center" class:bar bind:this={rootRef} style:--notif-left={`${spot.left}px`} style:--notif-top={`${spot.top}px`} style:--notif-width={`${spot.width}px`}>
 	<button
 		bind:this={bellRef}
 		class="notif-btn"
@@ -334,10 +224,6 @@
 			</div>
 		</PhoneSheet>
 	{:else if showPanel}
-		{#if rail && coversPage}
-			<!-- Dims the page the panel sits on; a click here closes like any outside click. -->
-			<button type="button" class="notif-scrim" tabindex="-1" aria-label="Close notifications" data-testid="notif-scrim" onclick={() => closeDropdown(dropdownId)}></button>
-		{/if}
 		<div class="notif-panel" role="dialog" aria-label="Notifications" tabindex="-1" bind:this={panelRef}>
 			<div class="panel-head">
 				<span class="panel-title">Notifications</span>
@@ -409,41 +295,27 @@
 </div>
 
 <style>
-	/* Rail controls share its 36px rhythm; history opens over the list column. */
-	.notif-center.rail .notif-btn { width: 36px; height: 36px; border-radius: var(--radius-control); }
-	.notif-center.rail .notif-btn:hover,
-	.notif-center.rail .notif-btn.open { background: var(--row-hover); }
-	.notif-center.rail .notif-btn:active { background: var(--row-hover); transform: scale(.95); }
-	.notif-center.rail .notif-badge { top: 0; right: -1px; box-shadow: 0 0 0 1.5px var(--sidebar); }
-	/* A finger apart on a narrow or touch rail, as SidebarRail's own (#1528). */
+	/* The top row's rhythm. */
+	.notif-center.bar .notif-btn { width: 36px; height: 36px; border-radius: var(--radius-control); }
+	.notif-center.bar .notif-btn:hover,
+	.notif-center.bar .notif-btn.open { background: var(--row-hover); }
+	.notif-center.bar .notif-btn:active { background: var(--row-hover); transform: scale(.95); }
+	.notif-center.bar .notif-badge { top: 0; right: -1px; box-shadow: 0 0 0 1.5px var(--sidebar); }
+	/* A finger apart on a narrow or touch window (#1528). */
 	@media (max-width: 600px), (pointer: coarse) {
-		.notif-center.rail .notif-btn::after { content: ''; position: absolute; inset: -4px; }
+		.notif-center.bar .notif-btn::after { content: ''; position: absolute; inset: -4px; }
 	}
-	.notif-center.rail .notif-panel {
+	.notif-center.bar .notif-panel {
 		position: fixed;
-		top: auto;
+		top: var(--notif-top);
 		right: auto;
 		left: var(--notif-left);
-		bottom: var(--notif-bottom);
 		width: var(--notif-width);
-		max-height: min(440px, calc(100dvh - var(--notif-bottom) - var(--titlebar-height, 0px) - 8px));
-	}
-	/* The shared modal overlay at full strength, from the rail's edge: the rail
-	   stays lit, and the page under the card dims as far as under a dialog, so
-	   its cut-off words no longer read beside the card. */
-	.notif-scrim {
-		position: fixed;
-		inset: var(--titlebar-height, 0px) 0 0 var(--notif-rail-right);
-		z-index: 99;
-		padding: 0;
+		max-height: min(480px, calc(100dvh - var(--notif-top) - 12px));
 		border: 0;
-		cursor: default;
-		background: var(--modal-overlay);
-		backdrop-filter: blur(var(--modal-blur, 2px));
-		animation: notif-scrim-in 120ms ease-out;
+		border-radius: var(--float-radius);
+		box-shadow: var(--float-edge), var(--float-shadow);
 	}
-	@keyframes notif-scrim-in { from { opacity: 0; } }
-
 	.notif-center {
 		position: relative;
 		display: flex;
@@ -742,7 +614,7 @@
 		max-width: 9.5rem;
 	}
 
-	/* A narrow panel, and always the rail's 300px popover, moves the actions
+	/* A narrow panel, and always the side panel's popover, moves the actions
 	   onto their own line under the message, so the message keeps the row's width. */
 	@container (max-width: 320px) {
 		.notif-item { flex-wrap: wrap; }
@@ -757,10 +629,10 @@
 			padding-left: 24px;
 		}
 	}
-	.notif-center.rail .notif-item { flex-wrap: wrap; }
-	.notif-center.rail .item-main { order: 1; }
-	.notif-center.rail .item-dismiss { order: 2; }
-	.notif-center.rail .item-actions {
+	.notif-center.bar .notif-item { flex-wrap: wrap; }
+	.notif-center.bar .item-main { order: 1; }
+	.notif-center.bar .item-dismiss { order: 2; }
+	.notif-center.bar .item-actions {
 		order: 3;
 		flex: 1 0 100%;
 		flex-direction: row;

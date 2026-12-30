@@ -115,9 +115,10 @@ def _mk_session(session_id: str = SID) -> None:
     sessions_db.create_session(session_id, "default")
 
 
-async def _bridge(fake_sockets, *, max_call_minutes: int = 60) -> vb.VoiceBridge:
+async def _bridge(fake_sockets, *, max_call_minutes: int = 60, api_user_id=None) -> vb.VoiceBridge:
     bridge = vb.VoiceBridge(
         SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=max_call_minutes,
+        api_user_id=api_user_id,
     )
     await bridge.start()
     return bridge
@@ -1210,7 +1211,10 @@ async def test_instructions_carry_the_dispatchable_agent_roster(
 
     _mk_session()
     monkeypatch.setattr(database, "get_all_profiles", lambda: [
-        {"id": "default", "name": "Default", "config": {"model": "sonnet"}},       # no voice assignment
+        {"id": "default", "name": "Default", "config": {"model": "sonnet"}},       # the caller itself
+        {"id": "muted", "name": "Muted",
+         "config": {"model": "sonnet", "provider_models": {"__voice__": "prov:off"}}},
+        {"id": "tester", "name": "Tester", "config": {"model": "sonnet"}},          # its own model
         {"id": "coder", "name": "Coder",
          "description": "Writes code. Also reviews pull requests.",
          "config": {"provider_models": {"__voice__": "sonnet"}}},
@@ -1236,8 +1240,116 @@ async def test_instructions_carry_the_dispatchable_agent_roster(
     assert "- Coder — Writes code." in roster
     assert "reviews pull requests" not in roster    # first sentence only
     assert "- Scout" in roster
-    assert "Default" not in roster                  # not voice-assigned
+    assert "- Tester" in roster
+    assert "Default" not in roster and "Muted" not in roster
     await bridge.stop()
+
+
+async def test_a_failed_session_read_offers_nothing_and_is_not_remembered(
+    mock_db, fake_dispatch, monkeypatch
+):
+    from app.db import database
+
+    _mk_session()
+    database.update_profile("default", allow_builtin=True, config={
+        "agent_invoke_mode": "custom", "enabled_agents": ["coder"]})
+    monkeypatch.setattr(database, "get_all_profiles", lambda: [
+        {"id": "coder", "name": "Coder", "config": {"model": "sonnet"}},
+        {"id": "other", "name": "Other", "config": {"model": "sonnet"}},
+    ])
+    read = database.get_session
+
+    def _down(session_id):
+        raise RuntimeError("database unavailable")
+
+    bridge = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60)
+    monkeypatch.setattr(database, "get_session", _down)
+    assert await bridge._agent_roster() == ""
+    refused = await bridge._tool_dispatch_agent({"prompt": "go", "agent": "other"})
+    assert refused["ok"] is False and not fake_dispatch
+    # A row that is not there is no identity either.
+    monkeypatch.setattr(database, "get_session", lambda session_id: None)
+    assert (await bridge._tool_list_agents())["agents"] == []
+
+    # The next read works: the caller's own policy applies, not the failure.
+    monkeypatch.setattr(database, "get_session", read)
+    assert [a["id"] for a in (await bridge._tool_list_agents())["agents"]] == ["coder"]
+
+
+async def test_a_call_by_an_agent_without_task_dispatches_nothing(
+    mock_db, fake_sockets, fake_dispatch, idle_gate
+):
+    from app.db import database
+
+    _mk_session()
+    database.update_profile("default", allow_builtin=True, config={
+        "agent_invoke_mode": "all", "tool_selection_mode": "allow", "allowed_tools": ["Read"]})
+    bridge = await _bridge(fake_sockets)
+    assert vb.ROSTER_HEADER not in fake_sockets[0].session_update()["session"]["instructions"]
+    refused = await bridge._tool_dispatch_agent({"prompt": "write it", "agent": "coder"})
+    assert refused["ok"] is False and "Task" in refused["error"]
+    assert not fake_dispatch
+    await bridge.stop()
+
+
+def _limited_key_session(monkeypatch, database):
+    """A call session of key ``limited``, which may use ``reader`` but not ``archive``."""
+    database.create_model_provider(
+        "gateway", "Gateway", "custom", "https://example.invalid", auth_token="k", models=[{"id": "m"}])
+    # "archive" sorts first, so it would be the default pick for the owner.
+    rows = [{"id": agent, "name": agent.title(), "config": {"provider_models": {"__any__": "prov:gateway:m"}}}
+            for agent in ("archive", "reader")]
+    monkeypatch.setattr(database, "get_all_profiles", lambda: rows)
+    database.create_api_user("limited", "Limited", "hash", profile_ids=["default", "reader"])
+    sessions_db.create_session(SID, "default", api_user_id="limited")
+
+
+async def test_a_keys_call_offers_only_its_assigned_agents(
+    mock_db, fake_sockets, fake_dispatch, idle_gate, monkeypatch
+):
+    from app.db import database
+
+    _limited_key_session(monkeypatch, database)
+    bridge = await _bridge(fake_sockets, api_user_id="limited")
+    instructions = fake_sockets[0].session_update()["session"]["instructions"]
+    assert "- Reader" in instructions and "Archive" not in instructions
+    assert [a["id"] for a in (await bridge._tool_list_agents())["agents"]] == ["reader"]
+    assert (await bridge._tool_dispatch_agent({"prompt": "go"}))["ok"] is True
+    assert fake_dispatch[0]["args"]["agent"] == "reader"
+    await bridge.stop()
+
+
+async def test_a_key_removed_during_its_call_does_not_make_it_the_owners(
+    mock_db, fake_dispatch, monkeypatch
+):
+    from app.db import database
+
+    _limited_key_session(monkeypatch, database)
+    call = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60, api_user_id="limited")
+    owners = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60)
+    assert "Reader" in await call._agent_roster()
+
+    # Deleting the key sets sessions.api_user_id to NULL, which reads as the owner.
+    database.delete_api_user("limited")
+    assert database.get_session(SID)["api_user_id"] is None
+    assert await call._agent_roster() == ""
+    assert (await call._tool_list_agents())["agents"] == []
+    for agent in ("archive", "reader", ""):
+        assert (await call._tool_dispatch_agent({"prompt": "go", "agent": agent}))["ok"] is False
+    assert not fake_dispatch
+    # The owner's own call on the same conversation is not held to the old key.
+    assert "Archive" in await owners._agent_roster()
+
+
+async def test_a_key_that_lost_the_calls_own_agent_is_offered_nothing(mock_db, monkeypatch):
+    from app.db import database
+
+    _limited_key_session(monkeypatch, database)
+    call = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60, api_user_id="limited")
+    database.update_api_user("limited", profile_ids=["reader"])
+    assert (await call._tool_list_agents())["agents"] == []
+    database.update_api_user("limited", profile_ids=["default", "reader"])
+    assert [a["id"] for a in (await call._tool_list_agents())["agents"]] == ["reader"]
 
 
 # ---------------------------------------------------------------------------
@@ -1493,6 +1605,47 @@ async def test_message_agent_resumes_a_finished_worker_with_its_binding(
     assert "resumed" in payload["delivery"]
     # A fresh watcher announces the follow-up's completion.
     assert idle_gate.watched and idle_gate.watched[-1][0] == "worker-1"
+    await bridge.stop()
+
+
+@pytest.mark.parametrize("change, allowed", [
+    ("none", True), ("unassigned", False), ("inactive", False), ("deleted", False), ("owner", True),
+])
+@pytest.mark.parametrize("state", ["completed", "running"])
+async def test_message_agent_rechecks_what_the_calls_key_may_use(
+    mock_db, idle_gate, worker_record, monkeypatch, change, allowed, state
+):
+    from app.core import turn_manager
+    from app.db import database, turns as turns_db
+
+    submitted = []
+
+    async def _submit(session_id, source, **kw):
+        submitted.append(kw["payload"])
+        return "turn-1"
+
+    monkeypatch.setattr(turn_manager, "submit_async", _submit)
+    if state == "running":
+        monkeypatch.setattr(turns_db, "get_live_turn", lambda sid: dict(worker_record.latest, state="running"))
+    key = None if change == "owner" else "limited"
+    if not database.get_profile("coder"):
+        database.create_profile("coder", "Coder", None, {})
+    database.create_api_user("limited", "Limited", "hash", profile_ids=["default", "coder"])
+    sessions_db.create_session(SID, "default", api_user_id=key)
+    sessions_db.create_session("worker-1", "coder", api_user_id=key, parent_session_id=SID, is_worker=True)
+    if change == "unassigned":
+        database.update_api_user("limited", profile_ids=["default"])
+    elif change == "inactive":
+        database.update_api_user("limited", is_active=False)
+    elif change == "deleted":
+        database.delete_api_user("limited")
+        assert database.get_session("worker-1")["api_user_id"] is None
+
+    bridge = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60, api_user_id=key)
+    result = await bridge._tool_message_agent({"task_id": "worker-1", "message": "more"})
+    assert result["ok"] is allowed
+    assert "API key" in result.get("error", "API key")
+    assert [p.get("api_user_id") for p in submitted] == ([key] if allowed else [])
     await bridge.stop()
 
 

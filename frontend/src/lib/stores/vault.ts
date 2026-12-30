@@ -2,8 +2,8 @@
  * vault — what the Vault for the active chat is showing.
  *
  * VaultPanel sits above the composer and owns the polling, the request cards
- * and the panel that lists active access. The Vault chip in the composer row
- * (VaultChip) and the phone's prompt dock read the state from here and open
+ * and the panel that lists active access. The composer's Vault tool
+ * (ComposerPanel) and the phone's prompt dock read the state from here and open
  * that panel through `open` / `toggle`. VaultPanel publishes the summary
  * whenever its snapshot changes and clears the entry when it unmounts.
  */

@@ -22,6 +22,7 @@ import contextvars
 import json
 import logging
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -460,7 +461,8 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
                       profile_id: Optional[str] = None, project_id: Optional[str] = None,
                       overrides: Optional[Dict[str, Any]] = None, payload: Optional[Dict[str, Any]] = None,
                       owner_send: bool = False, command_id: Optional[str] = None,
-                      caller: Optional[str] = None, person_entered: bool = False) -> Dict[str, Any]:
+                      caller: Optional[str] = None, person_entered: bool = False,
+                      received_at: Optional[float] = None) -> Dict[str, Any]:
     """Forward a turn to the session's owner device.
 
     ``owner_send`` states that this is the owner's own fresh message (the
@@ -482,6 +484,9 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
     replays was so admitted). Always sent, so the owner can tell "no" from a
     worker too old to say (``turns.UNSTATED_ENTRY_KEY``). Never in ``payload``:
     the owner drops the key from any payload.
+
+    ``received_at`` is when this worker got the message. It travels as how long
+    ago that was, because the two clocks may differ.
 
     A turn of a session that names a capability-gated provider row (its own
     or in ``overrides``) is refused here, with the reason, when the owner
@@ -506,6 +511,8 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
             body["uploads"] = await git.export_uploads(blob_ids)
         except ValueError as exc:
             raise ControlRefused(str(exc)) from exc
+    if received_at:
+        body["waited"] = max(0.0, time.time() - received_at)
     compact_first = bool((payload or {}).get("compact_first"))
     # A distinct action fails before admission on older peers. Sending the
     # flag through their ordinary `turns` action would silently skip compact,
@@ -554,8 +561,17 @@ async def announce_owner_settings(session_id: str, submitted: Any) -> None:
         logger.warning("Could not announce the owner's run settings for %s", session_id, exc_info=True)
 
 
-async def create_session(device_id: str, session: Dict[str, Any], turn: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    return await call(device_id, "sessions", {"session": session, "turn": turn})
+async def create_session(device_id: str, session: Dict[str, Any], turn: Optional[Dict[str, Any]],
+                         uploads: Optional[list] = None) -> Dict[str, Any]:
+    result = await call(device_id, "sessions", {"session": session, "turn": turn,
+                                                **({"uploads": uploads} if uploads is not None else {})})
+    if session.get("away_mode") and not (result or {}).get("away_mode"):
+        # An owner from before Away travelled with the create drops it, so our
+        # copy must not say the agent there works without asking.
+        from app.db import database
+        from app.db.async_database import run_sync
+        await run_sync(database.set_session_run_binding, session["id"], away_mode=False)
+    return result
 
 
 async def interrupt(device_id: str, session_id: str, mode: str, *, stop_background: bool = False,
@@ -1073,9 +1089,11 @@ def _command_id(body: Dict[str, Any]) -> Optional[str]:
 
 
 async def _turns(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
+    waited = body.get("waited")
+    received_at = time.time() - (waited if isinstance(waited, (int, float)) and 0 <= waited < 3600 else 0)
     command_id = _command_id(body)
     if command_id is None:
-        return await _submit_forwarded_turn(body, from_device, None)
+        return await _submit_forwarded_turn(body, from_device, None, received_at)
     async with _command_lock():
         from app.db import turns as turns_db
         session_id = str(body.get("session_id") or "")
@@ -1087,7 +1105,7 @@ async def _turns(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
             if (existing.get("payload") or {}).get("compact_before_turn_id"):
                 result["compact_turn_id"] = existing["payload"]["compact_before_turn_id"]
             return result
-        return await _submit_forwarded_turn(body, from_device, command_id)
+        return await _submit_forwarded_turn(body, from_device, command_id, received_at)
 
 
 def _forwarded_entry(stated_entry: Any, body: Dict[str, Any]) -> Any:
@@ -1117,7 +1135,7 @@ def _forwarded_caller(body: Dict[str, Any]) -> Optional[str]:
 
 
 async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
-                                 command_id: Optional[str]) -> Dict[str, Any]:
+                                 command_id: Optional[str], received_at: Optional[float] = None) -> Dict[str, Any]:
     from app.core import turn_manager
     session_id = str(body.get("session_id") or "")
     row = _require_owned(session_id)
@@ -1192,6 +1210,7 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
         explicit_permission=body.get("owner_send") is True and source in _OWNER_SEND_SOURCES,
         payload=payload or None, command_id=command_id,
         person_entered=_forwarded_entry(stated_entry, body),
+        received_at=received_at,
         # Who sent it, as the sending worker authenticated them or a held
         # message recorded it (#641). A turn without one, or from a sender too
         # old to say, is stamped unknown and keeps the no-project ceiling.
@@ -1239,7 +1258,7 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         # existing-row lookup so a peer cannot open one either.
         raise ValueError("Session ids under 'watch-work-' are reserved for background work runs")
     allowed = {"profile_id", "project_v2_id", "title", "model", "effort", "permission_mode",
-               "context_window", "fast", "speed", "mode", "hidden"}
+               "context_window", "fast", "speed", "mode", "hidden", "away_mode"}
     fields = {k: v for k, v in session.items() if k in allowed}
     profile_id = fields.pop("profile_id", None) or "default"
     # The session keeps the API key that started it on the member (api_users
@@ -1251,6 +1270,8 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         fields["hidden"] = bool(fields["hidden"])
     if "permission_mode" in fields:
         fields["permission_mode"] = _valid_permission_mode(fields["permission_mode"])
+    from app.core.away_mode import picked_away
+    fields["away_mode"] = picked_away(fields.get("away_mode"))
     branch = _valid_branch(session.get("branch"))
     label = session.get("provenance_owner")
     label = label if isinstance(label, str) and label else None
@@ -1284,7 +1305,8 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     if body.get("uploads"):
         from app.network import git
         await run_sync(git.import_uploads, session_id, body["uploads"])
-    result = {"session_id": row["id"], "owner_device_id": row.get("owner_device_id")}
+    result = {"session_id": row["id"], "owner_device_id": row.get("owner_device_id"),
+              "away_mode": bool(row.get("away_mode"))}
     turn = body.get("turn")
     if turn:
         result["turn"] = await _turns({**turn, "session_id": session_id}, from_device)

@@ -31,6 +31,7 @@ import {
 	withLogEpoch,
 } from './reducer';
 import { createSseFeed, type SseFeed } from './sse-feed';
+import { OLDER_SILENCE_MS, readOlderPage, type OlderPage } from './older-page';
 import type { ActiveSessionState } from '../../active-session';
 import type { SdkContextUsage } from '$lib/api/sessions';
 import type { ChatMessage, QueuedMessage, Task } from '../../types';
@@ -121,6 +122,10 @@ let turnStartedSeq = -1;
 // has happened, reconnect backfills (cursor = lastSeq, near-empty) keep live
 // cadence; the reconnect's duplicate sentinel is harmless.
 let everCaughtUp = false;
+// Between `catching_up` and its `caught_up`: many rows of a caught-up chat came
+// at once (its worker was away, or this one). They are batched like a backfill,
+// so the open chat moves to its current state in one step, but they are news.
+let bulkArrival = false;
 // True when `caughtUp` was flipped by the hydration floor below rather than by a
 // real `caught_up` sentinel — the server still owes us one. A frame arriving in
 // this state means the backfill is flowing after all, so we RE-ENTER batch mode
@@ -163,8 +168,8 @@ let hydrationSlow = false;
 let feedGeneration = 0;
 /** How long `isOpening` holds; after it, opening the chat again starts over. */
 const OPENING_MS = 2_000;
-// Set around a restart whose reader had the whole history or was waiting for
-// it, so the reload brings all of it.
+// Set around a restart whose reader had the whole history, so the reload brings
+// all of it.
 let wholeHistory = false;
 // The `from_seq` this feed's first connect asked for (0 = full replay, >0 = a
 // cache resume). The server filter is exclusive (`seq > from_seq`), so an event
@@ -199,36 +204,51 @@ let lastRegistryTasks: readonly Task[] | null = null;
 // what is on screen is always ONE fold, from a turn start to the end of the
 // log. Older rows are never folded on their own and joined on, because a later
 // event can change an earlier row (a rewind, a late tool result, a background
-// agent ending). The first time the reader needs something older, the whole log
-// is folded from seq 0 next to the live feed and then takes its place
-// (`loadFullHistory`).
+// agent ending). So the feed keeps the events of the turns it holds, and a
+// page of older ones is folded together with them, from the page's first turn
+// to the end, next to what is shown; the result then takes its place
+// (`loadOlderPage`). Only the page itself is read from the server, so going
+// back costs the same however long the chat is.
 
 /** First seq of the turns this feed holds; null when it opened no window. */
 let windowStart: number | null = null;
 /** The server left out a compacted prefix and put one marker row in its place. */
 let elidedPrefix = false;
+/** First seq held when a prefix is missing. */
+let heldFrom: number | null = null;
+/** The events reduced from `heldFrom` on, while something in front is missing. */
+let heldEvents: WireEvent[] = [];
+/** How many of them a cached transcript stands on, so they may not change. */
+let sealedEvents = 0;
 /** The chats and agents started before the window, for the lists of running
  *  work that must be complete whatever the transcript shows. */
 let earlierLaunches: ChatMessage[] = [];
-/** The last history load could not finish; the reader may ask again. */
-let olderFailed = false;
-/** A history load that hears nothing for this long has failed. Silence, not
- *  total time: a long log on a slow line keeps sending. */
-export const OLDER_SILENCE_MS = 15_000;
+/** When the last read of older turns failed; the reader may ask again. */
+let olderFailedAt: number | null = null;
+/** Scrolling asks again by itself, but not at once. */
+export const OLDER_AUTO_RETRY_MS = 10_000;
+/** Turns per page for a reader who needs the whole chat (the server's most). */
+const WHOLE_PAGE_TURNS = 120;
+/** Folding goes on in pieces of this length, so that scrolling stays smooth. */
+const FOLD_SLICE_MS = 6;
 
 interface OlderLoad {
-	/** Null until the live feed has caught up (`readOlder`). */
-	feed: SseFeed | null;
-	/** The fold of the log from its first event, never past what the live feed shows. */
+	turns: number | undefined;
+	/** Whether its request is under way, and what stops it. */
+	reading: boolean;
+	abort: AbortController;
+	/** The page's events, once read. */
+	page: OlderPage | null;
+	rows: WireEvent[];
+	/** The fold of `rows` and then `heldEvents`, and how many are in it. */
 	state: V2SessionState;
-	/** Events read past that point; folded once the live feed has shown them. */
-	ahead: WireEvent[];
-	caughtUp: boolean;
+	folded: number;
+	folding: boolean;
 	promise: Promise<boolean>;
 	settle: (loaded: boolean) => void;
-	/** When it last made progress, and the timer that checks it. */
-	heardAt: number;
-	watch?: ReturnType<typeof setTimeout>;
+	/** Seconds the live feed has been silent while the load waits for it. */
+	silent: number;
+	watch: ReturnType<typeof setInterval>;
 }
 let older: OlderLoad | null = null;
 
@@ -240,12 +260,26 @@ function isPartial(): boolean {
 
 function olderHistory(): ActiveSessionState['olderHistory'] {
 	if (older) return 'loading';
-	return windowStart === null ? null : olderFailed ? 'failed' : 'available';
+	return windowStart === null ? null : olderFailedAt !== null ? 'failed' : 'available';
+}
+
+/** Keep a reduced event for the next page's fold. A long answer arrives in
+ *  thousands of pieces: joined, they fold the same. Thinking is left as it
+ *  came, because the reducer breaks it where the subtype or a heading does. */
+function holdEvent(ev: WireEvent): void {
+	const last = heldEvents[heldEvents.length - 1];
+	if (last && !older && heldEvents.length > sealedEvents && last.type === ev.type && ev.type === 'assistant.text_delta'
+		&& last.turn_id === ev.turn_id && last.run_id === ev.run_id
+		&& typeof last.text === 'string' && typeof ev.text === 'string') {
+		heldEvents[heldEvents.length - 1] = { ...last, text: last.text + ev.text, seq: ev.seq };
+	} else {
+		heldEvents.push(ev);
+	}
 }
 
 /** What the transcript leaves out, as `activeSession` fields. */
-function coverage(): Pick<ActiveSessionState, 'olderHistory' | 'historyPartial' | 'earlierLaunches'> {
-	return { olderHistory: olderHistory(), historyPartial: isPartial(), earlierLaunches };
+function coverage(): Pick<ActiveSessionState, 'olderHistory' | 'historyStart' | 'historyPartial' | 'earlierLaunches'> {
+	return { olderHistory: olderHistory(), historyStart: windowStart, historyPartial: isPartial(), earlierLaunches };
 }
 
 function foldLaunches(launches: unknown): ChatMessage[] {
@@ -271,8 +305,8 @@ function askOutputTotal(): void {
 function endOlderLoad(loaded: boolean): void {
 	const load = older;
 	older = null;
-	clearTimeout(load?.watch);
-	load?.feed?.stop();
+	clearInterval(load?.watch);
+	load?.abort.abort();
 	load?.settle(loaded);
 }
 
@@ -290,8 +324,8 @@ function holdOlderLoad(): void {
 	const load = older;
 	if (!load) return;
 	older = null;
-	clearTimeout(load.watch);
-	load.feed?.stop();
+	clearInterval(load.watch);
+	load.abort.abort();
 	dropHeldLoad();
 	const held = (heldLoad = { sessionId: currentSessionId, load });
 	setTimeout(() => { if (heldLoad === held) dropHeldLoad(); }, 0);
@@ -302,68 +336,47 @@ function resumeHeldLoad(sessionId: string): void {
 	const held = heldLoad;
 	if (held?.sessionId !== sessionId) return dropHeldLoad();
 	heldLoad = null;
-	beginOlderLoad(held.load.promise, held.load.settle);
+	beginOlderLoad(held.load.turns, held.load.promise, held.load.settle);
 }
 
 /** `caught_up` starts the read, if there is more to read. */
-function beginOlderLoad(promise: Promise<boolean>, settle: (loaded: boolean) => void): OlderLoad {
-	older = { feed: null, state: initialState(), ahead: [], caughtUp: false, promise, settle, heardAt: Date.now() };
-	olderFailed = false;
-	watchOlder(older);
+function beginOlderLoad(turns: number | undefined, promise: Promise<boolean>, settle: (loaded: boolean) => void): OlderLoad {
+	older = { turns, reading: false, abort: new AbortController(), page: null, rows: [], state: initialState(), folded: 0, folding: false, promise, settle,
+		silent: 0, watch: setInterval(watchOlder, 1_000) };
+	olderFailedAt = null;
 	return older;
 }
 
-/** The history cannot be completed: what is on screen stays, and says so. */
+/** A load waits for the live feed to catch up, before its request and before
+ *  the swap. Give it up when that feed says nothing for as long as a request
+ *  may. Counted in ticks, so the time a phone sleeps does not count. */
+function watchOlder(): void {
+	if (!older) return;
+	if ((caughtUp && !sentinelPending) || document.hidden) older.silent = 0;
+	else if (++older.silent * 1_000 >= OLDER_SILENCE_MS) giveUpOlderLoad();
+}
+
+/** The page cannot be read: what is on screen stays, and says so. */
 function giveUpOlderLoad(): void {
-	olderFailed = true;
+	olderFailedAt = Date.now();
 	endOlderLoad(false);
 	deps?.update((s) => (s.sessionId === currentSessionId ? { ...s, ...coverage() } : s));
 }
 
-/** Give a load up once nothing has moved it for `OLDER_SILENCE_MS`. */
-function watchOlder(load: OlderLoad): void {
-	load.watch = setTimeout(() => {
-		if (older !== load) return;
-		if (Date.now() - load.heardAt >= OLDER_SILENCE_MS) giveUpOlderLoad();
-		else watchOlder(load);
-	}, Math.max(0, load.heardAt + OLDER_SILENCE_MS - Date.now()));
-}
-
-/** Read the log from its first event, next to the live feed. */
-function readOlder(load: OlderLoad): void {
-	const sessionId = currentSessionId;
-	if (!sessionId || load.feed) return;
-	// No side effects here: this feed only builds a transcript. Everything a
-	// live event triggers stays with the session's own feed.
-	load.feed = createSseFeed(sessionId, {
-		background: true,
-		full: true,
-		onEvent: (e) => {
-			if (older !== load) return;
-			load.heardAt = Date.now();
-			const type = (e as { type?: string }).type;
-			if (type === 'reset') {
-				load.state = initialState(); // the server goes on with the new log
-				load.ahead = [];
-				load.caughtUp = false;
-			} else if (type === 'caught_up') {
-				load.caughtUp = true;
-			} else {
-				// An older worker does not know `full=1` and left something out.
-				if (isElidedMarker(e)) return giveUpOlderLoad();
-				const ev = parseWireEvent(e);
-				if (!ev) return;
-				load.ahead.push(ev);
-			}
-			adoptOlderLoad();
-		},
-		// The live feed gets the same answer and leaves the chat.
-		onUnavailable: () => { if (older === load) giveUpOlderLoad(); },
-	});
+/** Read the page in front of the turns held. */
+async function readOlder(load: OlderLoad): Promise<void> {
+	if (!currentSessionId || heldFrom === null || load.reading) return;
+	load.reading = true;
+	const page = await readOlderPage(currentSessionId, heldFrom, load.turns, load.abort.signal);
+	if (older !== load) return;
+	if (!page) return giveUpOlderLoad();
+	load.rows = page.events.map(e => parseWireEvent(e)).filter((e): e is WireEvent => e !== null);
+	load.page = page;
+	void foldOlder(load);
 }
 
 /**
- * Fold `ev` into the full history. A prompt sent from this page kept its local
+ * Fold `ev` into the longer history. A prompt sent from this page kept its local
  * row id when the live feed confirmed it; give the reducer that row here too,
  * so the swap does not remount it (an open rewind dialog lives in the row).
  */
@@ -377,29 +390,35 @@ function reduceOlder(state: V2SessionState, ev: WireEvent): V2SessionState {
 }
 
 /**
- * Show the full history the moment both folds end at the same row of the same
- * log. Nothing read by one reader is ever added to the other's fold: a replay
- * frame can hold several rows, so the readers may have cut the same text in
- * different places. Two folds that end at the same row hold the same rows,
- * however each was cut, and the live feed then goes on from its own cursor.
+ * Fold the page and then every event the live feed has reduced since the turn
+ * after it, in pieces. The last piece ends in the same task as the swap, so the
+ * two folds hold exactly the same events however the live feed cut them.
  */
-function adoptOlderLoad(): void {
-	const load = older;
-	if (!load?.feed || !caughtUp || sentinelPending) return;
+async function foldOlder(load: OlderLoad): Promise<void> {
+	if (load.folding || !load.page) return;
+	load.folding = true;
+	let until = performance.now() + FOLD_SLICE_MS;
+	while (load.folded < load.rows.length + heldEvents.length) {
+		const at = load.folded++;
+		load.state = reduceOlder(load.state, at < load.rows.length ? load.rows[at] : heldEvents[at - load.rows.length]);
+		if (at % 16 || performance.now() < until) continue;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		if (older !== load) return;
+		until = performance.now() + FOLD_SLICE_MS;
+	}
+	load.folding = false;
+	// Still taking in a backlog: its `caught_up` goes on from here.
+	if (caughtUp && !sentinelPending) adoptOlderLoad(load, load.page);
+}
+
+/** Show the longer history in place of the shorter one. */
+function adoptOlderLoad(load: OlderLoad, page: OlderPage): void {
 	const epoch = feed?.epoch ?? null;
-	if (load.feed.epoch !== epoch) {
+	if (page.epoch !== epoch) {
 		// The log was replaced under the live feed too.
-		if (load.caughtUp && currentSessionId) feedController.restart(currentSessionId);
+		if (currentSessionId) feedController.restart(currentSessionId);
 		return;
 	}
-	let folded = 0;
-	for (const ev of load.ahead) {
-		if (typeof ev.seq === 'number' && ev.seq > reducerState.lastSeq) break;
-		load.state = reduceOlder(load.state, ev);
-		folded++;
-	}
-	if (folded) load.ahead.splice(0, folded);
-	if (load.state.lastSeq !== reducerState.lastSeq) return;
 	seedOptimistic();
 	let state = load.state;
 	const unconfirmed = reducerState.messages.filter(m => m.role === 'user' && !reducerState.messageOriginSeq.has(m.id));
@@ -409,13 +428,13 @@ function adoptOlderLoad(): void {
 	if (lastRegistryTasks) state = reconcileRunningTasks(state, lastRegistryTasks);
 	state = reconcileRunningTasks(state, reducerState.activeTaskSummaries);
 	reducerState = withLogEpoch(state, epoch);
-	windowStart = null;
+	windowStart = heldFrom = page.start;
 	elidedPrefix = false;
-	earlierLaunches = [];
+	heldEvents = page.start === null ? [] : load.rows.concat(heldEvents);
+	earlierLaunches = foldLaunches(page.launches);
+	clearInterval(load.watch);
 	older = null;
-	olderFailed = false;
-	clearTimeout(load.watch);
-	load.feed.stop();
+	olderFailedAt = null;
 	clearScheduledFlush();
 	fold();
 	captureTranscript();
@@ -658,6 +677,11 @@ interface CachedTranscript {
 	/** What `state` leaves out (see "Newest turns first"). */
 	windowStart: number | null;
 	elidedPrefix: boolean;
+	heldFrom: number | null;
+	/** The events behind `state` while something is missing in front of it: the
+	 *  first `heldCount` of a list the feed may still have added to. */
+	heldEvents: WireEvent[];
+	heldCount: number;
 	earlierLaunches: ChatMessage[];
 	cachedAt: number;
 }
@@ -701,6 +725,7 @@ function captureTranscript(): void {
 	// says nothing about what reached the log since (another device or tab,
 	// mirror replication, a background delivery).
 	if (reducerState.lastSeq <= 0 && reducerState.messages.length > 0) return;
+	sealedEvents = heldEvents.length;
 	transcriptCache.delete(currentSessionId);
 	transcriptCache.set(currentSessionId, {
 		state: sealState(reducerState),
@@ -709,6 +734,9 @@ function captureTranscript(): void {
 		epoch: feed?.epoch ?? null,
 		windowStart,
 		elidedPrefix,
+		heldFrom,
+		heldEvents,
+		heldCount: heldEvents.length,
 		earlierLaunches,
 		cachedAt: Date.now(),
 	});
@@ -933,6 +961,7 @@ function transcriptPatch(
 		isStreaming: rs.isStreaming || optimistic,
 		optimisticStreaming: rs.isStreaming ? false : optimistic,
 		liveTurnId: rs.liveTurnId,
+		liveThoughtId: rs.openThinkingId,
 		turnParked: rs.parked,
 		cancelledPeerTurnIds: rs.cancelledPeerTurnIds,
 		liveModel: rs.liveModel,
@@ -1166,11 +1195,14 @@ export interface FeedController {
 	/** Abort the feed and reset (caching the current transcript for resume). */
 	stop: () => void;
 	/**
-	 * Load the turns a long chat left out when it opened, and show the whole
-	 * history in one step. Resolves true once every turn is in the transcript
-	 * (at once when it already is), false when the chat was left or reloaded
-	 * first. Calls while it runs share that load; it reconnects by itself.
+	 * Bring in the page of turns before the ones a long chat holds, in one step.
+	 * Resolves true once they are in the transcript (at once when nothing is
+	 * missing), false when the chat was left first or the page could not be
+	 * read. Calls while it runs share that load; it retries by itself.
+	 * `automatic`: scrolling asked, which does not repeat a failure at once.
 	 */
+	loadOlderPage: (sessionId: string | null, options?: { automatic?: boolean; turns?: number }) => Promise<boolean>;
+	/** The same, page after page, until every turn is in the transcript. */
 	loadFullHistory: (sessionId: string | null) => Promise<boolean>;
 	/** Whether this session's transcript holds only its newest turns, so sums
 	 *  over it are not the session's. */
@@ -1267,6 +1299,7 @@ export interface FeedController {
 function resetFeedFlags(): void {
 	caughtUp = false;
 	everCaughtUp = false;
+	bulkArrival = false;
 	sentinelPending = false;
 	bannerAnchor = null;
 	clearBannerGrace();
@@ -1281,8 +1314,11 @@ function resetFeedFlags(): void {
 	lastRegistryTasks = null;
 	windowStart = null;
 	elidedPrefix = false;
+	heldFrom = null;
+	heldEvents = [];
+	sealedEvents = 0;
 	earlierLaunches = [];
-	olderFailed = false;
+	olderFailedAt = null;
 }
 
 /**
@@ -1414,6 +1450,9 @@ export const feedController: FeedController = {
 		usageApplied = cached ? cached.usageApplied : false;
 		windowStart = cached ? cached.windowStart : null;
 		elidedPrefix = cached ? cached.elidedPrefix : false;
+		heldFrom = cached ? cached.heldFrom : null;
+		heldEvents = cached ? cached.heldEvents.slice(0, cached.heldCount) : [];
+		sealedEvents = heldEvents.length;
 		earlierLaunches = cached ? cached.earlierLaunches : [];
 		resumeHeldLoad(sessionId);
 
@@ -1445,7 +1484,7 @@ export const feedController: FeedController = {
 				};
 				// Only the feed generation that owns this hydration may mutate it.
 				if (generation !== feedGeneration || currentSessionId !== sessionId) return;
-				if (older && !older.feed) older.heardAt = Date.now(); // it waits for this feed
+				if (older) older.silent = 0;
 				const type = (e as { type?: string }).type;
 				// History/live boundary sentinel: fold the whole backfill in one
 				// batch, then switch to the per-frame live cadence below.
@@ -1459,6 +1498,7 @@ export const feedController: FeedController = {
 					// over on a rewritten log), turns may have ended in the replay.
 					askOutputTotal();
 					everCaughtUp = true;
+					bulkArrival = false;
 					sentinelPending = false;
 					clearCatchupFallback();
 					if (older && !isPartial()) endOlderLoad(true); // it came whole
@@ -1468,14 +1508,26 @@ export const feedController: FeedController = {
 					// Hydration finished on a REAL sentinel — the only state exact
 					// enough to cache (invalidation rule R1).
 					captureTranscript();
-					if (older && !older.feed) readOlder(older);
-					adoptOlderLoad();
+					if (older?.page) void foldOlder(older);
+					else if (older) void readOlder(older);
+					return;
+				}
+				// A backlog follows, up to the next `caught_up`: hold it for one fold.
+				if (type === 'catching_up') {
+					if (!caughtUp || sentinelPending) return; // already batching
+					if (scheduledMode !== 'none') {
+						clearScheduledFlush();
+						fold(); // what came before it is shown now
+					}
+					caughtUp = false;
+					bulkArrival = true;
+					armCatchupFallback(generation);
 					return;
 				}
 				// This load starts at the newest turns; older ones were left out.
 				if (type === 'window_start') {
 					const { seq, launches } = e as { seq?: unknown; launches?: unknown };
-					if (typeof seq === 'number') windowStart = seq;
+					if (typeof seq === 'number') windowStart = heldFrom = seq;
 					earlierLaunches = foldLaunches(launches);
 					return;
 				}
@@ -1498,7 +1550,10 @@ export const feedController: FeedController = {
 					if (!caughtUp) armCatchupFallback(generation);
 					return;
 				}
-				if (isElidedMarker(e)) elidedPrefix = true;
+				if (isElidedMarker(e)) {
+					elidedPrefix = true;
+					heldFrom = Number((e as { seq?: unknown }).seq) + 1;
+				}
 				const ev = parseWireEvent(e);
 				if (!ev) {
 					console.warn('[feedController] Ignoring malformed session event envelope');
@@ -1523,7 +1578,8 @@ export const feedController: FeedController = {
 					feedController.restart(sessionId);
 					return;
 				}
-				if (caughtUp && !sentinelPending &&
+				const live = caughtUp || bulkArrival;
+				if (live && !sentinelPending &&
 					(ev.type === 'turn.started' || ev.type === 'message.user')) {
 					deps?.onSessionActivity?.({ ...ev });
 				}
@@ -1536,7 +1592,7 @@ export const feedController: FeedController = {
 						currentSessionId,
 						typeof ev.content === 'string' ? ev.content : '',
 						typeof ev.turn_id === 'string' && ev.turn_id ? ev.turn_id : undefined,
-						caughtUp,
+						live,
 						// The bubble's own command handle: retires it exactly, history included (#524).
 						typeof ev.command_id === 'string' && ev.command_id ? ev.command_id : undefined,
 						typeof ev.created_at === 'string' ? ev.created_at : undefined,
@@ -1560,7 +1616,7 @@ export const feedController: FeedController = {
 				if (ev.type === 'queued_message.withdrawn' && typeof ev.command_id === 'string' && ev.command_id) {
 					const withdrawn = ev.command_id;
 					const settled = pendingQueue.settleWithdrawalReceipt(withdrawn,
-						typeof ev.created_at === 'string' ? ev.created_at : undefined, caughtUp);
+						typeof ev.created_at === 'string' ? ev.created_at : undefined, live);
 					deps?.update(s => retireSends(s, withdrawn));
 					feedController.settleRetiredSends(sessionId);
 					// This page's Unsend ended here, not on a socket verdict. Another
@@ -1573,6 +1629,7 @@ export const feedController: FeedController = {
 					}
 				}
 				reducerState = reduce(reducerState, ev);
+				if (heldFrom !== null) holdEvent(ev);
 				if (caughtUp && (ev.type === 'turn.completed' || ev.type === 'turn.aborted')) askOutputTotal();
 				// A rewind to before the turns held took all of them. The turns
 				// to show now are older ones, so open the chat again at its end,
@@ -1639,26 +1696,26 @@ export const feedController: FeedController = {
 				) {
 					deps?.resolveInteractionByRequestId(ev.request_id);
 				}
-				// During backfill (!caughtUp) accumulate — the complete fold happens
-				// on `caught_up`, however long the backfill runs. After
-				// catch-up, fold on the live cadence: throttled for streaming deltas,
-				// next-frame for everything else.
-				if (!caughtUp) return;
 				if (
+					(caughtUp || bulkArrival) &&
 					ev.type === 'tool.use' &&
 					typeof ev.name === 'string' &&
 					ev.name.startsWith(BROWSER_TOOL_PREFIX)
 				) {
 					// Auto-open the live browser panel the first time the agent drives
-					// a browser tool. LIVE events only (gated on `caughtUp`), so
+					// a browser tool. LIVE events only (a bulk arrival is news too), so
 					// replaying a session's history never pops the panel open;
 					// `autoOpenFor` no-ops if the user closed it for this session.
 					browserPanel.autoOpenFor(currentSessionId);
 				}
+				// During backfill (!caughtUp) accumulate — the complete fold happens
+				// on `caught_up`, however long the backfill runs. After
+				// catch-up, fold on the live cadence: throttled for streaming deltas,
+				// next-frame for everything else.
+				if (!caughtUp) return;
 				scheduleFlush(
 					THROTTLED_EVENT_TYPES.has(String(ev.type)) ? 'throttled' : 'immediate'
 				);
-				adoptOlderLoad();
 			},
 			onUnavailable: (status) => {
 				if (generation !== feedGeneration || currentSessionId !== sessionId) return;
@@ -1712,9 +1769,8 @@ export const feedController: FeedController = {
 	},
 
 	restart(sessionId: string) {
-		// A reader who already had every turn, or was waiting for them, gets
-		// every turn.
-		reopen(sessionId, currentSessionId === sessionId && ((everCaughtUp && !isPartial()) || older !== null));
+		// A reader who already had every turn gets every turn.
+		reopen(sessionId, currentSessionId === sessionId && everCaughtUp && !isPartial());
 	},
 
 	revive(sessionId?: string) {
@@ -1727,17 +1783,25 @@ export const feedController: FeedController = {
 		teardown(true);
 	},
 
-	loadFullHistory(sessionId: string | null) {
+	loadOlderPage(sessionId, { automatic = false, turns } = {}) {
 		if (!sessionId || currentSessionId !== sessionId || feed === null) return Promise.resolve(false);
 		if (older) return older.promise;
 		if (caughtUp && !isPartial()) return Promise.resolve(true);
+		if (automatic && olderFailedAt !== null && Date.now() - olderFailedAt < OLDER_AUTO_RETRY_MS) return Promise.resolve(false);
 		let settle!: (loaded: boolean) => void;
 		const promise = new Promise<boolean>((resolve) => (settle = resolve));
-		const load = beginOlderLoad(promise, settle);
+		const load = beginOlderLoad(turns, promise, settle);
 		// Still opening: its `caught_up` starts the read, if there is more to read.
-		if (caughtUp && !sentinelPending) readOlder(load);
+		if (caughtUp && !sentinelPending) void readOlder(load);
 		deps?.update((s) => (s.sessionId === sessionId ? { ...s, ...coverage() } : s));
 		return promise;
+	},
+
+	async loadFullHistory(sessionId: string | null) {
+		do {
+			if (!(await feedController.loadOlderPage(sessionId, { turns: WHOLE_PAGE_TURNS }))) return false;
+		} while (currentSessionId === sessionId && isPartial());
+		return currentSessionId === sessionId;
 	},
 
 	isWindowed(sessionId: string) {
@@ -1809,6 +1873,7 @@ export const feedController: FeedController = {
 			hydrationComplete: true, appOptimistic: false,
 			coverage: {
 				olderHistory: entry.windowStart === null ? null : 'available',
+				historyStart: entry.windowStart,
 				historyPartial: entry.windowStart !== null || entry.elidedPrefix,
 				earlierLaunches: entry.earlierLaunches,
 			},

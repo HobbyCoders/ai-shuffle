@@ -280,6 +280,37 @@ class TestSubagentEdits:
         assert bad["success"] is False and "provider_models" in bad["error"]
 
 
+class TestVoiceEntry:
+    """``__voice__`` takes a model or "prov:off"; a guess like "off" is refused."""
+
+    @pytest.mark.asyncio
+    async def test_agent_tools(self, mock_db, profile_tools):
+        bad = await _call(profile_tools, "createProfile",
+                          {"name": "Quiet", "provider_models": {"__voice__": "off"}})
+        assert bad["success"] is False and "prov:off" in bad["error"]
+        await _call(profile_tools, "createProfile",
+                    {"name": "Quiet", "provider_models": {"__voice__": "prov:off"}})
+        bad = await _call(profile_tools, "updateProfile", {
+            "profile_id": "quiet", "add": {"provider_models": {"__native__": "prov:off"}}})
+        assert bad["success"] is False and "only for __voice__" in bad["error"]
+        assert _stored("quiet")["provider_models"] == {"__voice__": "prov:off"}
+
+    @pytest.mark.asyncio
+    async def test_subagent_tools(self, mock_db, subagent_tools):
+        base = {"name": "Quiet", "description": "d", "prompt": "p"}
+        bad = await _call(subagent_tools, "createSubagent",
+                          {**base, "provider_models": {"__voice__": "none"}})
+        assert bad["success"] is False and "prov:off" in bad["error"]
+        await _call(subagent_tools, "createSubagent", base)
+        saved = await _call(subagent_tools, "updateSubagent", {
+            "subagent_id": "quiet", "add": {"provider_models": {"__voice__": "prov:off"}}})
+        assert saved["success"] is True
+        bad = await _call(subagent_tools, "updateSubagent", {
+            "subagent_id": "quiet", "add": {"provider_models": {"__voice__": "off"}}})
+        assert bad["success"] is False
+        assert _stored("quiet")["provider_models"] == {"__voice__": "prov:off"}
+
+
 # =============================================================================
 # The subagent view of any agent row: stored prompt and tool mode
 # =============================================================================

@@ -18,6 +18,7 @@
 		Smartphone
 	} from 'lucide-svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
+	import { ownerAccess } from '$lib/stores/owner-access.svelte';
 	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
 	import type { SettingsIcon } from '$lib/settings/categories';
 	import type { StatusTone } from '$lib/settings/types';
@@ -234,6 +235,32 @@
 				<span role="alert">Phones and browsers: {model.clientsError}</span>
 				{#snippet actions()}
 					<button type="button" class="st-btn sm" onclick={() => model.loadClients()}>Retry phones and browsers</button>
+				{/snippet}
+			</InlineBanner>
+		{/if}
+		{#if model.requests.error && !model.requests.byId(selected)}
+			<InlineBanner tone="warn">
+				<span role="alert">
+					{#if model.requests.refused}
+						This browser cannot show or answer approval requests. Use the desktop app, a browser signed in with the owner
+						password, or a phone or browser you already approved.
+						{#if ownerAccess.status?.trusted_lan}
+							Trusted LAN let this browser in without a sign-in.
+							{#if ownerAccess.status.password_set}
+								Turn it off under Settings > Security, sign in with the owner password when asked, and come back. You can
+								then turn it on again.
+							{:else}
+								Set an owner password under Settings > Security to sign this browser in, and come back.
+							{/if}
+						{/if}
+					{:else}
+						Approval requests: {model.requests.error}
+					{/if}
+				</span>
+				{#snippet actions()}
+					<button type="button" class="st-btn sm" disabled={model.requests.loading} onclick={() => model.requests.refresh()}
+						>Retry requests</button
+					>
 				{/snippet}
 			</InlineBanner>
 		{/if}

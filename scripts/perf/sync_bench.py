@@ -448,6 +448,25 @@ def child():
                 for i in range(body["count"] // 5):
                     transcript.turn(f"Offline catch-up {i}", reply="Synthetic history", answer="Done")
                 result = {"events": await run_sync(transcript.save)}
+            elif kind == "append_mixed":
+                # Short event runs with a chat record between them, each
+                # published on its own: how a day of running chats leaves the
+                # log. ``append`` leaves one unbroken run of events instead.
+                from app.network import catalog
+                from scripts.devloop.seed import Transcript
+                sids = body["sids"]
+                def append_mixed():
+                    written = Counter()
+                    for i in range(body["rounds"]):
+                        sid = sids[i % len(sids)]
+                        transcript = Transcript(sid, DEV_AGENT_ID, "sync-bench")
+                        transcript.turn(f"Offline catch-up {i}", reply="Synthetic history", answer="Done")
+                        transcript.turn(f"Offline catch-up {i}, again", reply="Synthetic history", answer="Done")
+                        written[sid] += transcript.save()
+                        database.update_session(sid, title=f"Offline title {i}")
+                        catalog.publish_owned(session_ids=[sid])
+                    return written
+                result = {"events": await run_sync(append_mixed)}
             elif kind == "stream":
                 from app.api.chat_ws_handler import ChatWebSocketHandler
                 from app.core.mobile_tool_identity import principal
@@ -847,6 +866,35 @@ def run(args):
                         save()
                         print(f"catchup_{count}", round((end-start)*1000), "ms", flush=True)
 
+            # A peer that was away while several chats worked, without waiting
+            # for them to stream: title changes between short runs of events.
+            for i in range(args.runs if args.mixed_catchup and not (
+                    args.stream_only or args.projects_only or args.memory_only) else 0):
+                with attempt(samples, save, "catchup_mixed"):
+                    sids = [str(uuid.uuid4()) for _ in range(6)]
+                    for sid in sids:
+                        a.action("new_chat", sid=sid)
+                    wait_for(lambda: set(sids) <= {r["id"] for r in b.api("sessions?limit=100")})
+                    before = [w.probe("/metrics") for w in (a, b)]
+                    os.kill(b.receipt["pid"], signal.SIGSTOP)
+                    try:
+                        expected = a.action("append_mixed", sids=sids, rounds=args.mixed_catchup // 10)["result"]["events"]
+                        time.sleep(args.offline_seconds)
+                    finally:
+                        start = time.monotonic()
+                        os.kill(b.receipt["pid"], signal.SIGCONT)
+                    _, end = wait_for(lambda: all(b.action("count", sid=sid)["result"] == n
+                                                  for sid, n in expected.items()), timeout=1200, interval=.1)
+                    after = [w.probe("/metrics") for w in (a, b)]
+                    mix = Counter(e["collection"] for e in after[0]["events"]
+                                  if e["kind"] == "published" and e["t"] >= before[0]["now"])
+                    samples.append(dict(journey="catchup_mixed", total_ms=(end-start)*1000,
+                                        events=sum(expected.values()), published=dict(mix),
+                                        stages={label: stage_totals(first, last) for label, first, last
+                                                in zip(("A", "B"), before, after)}))
+                    save()
+                    print("catchup_mixed", round((end-start)*1000), "ms", flush=True)
+
             # A peer that was away while chats really ran: their operation mix
             # (rewrites, chat and turn records between events), not bulk inserts.
             for i in range(args.runs if args.streamed_catchup and not (
@@ -954,6 +1002,8 @@ def main():
     p.add_argument("--catchup", type=int, nargs="*", default=[1000, 10000])
     p.add_argument("--streamed-catchup", type=int, default=0, metavar="CHATS",
                    help="also measure catch-up on CHATS chats streamed while the peer was paused")
+    p.add_argument("--mixed-catchup", type=int, default=0, metavar="EVENTS",
+                   help="also measure catch-up on EVENTS events of six chats with title changes between them")
     p.add_argument("--offline-seconds", type=float, default=10)
     p.add_argument("--idle-seconds", type=float, default=180)
     p.add_argument("--long-seed", action="store_true")

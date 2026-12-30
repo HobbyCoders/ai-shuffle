@@ -63,7 +63,7 @@ import re
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -109,6 +109,20 @@ ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
 # ``_meta`` (seen in 2.1.285). The child forwards it so the parent's hooks and
 # host tools can key on the same id the CLI's transcript uses.
 TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
+# Lookups, listed to Claude Code with MCP's ``readOnlyHint``. Claude Code runs a batch in
+# order and runs calls side by side only while each is known to be read-only
+# (2.1.358): without the hint every lookup waits for the one before it. Not
+# derived from ``risk``: "safe" there means no prompt, and covers tools that
+# change something (Plan, a chat-access command). Recall notes what it returned,
+# in a transaction, so it is safe side by side. The hint grants nothing: the
+# CLI still asks its permission rules, and the gate below still decides.
+READ_ONLY_TOOLS = frozenset({
+    "HistoryExpand", "HistorySearch", "Glob", "Grep",
+    *(f"mcp__builtins__{name}" for name in (
+        "Recall", "SessionSearch", "SessionView", "ListSessions", "ListAgents",
+        "TaskGet", "TaskList", "GetAppErrors", "GetAppLogs", "GetUsage",
+    )),
+})
 # An HTTP route's handler: the decoded JSON body in, nothing out. A
 # ``ValueError`` means the body was refused (400).
 HttpRoute = Callable[[Any], Awaitable[None]]
@@ -260,6 +274,7 @@ async def serve_registry_socket(
     http_token: str | None = None,
     http_routes: dict[str, HttpRoute | JsonHttpRoute] | None = None,
     deferred: Callable[[str], bool] | None = None,
+    read_only_hints: bool = False,
     agent_id_for_tool: Callable[[str | None], str | None] | None = None,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
@@ -283,6 +298,9 @@ async def serve_registry_socket(
     ``deferred`` names the tools the CLI should keep behind its ToolSearch:
     each is still listed and callable, with ``_meta`` ``anthropic/alwaysLoad``
     false so only its name reaches the prompt until the model loads it.
+
+    ``read_only_hints`` marks ``READ_ONLY_TOOLS`` as read-only on the list. Off
+    unless asked for: what another client does with the hint is its own rule.
 
     ``call_through`` is for a client with no deferral of its own (an ACP
     agent): the tools it names are left off the list, announced by
@@ -361,7 +379,8 @@ async def serve_registry_socket(
         resp = misfit or await _answer(
             registry, call_ctx, req,
             tool_filter=tool_filter, permissions=permissions, hooks=hooks,
-            on_stop=on_stop, deferred=deferred, call_through=call_through,
+            on_stop=on_stop, deferred=deferred, read_only_hints=read_only_hints,
+            call_through=call_through,
             on_input_required=on_input_required,
         )
         if not await _send(writer, (json.dumps(resp) + "\n").encode()):
@@ -620,16 +639,19 @@ class _CallExtra(MutableMapping[str, Any]):
         return len(self._own) + sum(1 for k in self._base if k not in self._own)
 
 
-def _call_ctx(ctx: ToolCtx, tool_use_id: str | None) -> ToolCtx:
-    """A shallow copy of ``ctx`` whose ``extra`` carries this call's id.
+def _call_ctx(ctx: ToolCtx, tool_use_id: str | None, hook_ask: str | None = None) -> ToolCtx:
+    """A shallow copy of ``ctx`` whose ``extra`` carries this call's id, and
+    ``hook_ask`` when a hook asked for a confirmation this bridge can't get.
 
     The copy shares every per-session registry (read_files, read_seen, ...)
     with ``ctx``. ``ToolRegistry.dispatch`` publishes the id as
     ``current_tool_use_id`` for handlers that take no ctx.
     """
-    if not tool_use_id:
+    own = {key: value for key, value in (("tool_use_id", tool_use_id or None), ("hook_ask", hook_ask))
+           if value is not None}
+    if not own:
         return ctx
-    extra = _CallExtra(ctx.extra, {"tool_use_id": tool_use_id})
+    extra = _CallExtra(ctx.extra, own)
     return replace(ctx, extra=extra)  # type: ignore[arg-type]
 
 
@@ -728,7 +750,11 @@ async def _gate_call(
             "session_id": ctx.session_id, "name": name, "input": args,
             "tool_use_id": tool_use_id, **identity,
         })
-    call_ctx = _call_ctx(ctx, tool_use_id)
+    # With no permission engine here, a hook's ``ask`` is the host's to put to
+    # its user: its dispatch reads the reason from ``ctx.extra["hook_ask"]``.
+    asked = (hook_reason or "a PreToolUse hook asked for confirmation"
+             if permissions is None and hook_permission == "ask" else None)
+    call_ctx = _call_ctx(ctx, tool_use_id, asked)
     outcome = await registry.dispatch(name, args, call_ctx)
     if on_input_required is not None:
         outcome = await resolve_input_required(
@@ -807,6 +833,7 @@ async def _answer(
     hooks: HookBus | None = None,
     on_stop: OnStop | None = None,
     deferred: Callable[[str], bool] | None = None,
+    read_only_hints: bool = False,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
 ) -> dict[str, Any]:
@@ -832,6 +859,8 @@ async def _answer(
             entry: dict[str, Any] = s.to_api()
             if deferred is not None and deferred(s.name):
                 entry["meta"] = {ALWAYS_LOAD_META_KEY: False}
+            if read_only_hints and s.name in READ_ONLY_TOOLS:
+                entry["annotations"] = {"readOnlyHint": True}
             tools.append(entry)
         if hidden:
             tools.extend(proxy.proxy_tools(hidden))
@@ -856,13 +885,23 @@ async def _answer(
         # A server may start inside a native dispatch, but its caller is a
         # separate CLI process. No request belongs to the starter's step.
         token = current_step_view.set(None)
+        # The host's transient tool surface (the native loop's
+        # ``surface.accepts``). It judges the call before any hook or prompt
+        # and stays entered while the call runs.
+        surface = ctx.extra.get("primary_turn_surface")
+        enter = getattr(surface, "bridge_call", None)
+        scope = (enter(name, args, ctx.extra.get("agent_id")) if enter is not None
+                 else nullcontext())
         try:
-            outcome = await _gate_call(
-                registry, ctx, name, args,
-                permissions=permissions, hooks=hooks, on_stop=on_stop,
-                tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
-                on_input_required=on_input_required,
-            )
+            with scope as refusal:
+                if refusal:
+                    return _refusal(refusal)
+                outcome = await _gate_call(
+                    registry, ctx, name, args,
+                    permissions=permissions, hooks=hooks, on_stop=on_stop,
+                    tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
+                    on_input_required=on_input_required,
+                )
         finally:
             current_step_view.reset(token)
         # MRTR: the tool paused on input_required (an MCP server or a

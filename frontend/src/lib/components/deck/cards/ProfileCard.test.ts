@@ -109,6 +109,11 @@ afterEach(() => {
 });
 
 const heading = (name: string) => screen.findByRole('heading', { level: 2, name });
+/** Open an agent from the list; the page opens none by itself. */
+const open = async (name: string) => {
+	await fireEvent.click(await list().findByRole('button', { name: new RegExp(`^${name}`) }));
+	return heading(name);
+};
 const list = () => within(screen.getByRole('region', { name: 'Agent list' }));
 const tab = (name: string) => screen.getByRole('tab', { name: new RegExp(`^${name}`) });
 
@@ -121,7 +126,7 @@ describe('detail', () => {
 				: get(path)
 		);
 		render(ProfileCard);
-		await heading('Researcher');
+		await open('Researcher');
 		await fireEvent.click(tab('Approvals'));
 		const saved = await screen.findByRole('list', { name: 'Saved approvals' });
 		expect(within(saved).getByText('Bash')).toBeTruthy();
@@ -134,7 +139,7 @@ describe('detail', () => {
 		(isAdmin as unknown as { set: (v: boolean) => void }).set(false);
 		try {
 			render(ProfileCard);
-			await heading('Researcher');
+			await open('Researcher');
 			expect(screen.queryByRole('tab', { name: /^Approvals/ })).toBeNull();
 		} finally {
 			(isAdmin as unknown as { set: (v: boolean) => void }).set(true);
@@ -213,6 +218,21 @@ describe('autosave and identity', () => {
 		expect(mocks.put.mock.calls.at(-1)![1].description || '').toBe(before);
 	});
 
+	// The server compares this with what is stored: tests/api/test_agents_api.py
+	// test_a_rename_keeps_an_odd_voice_value_saved_with_spaces sends the same body.
+	it('trims an old voice value when only the name changes', async () => {
+		agents = agents.map((a) => (a.id === 'agent' ? { ...a, config: { provider_models: { __voice__: ' gpt-old ' } } } : a));
+		await appData.loadProfiles();
+		render(ProfileCard, { initialSelectedId: 'agent' });
+		await heading('Researcher');
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+		await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(1), { timeout: 2000 });
+		expect(mocks.put.mock.calls[0][1]).toMatchObject({
+			name: 'Renamed',
+			config: { provider_models: { __voice__: 'gpt-old' } }
+		});
+	});
+
 	it('keeps settings the page does not edit when another field is saved (#1546)', async () => {
 		agents = agents.map((a) =>
 			a.id === 'agent'
@@ -278,7 +298,7 @@ describe('a name over the 100 limit (code points, as the server counts)', () => 
 describe('create, duplicate, delete', () => {
 	it('creates a blank agent once it has a name', async () => {
 		render(ProfileCard);
-		await heading('Researcher');
+		await open('Researcher');
 		await fireEvent.click(screen.getByRole('button', { name: 'New agent' }));
 		const dialog = screen.getByRole('dialog', { name: 'New agent' });
 		expect(within(dialog).getByRole('radio', { name: /Blank/ }).getAttribute('aria-checked')).toBe('true');
@@ -299,7 +319,7 @@ describe('create, duplicate, delete', () => {
 
 	it('duplicates the open agent under a new name and opens the copy', async () => {
 		render(ProfileCard);
-		await heading('Researcher');
+		await open('Researcher');
 		await fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
 		await waitFor(() => expect(mocks.post).toHaveBeenCalled());
 		const [path, payload] = mocks.post.mock.calls[0];
@@ -312,7 +332,7 @@ describe('create, duplicate, delete', () => {
 
 	it('deletes only after the inline confirm in the danger zone', async () => {
 		render(ProfileCard);
-		await heading('Researcher');
+		await open('Researcher');
 		const zone = screen.getByRole('heading', { name: 'Danger zone' }).closest('section') as HTMLElement;
 		await fireEvent.click(within(zone).getByRole('button', { name: 'Delete' }));
 		expect(within(zone).getByText('Delete Researcher?')).toBeTruthy();
@@ -323,8 +343,9 @@ describe('create, duplicate, delete', () => {
 		await fireEvent.click(within(zone).getByRole('button', { name: 'Delete' }));
 		await fireEvent.click(within(zone).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(mocks.del).toHaveBeenCalledWith('/agents/agent'));
-		// The next agent opens.
-		await heading('Frontend Designer');
+		// Back on the list, with nothing open.
+		await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: 'Researcher' })).toBeNull());
+		expect(list().getByRole('button', { name: /^Frontend Designer/ })).toBeTruthy();
 	});
 
 	it('restores a modified built-in after the confirm', async () => {

@@ -12,6 +12,9 @@ vi.mock('$lib/api/client', () => ({
 	deleteNoteAttachment: vi.fn(), noteAttachmentDownloadUrl: vi.fn()
 }));
 
+// No router: an open note gets no history step, and Back closes it in the page.
+vi.mock('$app/navigation', () => ({ pushState: () => { throw new Error('no router'); }, replaceState: () => {}, goto: vi.fn() }));
+
 const note = (id: string, over: Record<string, unknown> = {}) => ({
 	id, title: `Note ${id}`, content: `content ${id}`, tags: [] as string[], is_pinned: false, file_path: null,
 	created_at: '2026-09-01', updated_at: '2026-09-01', ...over
@@ -59,10 +62,22 @@ describe('Notes create, rename and delete', () => {
 		expect(updateNote).not.toHaveBeenCalled();
 	});
 
+	it('going back keeps the rows on screen while the list is read again', async () => {
+		render(NotesCard);
+		await fireEvent.click(await screen.findByRole('button', { name: /Note B/ }));
+		await waitFor(() => expect(title().value).toBe('Note B'));
+		vi.mocked(getNotes).mockReturnValue(new Promise(() => {}));
+		await new Promise((done) => setTimeout(done));
+		await fireEvent.click(screen.getByRole('button', { name: 'Back to Notes' }));
+		await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Note title' })).toBeNull());
+		expect(screen.getByRole('button', { name: /Note B/ })).toBeTruthy();
+	});
+
 	it('closing an untitled draft asks first, and discarding it closes the editor without saving', async () => {
 		render(NotesCard);
 		await fireEvent.click(newNote());
 		await fireEvent.input(body(), { target: { value: 'scratch thought' } });
+		await new Promise((done) => setTimeout(done));
 		await fireEvent.click(screen.getByRole('button', { name: 'Back to Notes' }));
 		expect(dialog()!.textContent).toContain('You have unsaved changes. Discard them?');
 		await fireEvent.click(confirmIn('Discard'));

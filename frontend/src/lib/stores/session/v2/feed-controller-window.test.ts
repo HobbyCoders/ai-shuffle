@@ -11,7 +11,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('$lib/services/error-reporter', () => ({ reportClientError: vi.fn() }));
 
-import { feedController, OLDER_SILENCE_MS } from './feed-controller';
+import { feedController, OLDER_AUTO_RETRY_MS } from './feed-controller';
+import { OLDER_RETRY_MS, OLDER_SILENCE_MS } from './older-page';
 import { reduceAll, withLogEpoch, type WireEvent } from './reducer';
 import type { ActiveSessionState } from '../../active-session';
 import { replayFrames, windowStarts, type StoredEvent as Ev } from './__fixtures__/replay-server';
@@ -24,19 +25,24 @@ let epoch = 'epoch-1';
 /** Where a `tail=1` load starts; null: the server sends everything. */
 let tailFrom: number | null = null;
 /** The off switch: `tail=1` means nothing, and a compacted chat leaves its
- *  early part out of a load that is not `full=1`. */
+ *  early part out of a load that does not ask for all of it. */
 let switchedOff = false;
 /** First seq such a load of a compacted chat sends. */
 let keptFrom: number | null = null;
-/** Answer nothing to `full=1` (a worker that hangs). */
+/** Where the page in front of `before` starts; null: it holds all there is. */
+let pageStart: (before: number) => number | null = () => null;
+/** Answer nothing to a page of older turns (a worker that hangs). */
 let hangs = false;
+/** How many page requests to refuse, and with what. */
+let refuse: { times: number; status: number } = { times: 0, status: 500 };
+/** The page requests made, and what holds their answers back. */
+let pages: URL[] = [];
+let heldAnswer: Promise<void> | null = null;
 /** What the server says it has stored, and how often it was asked. */
 let storedTotal = 5000;
 let totalReads = 0;
 /** What the window's own frame says about the part it leaves out. */
 let launches: Ev[] = [];
-/** Answer `full=1` like a worker from before it existed. */
-let ignoresFull = false;
 
 interface Connection {
 	url: URL;
@@ -55,8 +61,21 @@ const frame = (e: Ev) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify
 const control = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 const lastSeq = () => log[log.length - 1]?.seq ?? 0;
 
+async function olderPage(url: URL, signal: AbortSignal): Promise<Response> {
+	pages.push(url);
+	if (refuse.times > 0) { refuse.times--; return new Response('no', { status: refuse.status }); }
+	if (hangs) return new Response(new ReadableStream({}), { status: 200 });
+	const before = Number(url.searchParams.get('before'));
+	const start = pageStart(before), of = epoch;
+	const events = replayFrames(log.filter(e => e.seq < before), (start ?? 1) - 1);
+	await heldAnswer;
+	if (signal.aborted) throw new Error('aborted');
+	return new Response(JSON.stringify({ start, epoch: of, launches: [], events }), { status: 200 });
+}
+
 function fakeFetch(input: string, init: RequestInit): Promise<Response> {
 	const url = new URL(input, 'http://x');
+	if (url.pathname.endsWith('/earlier')) return olderPage(url, init.signal!);
 	let from = Number(url.searchParams.get('from_seq'));
 	let out!: ReadableStreamDefaultController<Uint8Array>;
 	const encoder = new TextEncoder();
@@ -71,10 +90,7 @@ function fakeFetch(input: string, init: RequestInit): Promise<Response> {
 	connections.push(connection);
 	const sent = url.searchParams.get('epoch');
 	if (from > 0 && sent && sent !== epoch) { connection.send(control('reset', { reason: 'epoch', epoch })); from = 0; }
-	if (hangs && url.searchParams.get('full') === '1') {
-		return Promise.resolve(new Response(body, { status: 200, headers: { 'x-log-epoch': epoch } }));
-	}
-	const whole = from > 0 || (url.searchParams.get('full') === '1' && !ignoresFull);
+	const whole = from > 0 || url.searchParams.get('full') === '1';
 	if (!whole && url.searchParams.get('tail') === '1' && !switchedOff) {
 		if (tailFrom !== null) {
 			connection.send(control('window_start', { seq: tailFrom, launches }));
@@ -125,7 +141,7 @@ async function openLongChat(): Promise<void> {
 
 beforeEach(() => {
 	vi.useFakeTimers();
-	log = []; epoch = 'epoch-1'; tailFrom = keptFrom = null; launches = []; ignoresFull = switchedOff = hangs = false; storedTotal = 5000; totalReads = 0; connections = []; cutAfter = [];
+	log = []; epoch = 'epoch-1'; tailFrom = keptFrom = null; launches = []; switchedOff = hangs = false; pageStart = () => null; refuse = { times: 0, status: 500 }; pages = []; heldAnswer = null; storedTotal = 5000; totalReads = 0; connections = []; cutAfter = [];
 	vi.stubGlobal('fetch', vi.fn(fakeFetch));
 	state = {
 		sessionId: SESSION, messages: [], isStreaming: false, activeTasks: [], queuedMessages: [],
@@ -230,7 +246,7 @@ describe('opening a long chat', () => {
 		expect(feedController.cachedPatch(SESSION)?.earlierLaunches).toMatchObject(named);
 		feedController.start(SESSION);
 		await settle(300);
-		await feedController.loadFullHistory(SESSION);
+		await ends(feedController.loadFullHistory(SESSION));
 		expect(state.earlierLaunches).toEqual([]);
 	});
 
@@ -242,7 +258,7 @@ describe('opening a long chat', () => {
 		await settle(300);
 		expect(connections[1].from).toBe(lastSeq());
 		expect(state.olderHistory).toBe('available');
-		await feedController.loadFullHistory(SESSION);
+		await ends(feedController.loadFullHistory(SESSION));
 		expect(texts()).toEqual(full());
 	});
 
@@ -256,47 +272,180 @@ describe('opening a long chat', () => {
 	});
 });
 
-describe('the full history', () => {
-	it('takes the window\'s place in one step', async () => {
+const startOf = (id: string) => log.find(e => e.turn_id === id)!.seq;
+/** Hold every page's answer until the returned function is called. */
+function holdPages(): () => void {
+	let release!: () => void;
+	heldAnswer = new Promise((resolve) => (release = resolve));
+	return () => { heldAnswer = null; release(); };
+}
+/** Start a load, let its timers run, and say how it ended. */
+async function ends(load: Promise<boolean>, ms = 300): Promise<boolean> {
+	const [ended] = await Promise.all([load, settle(ms)]);
+	return ended;
+}
+
+describe('a page of older turns', () => {
+	it('takes its place in front in one step, and only it is read', async () => {
 		await openLongChat();
+		pageStart = () => startOf('t2');
 		const lengths = new Set<number>();
 		feedController.attach({
 			update: (fn) => { state = fn(state); lengths.add(state.messages.length); }, getState: () => state,
 			requestPendingQuestions: () => {}, requestPendingPermissions: () => {}, resolveInteractionByRequestId: () => {},
 		});
 		const shown = state.messages.map(m => m.id);
-		const loading = feedController.loadFullHistory(SESSION);
+		const loading = feedController.loadOlderPage(SESSION);
 		expect(state.olderHistory).toBe('loading');
-		expect(feedController.loadFullHistory(SESSION)).toBe(loading);
-		await expect(loading).resolves.toBe(true);
-		expect(texts()).toEqual(full());
-		expect([...lengths]).toEqual([4, 12]);
+		expect(feedController.loadOlderPage(SESSION)).toBe(loading);
+		expect(await ends(loading)).toBe(true);
+		expect(texts()).toEqual(full().slice(4));
+		expect([...lengths]).toEqual([4, 8]);
 		// The rows on screen are the same rows.
 		expect(state.messages.slice(-4).map(m => m.id)).toEqual(shown);
-		expect(state.olderHistory).toBeNull();
+		expect(state).toMatchObject({ olderHistory: 'available', historyStart: startOf('t2'), historyPartial: true });
+		expect(pages.map(url => url.searchParams.get('before'))).toEqual([String(startOf('t4'))]);
+		// The chat's own feed was left alone, and the next page goes on from there.
+		expect(connections).toHaveLength(1);
+		pageStart = () => null;
+		expect(await ends(feedController.loadOlderPage(SESSION))).toBe(true);
+		expect(pages[1].searchParams.get('before')).toBe(String(startOf('t2')));
+		expect(texts()).toEqual(full());
+		expect(state).toMatchObject({ olderHistory: null, historyStart: null, historyPartial: false });
 		expect(state.totalTokensOut).toBe(60);
-		expect(connections[1].closed).toBe(true);
-		expect(connections[0].closed).toBe(false);
 	});
 
 	it('neither misses nor doubles what arrives while it loads', async () => {
 		await openLongChat();
-		cutAfter = [undefined, 5];
-		const loading = feedController.loadFullHistory(SESSION); // drops after 5 events
-		await settle();
+		const answer = holdPages();
+		const loading = feedController.loadOlderPage(SESSION);
 		// A turn starts streaming on the live feed meanwhile.
 		live(...append({ type: 'turn.started', turn_id: 't6' }, { type: 'message.user', turn_id: 't6', content: 'new' },
 			{ type: 'assistant.text_delta', turn_id: 't6', text: 'one ' }));
 		await settle(300);
 		expect(state.messages.at(-1)?.content).toBe('one ');
-		await settle(2_000); // the background load reconnects at its own cursor
-		await expect(loading).resolves.toBe(true);
-		expect(connections[2].from).toBe(5);
-		expect(connections[2].url.searchParams.get('epoch')).toBe(epoch);
-		live(...append({ type: 'assistant.text_delta', turn_id: 't6', text: 'two' }));
+		live(...append({ type: 'assistant.text_delta', turn_id: 't6', text: 'two ' }));
+		answer();
+		expect(await ends(loading)).toBe(true);
+		live(...append({ type: 'assistant.text_delta', turn_id: 't6', text: 'three' }));
 		await settle(300);
 		expect(texts()).toEqual(full());
 		expect(state.isStreaming).toBe(true);
+	});
+
+	it('tries again by itself before the reader hears of a failure', async () => {
+		await openLongChat();
+		refuse = { times: OLDER_RETRY_MS.length, status: 502 };
+		const loading = feedController.loadOlderPage(SESSION);
+		await settle(500);
+		expect(state.olderHistory).toBe('loading');
+		expect(await ends(loading, 10_000)).toBe(true);
+		expect(pages).toHaveLength(OLDER_RETRY_MS.length + 1);
+		expect(texts()).toEqual(full());
+	});
+
+	it('says so when it cannot be read, and scrolling asks again only later', async () => {
+		await openLongChat();
+		refuse = { times: 1, status: 404 };
+		expect(await ends(feedController.loadOlderPage(SESSION))).toBe(false);
+		expect(pages).toHaveLength(1); // no retry changes a 404
+		expect(state).toMatchObject({ olderHistory: 'failed', historyPartial: true });
+		expect(texts()).toEqual(['continue', 'reply t4', 'continue', 'reply t5']);
+		expect(await ends(feedController.loadOlderPage(SESSION, { automatic: true }))).toBe(false);
+		expect(pages).toHaveLength(1);
+		await settle(OLDER_AUTO_RETRY_MS);
+		expect(await ends(feedController.loadOlderPage(SESSION, { automatic: true }))).toBe(true);
+		expect(texts()).toEqual(full());
+	});
+
+	it('leaves thinking that streamed in as it was shown', async () => {
+		await openLongChat();
+		const say = (type: string, more: object) => live(...append({ type, turn_id: 't6', ...more }));
+		say('turn.started', {});
+		say('message.user', { content: 'think' });
+		for (const [text, subtype] of [['**One**', 'reasoning_summary'], ['**Two**', 'reasoning_summary'], ['raw ', 'reasoning'], ['words', 'reasoning']]) {
+			say('assistant.thinking_delta', { text, subtype });
+		}
+		await settle(300);
+		const thinking = () => state.messages.filter(m => m.type === 'thinking').map(m => [m.thinkingSubtype, m.content]);
+		const shown = thinking();
+		expect(shown).toEqual([['reasoning_summary', '**One**\n\n**Two**'], ['reasoning', 'raw words']]);
+		expect(await ends(feedController.loadOlderPage(SESSION))).toBe(true);
+		expect(thinking()).toEqual(shown);
+	});
+
+	it.each(['before its request', 'with its page read'])('does not wait for ever on a silent live feed, %s', async (when) => {
+		await openLongChat();
+		let loading: Promise<boolean>;
+		const real = globalThis.fetch;
+		const silence = () => vi.stubGlobal('fetch', vi.fn((input: string, init: RequestInit) => (input.includes('/earlier')
+			? real(input, init) : Promise.resolve(new Response(new ReadableStream({}), { status: 200 })))));
+		if (when === 'before its request') {
+			feedController.stop();
+			silence();
+			feedController.start(SESSION); // from the cache
+			loading = feedController.loadOlderPage(SESSION);
+		} else {
+			const answer = holdPages();
+			loading = feedController.loadOlderPage(SESSION);
+			await settle(300);
+			connections[0].send(control('catching_up', {}));
+			await settle(100);
+			answer();
+		}
+		await settle(OLDER_SILENCE_MS - 3_000);
+		expect(state.olderHistory).toBe('loading');
+		expect(await ends(loading, 5_000)).toBe(false);
+		expect(state.olderHistory).toBe('failed');
+	});
+
+	it('waits for a phone that sleeps in the middle of it', async () => {
+		await openLongChat();
+		refuse = { times: 1, status: 502 };
+		const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+		const loading = feedController.loadOlderPage(SESSION);
+		await settle(120_000);
+		expect(state.olderHistory).toBe('loading');
+		expect(pages).toHaveLength(1);
+		hidden.mockReturnValue(false);
+		document.dispatchEvent(new Event('visibilitychange'));
+		expect(await ends(loading)).toBe(true);
+		expect(texts()).toEqual(full());
+		hidden.mockRestore();
+	});
+
+	it('comes back from the cache with what it held, and pages on from there', async () => {
+		await openLongChat();
+		pageStart = () => startOf('t2');
+		await ends(feedController.loadOlderPage(SESSION));
+		live(...turn('t6'));
+		await settle(300);
+		feedController.stop();
+		turn('t7');
+		feedController.start(SESSION);
+		await settle(300);
+		pageStart = () => null;
+		expect(await ends(feedController.loadOlderPage(SESSION))).toBe(true);
+		expect(texts()).toEqual(full());
+	});
+});
+
+describe('the full history', () => {
+	it('is read page by page until it is whole', async () => {
+		await openLongChat();
+		pageStart = (before) => (before > startOf('t1') ? log.findLast(e => e.type === 'turn.started' && e.seq < before)!.seq : null);
+		expect(await ends(feedController.loadFullHistory(SESSION))).toBe(true);
+		expect(pages).toHaveLength(4);
+		expect(texts()).toEqual(full());
+		expect(state).toMatchObject({ olderHistory: null, historyPartial: false });
+	});
+
+	it('keeps the pages it got when a later one fails', async () => {
+		await openLongChat();
+		pageStart = () => { refuse = { times: 9, status: 500 }; return startOf('t2'); };
+		expect(await ends(feedController.loadFullHistory(SESSION), 20_000)).toBe(false);
+		expect(texts()).toEqual(full().slice(4));
+		expect(state).toMatchObject({ olderHistory: 'failed', historyPartial: true });
 	});
 
 	/** A live reader that stopped inside a word, and the replay frame that joins it. */
@@ -311,15 +460,15 @@ describe('the full history', () => {
 			live(...append({ type: 'turn.started', turn_id: 't6' }, { type: 'message.user', turn_id: 't6', content: 'new' },
 				{ type: 'subagent.started', turn_id: 't6', task_id: 'a6', description: 'job' }));
 			await settle(300);
-			connections[0].drop();
-			append({ turn_id: 't6', ...first });
-			const loading = feedController.loadFullHistory(SESSION); // reads as far as the first piece
+			// The live feed drops inside a word and comes back to one frame holding both pieces.
+			live(...append({ turn_id: 't6', ...first }));
+			const answer = holdPages();
+			const loading = feedController.loadFullHistory(SESSION);
 			await settle(300);
-			// The live feed comes back to one frame holding both pieces.
-			const [last] = append({ turn_id: 't6', ...second });
-			for (const c of connections.slice(1)) c.send(frame(last));
-			await settle(2_000);
-			await expect(loading).resolves.toBe(true);
+			connections[0].drop();
+			append({ turn_id: 't6', ...second });
+			answer();
+			expect(await ends(loading, 2_000)).toBe(true);
 			expect(JSON.stringify(state.messages)).not.toContain('hehello');
 			expect(texts()).toEqual(full());
 			expect(state.messages.find(m => m.type === 'subagent')?.agentChildren?.map(c => c.content))
@@ -327,32 +476,15 @@ describe('the full history', () => {
 		});
 	}
 
-	it('holds more than the window even when the chat was compacted meanwhile', async () => {
-		await openLongChat();
-		keptFrom = log.find(e => e.turn_id === 't5')!.seq + 1; // past the window's own start
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true);
-		expect(texts()).toEqual(full());
-		expect(connections[1].url.searchParams.get('full')).toBe('1');
-	});
-
 	it('ends where the live feed is, not where it read to itself', async () => {
 		await openLongChat();
 		const before = full();
 		const rows = turn('t6'); // stored, but not delivered live yet
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true);
+		expect(await ends(feedController.loadFullHistory(SESSION))).toBe(true);
 		expect(texts()).toEqual(before);
 		live(...rows);
 		await settle(300);
 		expect(texts()).toEqual(full());
-	});
-
-	it('leaves the window alone when an older worker cannot send everything', async () => {
-		await openLongChat();
-		keptFrom = log.find(e => e.turn_id === 't5')!.seq + 1;
-		ignoresFull = true;
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(false);
-		expect(texts()).toEqual(['continue', 'reply t4', 'continue', 'reply t5']);
-		expect(state).toMatchObject({ olderHistory: 'failed', historyPartial: true });
 	});
 
 	it('completes a chat that opened without its compacted part', async () => {
@@ -363,7 +495,7 @@ describe('the full history', () => {
 		await settle(300);
 		expect(state).toMatchObject({ olderHistory: null, historyPartial: true });
 		expect(state.messages.filter(m => m.role === 'user')).toHaveLength(2);
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true);
+		expect(await ends(feedController.loadFullHistory(SESSION))).toBe(true);
 		expect(texts()).toEqual(full());
 		expect(state).toMatchObject({ olderHistory: null, historyPartial: false });
 	});
@@ -395,63 +527,62 @@ describe('the full history', () => {
 		await settle(300);
 		expect(state.messages.some(m => m.id === 'local-1')).toBe(true);
 		state = { ...state, messages: [...state.messages, { ...mine, id: 'local-2', commandId: 'c2', content: 'waiting' } as never] };
-		await feedController.loadFullHistory(SESSION);
+		await ends(feedController.loadFullHistory(SESSION));
 		expect(state.messages.map(m => m.id)).toContain('local-1');
 		expect(texts()).toEqual([...full(), 'waiting']);
 	});
 
 	it('is given up when the chat is left', async () => {
 		await openLongChat();
-		cutAfter = [undefined, 2];
+		holdPages();
 		const loading = feedController.loadFullHistory(SESSION);
 		await settle();
 		feedController.stop();
-		await settle();
-		await expect(loading).resolves.toBe(false);
+		expect(await ends(loading)).toBe(false);
 		await settle(5_000);
-		expect(connections).toHaveLength(2);
+		expect(pages).toHaveLength(1);
 	});
 
 	it.each([true, false])('goes on when the same chat is opened again (from the cache: %s)', async (cached) => {
 		// Start-up opens a linked chat a second time once its own data is in.
 		await openLongChat();
-		cutAfter = [undefined, 2];
-		const loading = feedController.loadFullHistory(SESSION);
+		const answer = holdPages();
+		const loading = feedController.loadOlderPage(SESSION);
 		await settle();
 		feedController.stop();
 		if (!cached) feedController.invalidate(SESSION);
 		state = { ...state, messages: [], olderHistory: null };
 		feedController.start(SESSION);
 		expect(state.olderHistory).toBe('loading');
-		expect(feedController.loadFullHistory(SESSION)).toBe(loading);
-		await settle(300);
-		await expect(loading).resolves.toBe(true);
+		expect(feedController.loadOlderPage(SESSION)).toBe(loading);
+		answer();
+		expect(await ends(loading)).toBe(true);
 		expect(texts()).toEqual(full());
 		expect(state.olderHistory).toBeNull();
 	});
 
 	it('is given up when another chat is opened instead', async () => {
 		await openLongChat();
-		cutAfter = [undefined, 2];
+		holdPages();
 		const loading = feedController.loadFullHistory(SESSION);
 		await settle();
 		feedController.stop();
 		feedController.start('another-chat');
-		await expect(loading).resolves.toBe(false);
+		expect(await ends(loading)).toBe(false);
 	});
 
 	it('starts the chat over when the log was replaced meanwhile', async () => {
 		await openLongChat();
 		log = []; tailFrom = null; epoch = 'epoch-2';
 		turn('fresh', 'after the clear');
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true); // all of the new log
+		expect(await ends(feedController.loadFullHistory(SESSION))).toBe(true); // all of the new log
 		expect(texts()).toEqual(['after the clear', 'reply fresh']);
 		expect(state.olderHistory).toBeNull();
 	});
 
 	it('comes back whole after a reset, for a reader who already had it', async () => {
 		await openLongChat();
-		await feedController.loadFullHistory(SESSION);
+		await ends(feedController.loadFullHistory(SESSION));
 		epoch = 'epoch-2';
 		connections[0].send(control('reset', { reason: 'epoch', epoch }));
 		await settle(300);
@@ -459,36 +590,22 @@ describe('the full history', () => {
 		expect(texts()).toEqual(full());
 	});
 
-	it('gives up on a worker that goes silent, says so, and works when asked again', async () => {
+	it('gives up on a worker that stays silent, says so, and works when asked again', async () => {
 		await openLongChat();
 		hangs = true;
 		const loading = feedController.loadFullHistory(SESSION);
-		await settle(OLDER_SILENCE_MS - 1_000);
+		await settle(OLDER_SILENCE_MS + 500);
 		expect(state.olderHistory).toBe('loading');
-		await settle(1_500);
-		await expect(loading).resolves.toBe(false);
+		expect(await ends(loading, 3 * OLDER_SILENCE_MS)).toBe(false);
 		expect(state).toMatchObject({ olderHistory: 'failed', historyPartial: true });
 		expect(texts()).toEqual(['continue', 'reply t4', 'continue', 'reply t5']);
-		live(...turn('t6')); // the chat itself goes on
+		const rows = turn('t6'); // the chat itself goes on, on the connection it has by now
+		for (const e of rows) connections.at(-1)!.send(frame(e));
 		await settle(300);
 		expect(texts().at(-1)).toBe('reply t6');
 		hangs = false;
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true);
+		expect(await ends(feedController.loadFullHistory(SESSION))).toBe(true);
 		expect(state.olderHistory).toBeNull();
-		expect(texts()).toEqual(full());
-	});
-
-	it('keeps waiting as long as the history keeps coming', async () => {
-		await openLongChat();
-		hangs = true;
-		const loading = feedController.loadFullHistory(SESSION);
-		await settle(100);
-		for (const row of log) {
-			await settle(OLDER_SILENCE_MS / 2);
-			connections[1].send(frame(row));
-		}
-		connections[1].send(control('caught_up', { seq: lastSeq(), epoch }));
-		await expect(loading).resolves.toBe(true);
 		expect(texts()).toEqual(full());
 	});
 });
@@ -627,6 +744,10 @@ describe('any order of events, drops, visits and history loads', () => {
 				const open = Math.min(...agents.map(id => log.find(e => e.type === 'subagent.started' && e.task_id === id)!.seq));
 				const allowed = windowStarts(log).filter(seq => seq <= open);
 				tailFrom = allowed.length && chance(0.8) ? pick(allowed) : null;
+				pageStart = (before) => {
+					const earlier = windowStarts(log).filter(seq => seq < before && seq > 1);
+					return earlier.length && chance(0.7) ? pick(earlier) : null;
+				};
 			},
 		};
 	}
@@ -648,7 +769,11 @@ describe('any order of events, drops, visits and history loads', () => {
 			if (what < 4) for (let n = 1 + below(5); n--;) server.step();
 			else if (what < 6) for (const c of open) deliver(c, 1 + below(6));
 			else if (what === 6 && open.length) dice.pick(open).drop();
-			else if (what === 7 && (seed % 2 || chance(0.15))) { loads++; void feedController.loadFullHistory(SESSION); }
+			else if (what === 7 && (seed % 2 || chance(0.15))) {
+				loads++;
+				if (chance(0.2)) refuse = { times: 1 + below(3), status: 500 };
+				void (chance(0.5) ? feedController.loadFullHistory(SESSION) : feedController.loadOlderPage(SESSION));
+			}
 			else if (what === 8 && chance(0.4)) {
 				feedController.stop();
 				for (let n = below(12); n--;) server.step();
@@ -689,7 +814,7 @@ describe('any order of events, drops, visits and history loads', () => {
 		const runs = Number(process.env.WINDOW_FUZZ_RUNS ?? 150);
 		const first = Number(process.env.WINDOW_FUZZ_SEED ?? 1);
 		for (let seed = first; seed < first + runs; seed++) {
-			log = []; tailFrom = keptFrom = null; connections = [];
+			log = []; tailFrom = keptFrom = null; connections = []; refuse = { times: 0, status: 500 };
 			switchedOff = seed % 5 === 0;
 			state = { ...state, messages: [], isLoadingSession: true, isStreaming: false, activeTasks: [], olderHistory: null };
 			const { loads, windowed } = await run(seed);

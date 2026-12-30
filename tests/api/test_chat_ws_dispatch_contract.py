@@ -1315,6 +1315,21 @@ async def test_new_chat_on_another_worker_whose_creation_is_unconfirmed_is_refus
     else:
         assert errors[0]["offer_fork"] is True
     assert turns_db.get_queued_turns(errors[0]["session_id"]) == []
+    # Its row is stored here either way, so its picks are not for another chat.
+    assert "not_created" not in errors[0]
+
+
+async def test_only_a_refusal_before_the_chat_exists_says_so(ws_env):
+    """``not_created`` lets the sender use the draft's one-time picks again."""
+    sid = _make_session("sess-there")
+    async with _connect(ws_env) as conn:
+        for sent, marked in (({"profile": "no-such-agent"}, True), ({"session_id": sid, "prompt": ""}, False)):
+            replies = await conn.roundtrip({
+                "type": "query", "prompt": "hi", "profile": "default",
+                "client_message_id": "client-" + "b" * 32, **sent,
+            })
+            error = next(frame for frame in replies if frame.get("type") == "error")
+            assert error.get("not_created", False) is marked
 
 
 # ═══ tabs_update ═════════════════════════════════════════════════════════════

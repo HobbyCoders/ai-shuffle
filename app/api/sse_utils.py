@@ -8,10 +8,24 @@ so a normal disconnect ends the stream cleanly instead of collapsing through the
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import anyio
 from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
+
+from app.api.ws_key_watch import watch_api_key
+
+
+class _Viewer:
+    """Who reads an event stream, closable the way ``ws_key_watch`` closes a socket."""
+
+    def __init__(self, principal):
+        self.state = SimpleNamespace(mobile_tool_principal=principal)
+        self.gone = asyncio.Event()
+
+    async def close(self, code=1000, reason=""):
+        self.gone.set()
 
 
 class PassiveEventResponse(StreamingResponse):
@@ -19,16 +33,27 @@ class PassiveEventResponse(StreamingResponse):
 
     Close it when the server begins draining HTTP, before lifespan teardown.
     Ordinary StreamingResponse instances (including query SSE) do not opt in.
+
+    ``principal`` is the paired device that reads it (``request_principal``):
+    the stream ends once that device is revoked or signs out, as its sockets do.
     """
 
+    def __init__(self, content, *args, principal=None, **kwargs):
+        super().__init__(content, *args, **kwargs)
+        self._principal = principal
+
     async def __call__(self, scope, receive, send):
-        self._shutdown_event = scope.get("shuffle.http_shutdown")
-        await super().__call__(scope, receive, send)
+        viewer = _Viewer(self._principal)
+        self._stops = [viewer.gone] if self._principal else []
+        if scope.get("shuffle.http_shutdown") is not None:
+            self._stops.append(scope["shuffle.http_shutdown"])
+        async with watch_api_key(viewer):
+            await super().__call__(scope, receive, send)
 
     async def stream_response(self, send):
-        if self._shutdown_event is None:
+        if not self._stops:
             return await super().stream_response(send)
-        # Send the response start outside the shutdown scope. A drain that
+        # Send the response start outside the stop scope. A drain that
         # cancels before it has gone out (a reconnect while stopping, or a
         # checkpointing send such as BaseHTTPMiddleware's stream) would
         # otherwise leave the final body below with no start: Starlette's
@@ -42,11 +67,12 @@ class PassiveEventResponse(StreamingResponse):
 
         completed = False
         async with anyio.create_task_group() as group:
-            async def stop_on_shutdown():
-                await self._shutdown_event.wait()
+            async def stop_on(event):
+                await event.wait()
                 group.cancel_scope.cancel()
 
-            group.start_soon(stop_on_shutdown)
+            for event in self._stops:
+                group.start_soon(stop_on, event)
             try:
                 await super().stream_response(send_body)
                 completed = True

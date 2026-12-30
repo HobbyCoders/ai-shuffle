@@ -6,13 +6,13 @@ import { installMobileShell } from '../src/shell/register';
 
 /**
  * Browser review fixture for the phone's chat controls (#1816): the
- * worker chip, the docked prompts, the composer and
- * context line, and the sheets they open, on the mockup's data. Every request is answered
- * here; nothing reaches a backend.
+ * worker chip, the docked prompts, the composer, its
+ * status line, the panel behind its tool button and the sheets they open, on the mockup's data.
+ * Every request is answered here; nothing reaches a backend.
  *
  *   ?theme=vercel   the Vercel preset instead of the default dark theme
  *   ?mode=light     the light theme
- *   ?tools=all      the Terminal and Vault buttons join Tasks and Browser on the line
+ *   ?tools=all      Terminal and Vault join Tasks and Browser on the panel
  *   ?turn=idle      no turn running (Runs on moves now instead of queueing)
  *   ?prompt=question|access|none  what waits above the composer
  *   ?bound=unknown|server  an xAI model with no advertised context window, and

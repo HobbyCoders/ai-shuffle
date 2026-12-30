@@ -37,6 +37,7 @@ import { subagentChats } from '../subagent-chats';
 // V2 Phase 1: SSE-fed reducer store — the transcript authority for a session.
 import { feedController } from './v2/feed-controller';
 import { setSkipRestore } from './session-init';
+import { checkoutFields, pickOf, spentCheckout } from './draft-checkout';
 import { flushPendingDraft } from './draft-persistence';
 import { pendingQueue, restoredDraftFields } from './pending-queue';
 import { queueHydration } from './queue-hydration';
@@ -146,13 +147,6 @@ interface LiveSnapshot {
 	activeTasks?: Task[];
 }
 
-/** A compose's checkout once an opening has spent it: no branch, no picked
- *  worktree. Worktree on/off (`worktreeIntent`) is the user's and stays. */
-export const SPENT_CHECKOUT = {
-	worktreeId: null, worktreeBranch: '', selectedWorktreeBranch: null, worktreeMode: 'new', worktreeBaseBranch: '',
-	worktreeCreateNewBranch: false, worktreeCheckoutPending: false, worktreeDeleted: false,
-} as const satisfies Partial<SessionEphemeral>;
-
 /** Worktree metadata from the session list, used to restore worktree state
  * when the ephemeral cache doesn't have an entry for the target session. */
 export interface SessionWorktreeInfo {
@@ -185,6 +179,7 @@ interface SessionSwitcher {
 	getPersistedProfile: () => string;
 	getPersistedProject: () => string;
 	getPersistedWorktreeIntent: typeof getPersistedWorktreeIntent;
+	projectRejectsWorktrees: typeof projectRejectsWorktrees;
 	loadSelectionFromBackend: () => Promise<{ selectedProfile: string; selectedProject: string } | null>;
 	saveSelectionToBackend: (profile: string, project: string) => void;
 	destroy: () => void;
@@ -232,8 +227,7 @@ export function listedComposeMode(pick: { projectId: string; projectV2Id: string
 export function withoutBorrowedComposeProject(value: PersistedSession): PersistedSession {
 	if (value.sessionId || value.mode === 'voice' || value.worktreeBranch || value.worktreeId) return value;
 	if (!value.project && !value.projectV2Id) return value;
-	return { ...value, mode: 'chat', project: '', projectV2Id: null, workspaceProjectIds: [], worktreeIntent: 'local',
-		selectedWorktreeBranch: null, worktreeMode: 'new' };
+	return { ...value, mode: 'chat', project: '', projectV2Id: null, workspaceProjectIds: [], ...checkoutFields({ kind: 'off' }) };
 }
 
 /** Reuse the already-loaded Git status; never borrow another project's status. */
@@ -320,24 +314,6 @@ export function attachedSinceSaved(
 	if (saved.mode != null && normalizeSessionMode(saved.mode) !== 'chat') return false;
 	return !!(row.project_id || row.project_v2_id) && normalizeSessionMode(row.mode) !== 'chat';
 }
-
-/**
- * The repository slice of a fresh compose: no project, so no checkout either.
- * Without a project the composer offers no branch picker or Local/Worktree
- * toggle, so a leftover worktree intent would bind a checkout the user has no
- * control to inspect or undo. A kept draft puts its own place back afterwards.
- */
-const NO_PROJECT_SLICE: Pick<
-	ActiveSessionState,
-	'project' | 'projectV2Id' | 'worktreeIntent' | 'worktreeId' | 'worktreeBranch' | 'selectedWorktreeBranch'
-> = {
-	project: '',
-	projectV2Id: null,
-	worktreeIntent: 'local',
-	worktreeId: null,
-	worktreeBranch: '',
-	selectedWorktreeBranch: null,
-};
 
 /**
  * Last-used run binding — the model, effort and permission mode the user last
@@ -519,8 +495,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			selectedWorktreeBranch: state.selectedWorktreeBranch,
 			worktreeMode: state.worktreeMode,
 			worktreeCreateNewBranch: state.worktreeCreateNewBranch,
-			worktreeCheckoutPending: state.worktreeCheckoutPending,
 			worktreeDeleted: state.worktreeDeleted,
+			newChatAway: !state.sessionId && state.newChatAway === true,
 		};
 	}
 
@@ -534,11 +510,14 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	 * else (e.g. text typed meanwhile), but never the spent checkout binding.
 	 * After a reload `isCreatingWorktree` is false while the page still checks
 	 * whether that opening was delivered: `leavingOpening` says so (#1756).
+	 * A worktree picked by its row goes over the socket: spent while this page
+	 * waits for that chat, and a refusal does not bring it back.
 	 */
 	function buildLeavingEphemeral(state: ActiveSessionState, leavingOpening = false): SessionEphemeral {
 		const ephemeral = buildEphemeral(state);
-		if (state.sessionId || !(state.isCreatingWorktree || leavingOpening)) return ephemeral;
-		return { ...ephemeral, ...SPENT_CHECKOUT };
+		if (state.sessionId) return ephemeral;
+		if (!(state.isCreatingWorktree || leavingOpening || internal.awaitingNewSession)) return ephemeral;
+		return { ...ephemeral, ...spentCheckout(state) };
 	}
 
 	function saveSelectionToBackend(profile: string, project: string) {
@@ -575,11 +554,11 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			worktreeId: state.worktreeId,
 			worktreeBranch: state.worktreeBranch,
 			worktreeCreateNewBranch: state.worktreeCreateNewBranch,
-			worktreeCheckoutPending: state.worktreeCheckoutPending,
 			worktreeBaseBranch: state.worktreeBaseBranch,
 			selectedWorktreeBranch: state.selectedWorktreeBranch,
 			worktreeMode: state.worktreeMode,
 			worktreeDeleted: state.worktreeDeleted,
+			newChatAway: !state.sessionId && state.newChatAway === true,
 		} satisfies PersistedSession;
 	}
 
@@ -623,7 +602,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			await fetch(`${apiBase()}/preferences/${encodeURIComponent(prefKey)}`, withAuth({
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ key: prefKey, value }),
+				// Away belongs to this tab's draft, whose words are not in the device
+				// copy either: a fresh tab must not start with it.
+				body: JSON.stringify({ key: prefKey, value: { ...value, newChatAway: undefined } }),
 			}));
 		} catch (e) {
 			console.error('[ActiveSession] Failed to persist session:', e);
@@ -716,6 +697,11 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			feedController.stop();
 		}
 
+		// Save ephemeral for session we're leaving, before the reset below forgets
+		// a new chat it still waits for.
+		const leavingKey = state.sessionId || '__new_chat__';
+		sessionEphemeralCache.save(leavingKey, buildLeavingEphemeral(state, leavingOpening));
+
 		// Reset cross-session internal state
 		internal.pendingTools.clear();
 		internal.awaitingNewSession = false;
@@ -727,9 +713,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		// responses from mutating the now-current session.
 		internal.worktreeCreateAbort = null;
 
-		// Save ephemeral for session we're leaving
-		const leavingKey = state.sessionId || '__new_chat__';
-		sessionEphemeralCache.save(leavingKey, buildLeavingEphemeral(state, leavingOpening));
 		if (state.sessionId !== sessionId) rememberLeaving(state);
 		// #524: park the leaving session's not-yet-seen bubbles, then take the
 		// target's back (the same session's, on a re-open). They render at once
@@ -845,7 +828,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			// flash in the ActiveTasks strip until the target session's feed replays.
 			activeTasks: [],
 			worktreeCreateNewBranch: false,
-			worktreeCheckoutPending: false,
 			// Merge ephemeral state in the same update
 			draft: ephemeral?.draft || '',
 			scrollTop: ephemeral?.scrollTop || 0,
@@ -901,6 +883,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isHydrationSlow: false,
 			historyStall: null,
 			olderHistory: null,
+			historyStart: null,
 			historyPartial: false,
 			earlierLaunches: [],
 			// LAST: on a cache hit this replaces messages / isStreaming / usage /
@@ -1284,7 +1267,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		const newChatEphemeral = sessionEphemeralCache.restore('__new_chat__');
 		// The editor serializes a blank composer as a nonempty Tiptap JSON string.
 		// Only real content or a staged checkout pins the old execution binding.
-		const savedDraft = newChatEphemeral && (hasComposerDraft(newChatEphemeral.draft) || newChatEphemeral.worktreeBranch || newChatEphemeral.worktreeId)
+		// So do words kept for New chat: they come back to the compose they left.
+		const savedDraft = newChatEphemeral && (pendingQueue.hasKeptWords() || hasComposerDraft(newChatEphemeral.draft) || newChatEphemeral.worktreeBranch || newChatEphemeral.worktreeId)
 			? newChatEphemeral : null;
 
 		// A new session starts without a project (owner decision 2026-11-13). A
@@ -1320,12 +1304,11 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isHydrationSlow: false,
 			historyStall: null,
 			olderHistory: null,
+			historyStart: null,
 			historyPartial: false,
 			earlierLaunches: [],
 			fastAppliesTurnId: null,
-			// Words and attachments of sends withdrawn while this chat was not open.
 			pendingRestorePrompt: null, pendingRestoreUploadPaths: undefined, pendingRestoreUploadReferences: undefined,
-			...restoredDraftFields({}, pendingQueue.takeWithdrawnRestore(null)),
 			error: null,
 			errorBannerHeld: null,
 			title: 'New Chat',
@@ -1354,18 +1337,16 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			draft: newChatEphemeral?.draft || '',
 			scrollTop: 0,
 			streamStartTime: null,
-			// No project and no checkout; a kept draft restores its own below.
-			...NO_PROJECT_SLICE,
+			// No project, so no checkout either: the composer offers no way to see or
+			// undo one. A kept draft restores its own below.
+			project: '', projectV2Id: null,
+			...checkoutFields({ kind: 'off' }),
 			// A restored compose keeps its explicit pick (including Local/null).
 			// Otherwise use the last worker chosen, not the session being left.
 			deviceIntent: newChatEphemeral ? newChatEphemeral.deviceIntent : getPersistedDeviceIntent(),
-			worktreeBaseBranch: '',
-			worktreeCreateNewBranch: false,
-			worktreeCheckoutPending: false,
-			worktreeMode: 'new' as const,
 			isCreatingWorktree: false,
 			worktreeError: null,
-			worktreeDeleted: false,
+			newChatAway: savedDraft?.newChatAway === true,
 		}));
 
 		// Where the kept compose runs: project, worktree and branch. New
@@ -1374,11 +1355,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			project:keptPlace.project, projectV2Id:keptPlace.projectV2Id,
 			// Git status still describes the chat being left: an unknown project
 			// keeps its explicit worktree pick; only a known non-repo drops it.
-			worktreeIntent:projectRejectsWorktrees(keptPlace.project, keptPlace.projectV2Id) ? 'local' : keptPlace.worktreeIntent, worktreeId:keptPlace.worktreeId,
-			worktreeBranch:keptPlace.worktreeBranch, worktreeBaseBranch:keptPlace.worktreeBaseBranch,
-			selectedWorktreeBranch:keptPlace.selectedWorktreeBranch, worktreeMode:keptPlace.worktreeMode,
-			worktreeCreateNewBranch:keptPlace.worktreeCreateNewBranch ?? false,
-			worktreeCheckoutPending:keptPlace.worktreeCheckoutPending ?? false,
+			...checkoutFields(projectRejectsWorktrees(keptPlace.project, keptPlace.projectV2Id) ? { kind: 'off' } : pickOf(keptPlace), s.deviceIntent),
 		}));
 		// Typed text and its run binding are one draft with that place.
 		if (savedDraft) update(s => ({...s,
@@ -1418,6 +1395,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		getPersistedProfile,
 		getPersistedProject,
 		getPersistedWorktreeIntent,
+		projectRejectsWorktrees,
 		loadSelectionFromBackend,
 		saveSelectionToBackend,
 		destroy,

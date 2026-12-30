@@ -1,9 +1,8 @@
 
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, render } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import type { ComposerSheetProps } from '../composer-shell';
-import { EFFORT_OPTIONS, UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 import MobileComposerControlsSheet from './MobileComposerControlsSheet.svelte';
 import '$lib/test-stubs/composer-dom';
 import { activeSession, streamingSessions } from '$lib/stores/active-session';
@@ -26,26 +25,14 @@ vi.mock('$lib/components/chat/RunningTasksList.svelte', () => import('$lib/test-
 vi.mock('$lib/components/settings/ModelPickerPanel.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 
 afterEach(cleanup);
-const adjustable = EFFORT_OPTIONS.filter(o => ['low', 'medium', 'high'].includes(o.value));
 function props(overrides: Partial<ComposerSheetProps> = {}): ComposerSheetProps {
  return {
   open: true, onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
-  contextChoice: 'standard', onContextChoiceSelect: vi.fn(), effortOptions: adjustable, effortValue: null,
-  effortKnown: true, effortDefaultValue: 'high', onEffortSelect: vi.fn(),
+  contextChoice: 'standard', onContextChoiceSelect: vi.fn(),
   permissionOptions: [{ value: 'default', label: 'Ask', description: 'Ask first' }],
   permissionValue: 'default', onPermissionSelect: vi.fn(), ...overrides
  };
 }
-const effortRow = () => document.querySelector<HTMLElement>('.mcp [data-row="effort"]');
-
-describe('phone effort slot across late capability changes', () => {
- it('keeps a pinned unknown value visible but never offers unreported levels', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'setup', effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
-  expect(effortRow()?.dataset.effortPinned).toBe('ultra');
-  expect(effortRow()?.textContent).toBe('Effort: ultra');
-  expect(screen.queryByRole('radio', { name: 'Ultra' })).toBeNull();
- });
-});
 
 describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
  const panel = () => document.querySelector<HTMLElement>('.mcp')!;
@@ -58,7 +45,7 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
   .filter(el => el.getAttribute('tabindex') !== '-1' && !el.closest('[inert], [hidden]'));
 
  it('wraps Shift+Tab from the first control to the last, and Tab from the last to the first', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'setup' }));
+  render(MobileComposerControlsSheet, props({ sheet: 'permissions' }));
   const els = tabbable();
   expect(els.length).toBeGreaterThan(1);
   els[0].focus();
@@ -83,7 +70,7 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
  });
 });
 
-describe('the running count the sheet reports to the context line', () => {
+describe('the running count the sheet reports to the composer', () => {
  it('counts a chat this one started as running work, beside its tasks', () => {
   const started = {
    id: 'm1', role: 'assistant', content: '', type: 'tool_use', toolName: 'mcp__fluid_bundled__mcp__builtins__StartSession',
@@ -93,7 +80,7 @@ describe('the running count the sheet reports to the context line', () => {
   (streamingSessions as unknown as { set: (v: unknown) => void }).set(new Set(['chat-a']));
   const onTasksChange = vi.fn();
   render(MobileComposerControlsSheet, props({ onTasksChange }));
-  // The context line's Tasks button shows the count and reads the label out.
+  // The Tasks tool shows the count and reads the label out.
   expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 1, label: '1 task running: 1 chat' });
  });
 

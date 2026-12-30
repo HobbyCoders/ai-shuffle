@@ -19,7 +19,7 @@ import {
 	openFromSidebar,
 	scrollTranscriptTo,
 	seededChatId,
-	showSidebar,
+	openPlace,
 	transcriptScroll,
 	waitChatOpen
 } from './lib/app.mjs';
@@ -58,8 +58,7 @@ await runJourney({
 			},
 			async act({ page, mark, before, left, log }) {
 				await mark('open Settings');
-				const sessions = await showSidebar(page);
-				await sessions.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Settings', exact: true }).click();
+				await openPlace(page, 'Settings');
 				await page.getByRole('navigation', { name: 'Settings' }).waitFor({ timeout: 15_000 });
 				await page.waitForTimeout(1200);
 

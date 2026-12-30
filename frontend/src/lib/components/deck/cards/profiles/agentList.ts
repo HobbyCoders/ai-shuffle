@@ -6,7 +6,16 @@
  */
 import type { Profile } from '$lib/api/client';
 import { codePoints, cutCodePoints } from '$lib/utils/code-points';
-import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, decodeProviderModel } from '$lib/constants/models';
+import {
+	ANY_PROVIDER_KEY,
+	NATIVE_PROVIDER_KEY,
+	VOICE_PROVIDER_KEY,
+	decodeProviderModel,
+	encodeProviderModel,
+	subagentPickerValue,
+	type ClaudeAuthInfo,
+	type ProviderEntry
+} from '$lib/constants/models';
 
 /**
  * A new agent's subagent binding for the default model. A Claude alias pins
@@ -98,6 +107,63 @@ export function pinnedModel(models: Record<string, string> | null | undefined): 
 	if (any) return any;
 	const key = pinnedProviders(m)[0];
 	return key ? m[key].trim() : null;
+}
+
+type VoiceProvider = Pick<ProviderEntry, 'id' | 'models' | 'usable' | 'task_ready' | 'account_ids'>;
+
+/**
+ * `value` as a voice call would run it now, or null when it cannot: a pin on a
+ * switched-off account runs on the provider's active one, and the row needs the
+ * model and a working credential. The server's `runs` in
+ * `available_voice_subagents` (app/core/agent_provider_models.py).
+ */
+export function runnableModel(
+	value: string,
+	providers: readonly VoiceProvider[],
+	claude?: Pick<ClaudeAuthInfo, 'task_ready'>
+): string | null {
+	const composite = decodeProviderModel(value);
+	if (!composite) return claude?.task_ready === false ? null : value;
+	const { providerId, modelId } = composite;
+	const provider =
+		providers.find((p) => p.id === providerId) ?? providers.find((p) => p.account_ids?.includes(providerId));
+	// An older worker sends no `task_ready`; its `usable` is the closest answer.
+	if (!provider || (provider.task_ready ?? provider.usable) === false) return null;
+	return provider.models.some((model) => model.id === modelId) ? encodeProviderModel(provider.id, modelId) : null;
+}
+
+/**
+ * The model a voice call runs this agent on when it has no voice entry of its
+ * own, or null while it has none. Same order as the server's `_voice_binding`
+ * (app/core/agent_provider_models.py): the pin for Claude callers, else the
+ * one model for every provider, then the provider pins as `providers` lists
+ * them, taking the first that can run; the subagent default only without any.
+ * When none can run, the first is still named, and `runnableModel` says so.
+ */
+export function voiceModel(
+	models: Record<string, string> | null | undefined,
+	defaultModel: string | null | undefined,
+	providers: readonly VoiceProvider[],
+	claude?: Pick<ClaudeAuthInfo, 'task_ready'>
+): string | null {
+	const m = models ?? {};
+	const rank = (key: string) => {
+		const at = providers.findIndex((p) => p.id === key);
+		return at < 0 ? providers.length : at;
+	};
+	const pins = pinnedProviders(m)
+		.filter((key) => key !== NATIVE_PROVIDER_KEY)
+		.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
+	const own = [
+		m[NATIVE_PROVIDER_KEY]?.trim() || m[ANY_PROVIDER_KEY]?.trim() || '',
+		...pins.map((key) => subagentPickerValue(key, m[key]))
+	].filter(Boolean);
+	const candidates = own.length ? own : defaultModel ? [defaultModel] : [];
+	for (const value of candidates) {
+		const runs = runnableModel(value, providers, claude);
+		if (runs) return runs;
+	}
+	return candidates[0] ?? null;
 }
 
 /**

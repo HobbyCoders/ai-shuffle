@@ -250,6 +250,9 @@ class GlobalEvents:
                 connection[3].enqueue(text)
 
     def preference_changed(self, user_type, user_id, key):
+        if key == "theme":
+            from app.mcp.computer_use import theme
+            theme.changed()
         if not key.startswith("active_session:"):
             self.publish({"type": "preferences_changed", "keys": [key]},
                          user_type=user_type, user_id=user_id)

@@ -1,0 +1,13 @@
+{
+  "description": "One turn whose first thought is over at once, then a command and the answer.",
+  "tps": 12,
+  "steps": [
+    {
+      "reasoning": "Look.",
+      "tool_calls": [{"name": "Bash", "input": {"command": "sleep 2; ls"}}]
+    },
+    {
+      "text": "There is nothing to change here."
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import ChatInput from '$lib/components/chat/ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -47,8 +47,8 @@ afterEach(() => {
 
 async function openComposer(compact = true) {
 	const { container } = render(ChatInput, { props: { compact } });
-	// Setup: the control row's way into the sheet.
-	const trigger = within(container).getByRole('button', { name: /^Setup: / });
+	// The model on the status line: the shortest way into the sheet.
+	const trigger = container.querySelector<HTMLElement>('[data-line="model"]')!;
 	await fireEvent.click(trigger);
 	expect(trigger.getAttribute('aria-expanded')).toBe('true');
 	expect(container.querySelector('.mobile-controls-open')).not.toBeNull();
@@ -129,9 +129,9 @@ describe('mobile composer drawer after send', () => {
 		await waitFor(() => expect(send).toHaveBeenCalledWith(prompt, { stillAtDestination: expect.any(Function), turn: expect.anything() }));
 		await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
 		expect(container.querySelector('.mobile-controls-open')).toBeNull();
-		// The control row stays: the composer never collapses.
+		// The status line stays: the composer never collapses.
 		expect(container.querySelector('.mobile-collapsed')).toBeNull();
-		expect(within(container).getByRole('button', { name: /^Setup: / })).toBe(trigger);
+		expect(container.querySelector('[data-line="model"]')).toBe(trigger);
 		await waitFor(() => expect(document.activeElement).not.toBe(editor));
 	});
 

@@ -18,6 +18,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMessageSender, newSessionWorker, type MessageSenderDeps } from './message-sender';
+import { modelToSend } from './model-to-send';
 import type { ActiveSessionState } from '../active-session';
 import type { InternalMutableState } from './ws-message-handlers';
 import { classifyChatSurface, type ChatSurface } from '$lib/components/layout/chat-empty-state';
@@ -202,11 +203,12 @@ describe('every path binds a new session with a known owner', () => {
 		expect(state()).toMatchObject({ sessionId: null, isRemote: false, ownerDeviceName: null, createdFromComposer: true });
 	});
 
-	it('existing worktree (the WebSocket query with its worktree id)', async () => {
-		const { sender, state, wsConn } = setup({ worktreeMode: 'existing', worktreeId: 'wt-legacy' });
+	it('worktree picked by its row (WebSocket): the server binds the chat to it', async () => {
+		const { sender, state, wsConn } = setup({ worktreeMode: 'existing', worktreeId: 'wt-legacy', selectedWorktreeBranch: 'feat/old' });
 		expect(await sender.sendMessage('hello')).toBe(true);
-		expect(wsConn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'query', worktree_id: 'wt-legacy' }));
-		expect(state()).toMatchObject({ isRemote: false, createdFromComposer: true });
+		expect(post).not.toHaveBeenCalled();
+		expect(wsConn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'query', session_id: null, prompt: 'hello', run_in_worktree: 'wt-legacy' }));
+		expect(state()).toMatchObject({ sessionId: null, isRemote: false, createdFromComposer: true, selectedWorktreeBranch: 'feat/old' });
 	});
 
 	it('a call started before any message (POST /sessions)', async () => {
@@ -257,9 +259,78 @@ describe('the surface only moves forward while a new session binds', () => {
 		const pending = sender.createWorktree('hello');
 		await vi.waitFor(() => expect(wsConn.connect).toHaveBeenCalled());
 		internal.worktreeCreationGeneration++;
-		expect(await pending).toBeNull();
+		expect(await pending).toBe('wt-branch');
 		expect(wsConn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'query', session_id: 'wt-branch', prompt: 'hello' }));
 		expect(history.every((h) => h.state.sessionId === null)).toBe(true);
+	});
+
+	// The words belong to the composer again: leaving is not proof of a send (S20).
+	it.each(['createWorktree', 'autoCreateWorktree'] as const)('%s after a leave: a refused create, or a socket that is down, is not a sent message', async (create) => {
+		const picked = create === 'createWorktree' ? { worktreeBranch: 'feat/picked' } : {};
+		let answer!: { resolve: (value: unknown) => void; reject: (error: unknown) => void };
+		const leaveDuring = async (view: ReturnType<typeof setup>) => {
+			post.mockReturnValueOnce(new Promise((resolve, reject) => { answer = { resolve, reject }; }));
+			const sent = view.sender.sendMessage('hello');
+			await vi.waitFor(() => expect(answer).toBeDefined());
+			view.internal.worktreeCreationGeneration++;
+			return sent;
+		};
+		const refused = leaveDuring(setup(picked));
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		answer.reject({ status: 404, detail: 'Worktree not found in this project.' });
+		expect(await refused).toBe(false);
+
+		answer = undefined as never;
+		const down = setup(picked, { connected: false });
+		down.wsConn.connect.mockImplementation(() => {});
+		down.wsConn.send.mockReturnValue(false);
+		const unsent = leaveDuring(down);
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		answer.resolve(created('wt-made', { query_started: false }));
+		expect(await unsent).toBe(false);
+		expect(down.wsConn.send).toHaveBeenCalledWith(expect.objectContaining({ session_id: 'wt-made', prompt: 'hello' }));
+		expect(down.state()).toMatchObject({ sessionId: null });
+
+		answer = undefined as never;
+		const up = setup(picked);
+		const sent = leaveDuring(up);
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		answer.resolve(created('wt-made-2', { query_started: false }));
+		expect(await sent).toBe(true);
+	});
+
+	it('names the picked model, or this worker’s stand-in for a default that cannot run, and what modelToSend says', async () => {
+		const { hydrateModelRegistry, setReadyProviders } = await import('$lib/constants/models.svelte');
+		get.mockResolvedValueOnce({ models: [], default: 'opus', legacy_map: {}, providers: [{ id: 'codex', name: 'ChatGPT', provider_type: 'chatgpt',
+			models: [{ id: 'gpt-6-astra', label: 'Astra' }], default_model: 'gpt-6-astra', usable: true }] });
+		await hydrateModelRegistry();
+		const sentBy = async (over: Partial<ActiveSessionState>) => {
+			post.mockReset();
+			post.mockResolvedValue(created('wt-model', { query_started: true }));
+			const { sender, wsConn, state } = setup(over);
+			const named = modelToSend(state());
+			if (over.worktreeIntent === 'local') await sender.sendMessage('hello');
+			else if (over.worktreeBranch) await sender.createWorktree('hello');
+			else await sender.autoCreateWorktree('hello');
+			const body = (over.worktreeIntent === 'local' ? (wsConn.send.mock.calls as unknown[][])[0]?.[0] : post.mock.calls[0]?.[1]) as { overrides?: { model?: string } };
+			expect(body).toBeTruthy();
+			expect(body.overrides?.model ?? null).toBe(named);
+			return named;
+		};
+		try {
+			const routes = [{ worktreeIntent: 'local' }, { worktreeBranch: 'feat/picked' }, {}] as const;
+			for (const route of routes) {
+				setReadyProviders(['claude']);
+				expect(await sentBy({ ...route, modelOverride: null })).toBeNull();
+				expect(await sentBy({ ...route, modelOverride: 'opus' })).toBe('opus');
+			}
+			setReadyProviders(['openai']);
+			expect(await sentBy({ ...routes[0], modelOverride: null })).toBe('prov:codex:gpt-6-astra');
+			expect(await sentBy({ ...routes[1], modelOverride: null })).toBe('prov:codex:gpt-6-astra');
+			expect(await sentBy({ ...routes[2], modelOverride: null })).toBeNull();
+		} finally {
+			setReadyProviders(null);
+		}
 	});
 
 	it('omits overrides.model when server default is empty even if gw:claude-api is ready', async () => {

@@ -5,6 +5,7 @@ import ControlsDock from '$lib/components/chat/ControlsDock.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { appMode } from '$lib/stores/sessionMode.svelte';
 import { api } from '$lib/api/client';
+import { ACCESS_LABEL } from '$lib/components/chat/phone/quick-controls';
 import { installMobileShell } from './register';
 import '$lib/test-stubs/composer-dom';
 
@@ -39,21 +40,21 @@ afterEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-type Dock = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'permissions' | null): void };
-/** Setup's permission choices. */
+type Dock = { setMobileSheet(kind: 'permissions' | null): void };
+/** The Permission page's choices. */
 const sheetAccess = () => within(document.querySelector<HTMLElement>('.mcp [role="radiogroup"][aria-label="Permission"]')!);
-/** The mode the dock hands the composer's Setup button: it names the choice once the sheet has closed. */
+/** The mode the dock hands the composer's permission tool: it names the choice once the sheet has closed. */
 let named = '';
 const sheetOpen = () => document.querySelector('.mcp')?.getAttribute('aria-hidden') === 'false';
-/** Open Setup at the permission row (a pick leaves it open). */
+/** Open the Permission page (a pick closes it). */
 async function openPermissions(dock: Dock) {
-	dock.setMobileSheetOpen(true, null, 'permissions');
+	dock.setMobileSheet('permissions');
 	await tick();
 	return sheetAccess();
 }
 async function openControls() {
 	// A compose screen, as ChatInput renders it.
-	const view = render(ControlsDock, { props: { newChat: true, onSetupChange: (state) => { named = state.access; } } });
+	const view = render(ControlsDock, { props: { onSetupChange: (state) => { named = state.accessMode ? ACCESS_LABEL[state.accessMode] : ''; } } });
 	return { ...view, access: await openPermissions(view.component) };
 }
 
@@ -67,12 +68,11 @@ describe('mobile tool-access persistence', () => {
 			await fireEvent.click(screen.getByRole('button', { name: 'Turn on Bypass' }));
 		}
 		await waitFor(() => expect(activeSession.current.permissionModeOverride).toBe(mode));
-		// The sheet stays: the choice shows on it.
-		expect(sheetOpen()).toBe(true);
+		expect(sheetOpen()).toBe(false);
 		newProjectCompose();
 		const again = await openPermissions(component);
 		expect(again.getByRole('radio', { name: label }).getAttribute('aria-checked')).toBe('true');
-		// Setup names the same choice.
+		// The tool names the same choice.
 		expect(named.toLowerCase()).toBe(label.toLowerCase());
 	});
 
@@ -92,7 +92,7 @@ describe('mobile tool-access persistence', () => {
 		const { component, access } = await openControls();
 		await fireEvent.click(access.getByRole('radio', { name: 'Accept edits' }));
 		expect(put).toHaveBeenCalledWith('/sessions/mobile-permissions/permission-mode', { permission_mode: 'acceptEdits' });
-		// Setup still names the saved mode.
+		// The tool still names the saved mode.
 		expect(named).toBe('Ask first');
 		// Mid-save the saved mode is still the checked one and no tap is taken.
 		const saving = await openPermissions(component);
@@ -135,7 +135,7 @@ describe('mobile tool-access persistence', () => {
 		await waitFor(() => expect(put).toHaveBeenCalledOnce());
 		await put.mock.results[0].value.catch(() => {});
 		await tick();
-		// The write failed: Setup and the store keep the saved mode.
+		// The write failed: the tool and the store keep the saved mode.
 		expect(named).toBe('Ask first');
 		expect(activeSession.current.permissionModeOverride).toBe('default');
 		const retry = await openPermissions(component);

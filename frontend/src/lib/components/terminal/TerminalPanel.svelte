@@ -447,7 +447,8 @@
 					</div>
 				{/each}
 			</div>
-		{:else if !chatless}
+		{:else if panelActions && !chatless}
+			<!-- On the desktop the panel's frame has the name. -->
 			<div class="title"><span class="title-mark" aria-hidden="true">&gt;_</span>Terminal</div>
 		{/if}
 		{#if !chatless && ready && !watching}
@@ -625,6 +626,7 @@
 
 	/* ── Header: tabs, +, tools, panel actions ── */
 	.bar { display: flex; align-items: center; gap: 2px; min-height: 40px; padding: 4px 6px 0; border-bottom: 1px solid var(--border); background: var(--muted); }
+	.bar:not(:has(button)) { display: none; }
 	.title { display: flex; align-items: center; gap: 8px; padding: 0 8px 4px; font-size: 13px; font-weight: 600; color: var(--foreground); }
 	.title-mark { font: 600 12px var(--font-sans); color: var(--muted-foreground); }
 	.tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; align-items: flex-end; }

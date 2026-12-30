@@ -804,6 +804,49 @@ def _ensure_base_checkout(
     return None
 
 
+def _legacy_worktree_dirs(project_v2_row: Dict[str, Any], branch: Optional[str] = None) -> List[Tuple[str, str]]:
+    """``(branch, path)`` of each legacy worktree of this project that is a live
+    worktree on this runner's disk; see :func:`_adopt_legacy_worktree`."""
+    origin = project_v2_row.get("origin")
+    if not origin:
+        return []
+    try:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT w.branch_name AS branch_name, w.worktree_path AS worktree_path, "
+                "p.id AS legacy_id, p.link_group_id AS link_group_id "
+                "FROM worktrees w "
+                "JOIN git_repositories gr ON gr.id = w.repository_id "
+                "JOIN projects p ON p.id = gr.project_id "
+                "WHERE w.worktree_path IS NOT NULL" + (" AND w.branch_name = %s" if branch else ""),
+                (branch,) if branch else (),
+            )
+            candidates = cursor.fetchall()
+    except Exception as e:  # pragma: no cover - defensive; adopt is best-effort
+        logger.warning("checkout_manager: legacy-worktree lookup failed for branch %r: %s", branch, e)
+        return []
+    found = []
+    for cand in candidates:
+        # origin match, exactly like project_resolver.origin_for_legacy_project.
+        path = cand["worktree_path"]
+        if (cand["link_group_id"] or ("local:" + str(cand["legacy_id"]))) == origin and path and _dir_is_worktree(path):
+            found.append((cand["branch_name"], path))
+    return found
+
+
+def branches_with_checkout(project_v2_row: Dict[str, Any], runner_id: str) -> List[str]:
+    """Branches whose worktree is on this runner's disk, so that a chat started
+    on one works in it instead of getting a new one (see
+    :func:`_reuse_branch_checkout_locked`). Read-only; blocking."""
+    branches = {
+        row["branch"] for row in checkouts_db.list_checkouts(project_v2_row["id"])
+        if row.get("branch") and row.get("path") and row["runner_id"] == runner_id
+        and _dir_is_worktree(_resolve_checkout_path(row["path"]))
+    }
+    return sorted(branches | {branch for branch, _path in _legacy_worktree_dirs(project_v2_row)})
+
+
 def _adopt_legacy_worktree(
     project_v2_row: Dict[str, Any],
     project_id: str,
@@ -840,38 +883,8 @@ def _adopt_legacy_worktree(
     No candidate → ``None`` → the caller falls through to ordinary deterministic
     materialization unchanged.
     """
-    origin = project_v2_row.get("origin")
-    if not origin:
-        return None
-    try:
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT w.worktree_path AS worktree_path, "
-                "p.id AS legacy_id, p.link_group_id AS link_group_id "
-                "FROM worktrees w "
-                "JOIN git_repositories gr ON gr.id = w.repository_id "
-                "JOIN projects p ON p.id = gr.project_id "
-                "WHERE w.branch_name = %s AND w.worktree_path IS NOT NULL",
-                (branch,),
-            )
-            candidates = cursor.fetchall()
-    except Exception as e:  # pragma: no cover - defensive; adopt is best-effort
-        logger.warning(
-            "checkout_manager: legacy-worktree lookup failed for branch %r: %s",
-            branch,
-            e,
-        )
-        return None
-
-    for cand in candidates:
-        # origin match, exactly like project_resolver.origin_for_legacy_project.
-        legacy_origin = cand["link_group_id"] or ("local:" + str(cand["legacy_id"]))
-        if legacy_origin != origin:
-            continue
-        path = cand["worktree_path"]
-        if path and os.path.isdir(path) and _dir_is_worktree(path):
-            return _accept_branch_checkout(path, project_id, runner_id, branch)
+    for _branch, path in _legacy_worktree_dirs(project_v2_row, branch):
+        return _accept_branch_checkout(path, project_id, runner_id, branch)
     return None
 
 

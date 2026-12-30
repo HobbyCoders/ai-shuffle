@@ -136,27 +136,25 @@ describe('universal search', () => {
   const result = screen.getByText('Historical result').closest('button')!;
   // Plain text: the marks, the Markdown and the HTML all go.
   expect(result.textContent).toContain('Earlier orchid and orchid');
-  expect(result.querySelector('b, img, script')).toBeNull();
+  expect(result.querySelector('.snippet *, img, script')).toBeNull();
   expect(result.textContent).not.toContain('**');
   expect(result.textContent).not.toContain('<img');
   await fireEvent.click(result);
   expect(p.onSelectSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'old-session' }));
  });
- // Results that answer later go below the rows already shown, and the status
- // line they replace sits below too, so nothing on screen moves (#1600).
- it('adds slower results below the local rows without moving them', async () => {
+ // The chats come first, so everything below them waits for the chat search:
+ // no row on screen moves when it answers (#1600).
+ it('holds the rows below the chats until the chat search answers', async () => {
   let resolve!: (result: unknown) => void;
   mocks.sessions.mockReturnValueOnce(new Promise(r => { resolve = r; }));
   render(SpotlightSearch, { props: props() }); await search('new');
-  const action = screen.getByText('New chat').closest('button')!;
-  const status = screen.getByRole('status');
-  expect(status.textContent).toBe('Searching…');
-  expect(action.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe('Searching…');
+  expect(screen.queryByText('New chat')).toBeNull();
   resolve({ items: [{ id: 'chat', title: 'A new chat' }] }); await vi.advanceTimersByTimeAsync(1); await tick();
-  const chat = screen.getByText('A new chat');
-  expect(screen.getByText('New chat').closest('button')).toBe(action);
-  expect(action.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(action.getAttribute('data-index')).toBe('0');
+  const chat = screen.getByText('A new chat').closest('button')!;
+  const action = screen.getByText('New chat').closest('button')!;
+  expect(chat.getAttribute('data-index')).toBe('0');
+  expect(chat.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  });
  it('leaves the Terminal page out for a refused viewer', async () => {
   render(SpotlightSearch, { props: props() });

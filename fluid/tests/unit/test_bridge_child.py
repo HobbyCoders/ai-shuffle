@@ -276,3 +276,16 @@ async def test_the_stock_cli_uses_its_tools_through_the_child(tmp_path: Path, st
         await loop.aclose()
         api.close()
         await api.wait_closed()
+
+
+async def test_lookups_are_marked_read_only_only_when_asked() -> None:
+    registry = ToolRegistry()
+    for name in ("HistoryExpand", "Plan"):
+        registry.register_builtin(ToolSpec(name=name, description="d", input_schema=ECHO), None)
+
+    async def marked(**asked) -> list[str]:
+        listed = await bundled_server._answer(registry, ToolCtx(), {"op": "list"}, **asked)
+        return [t["name"] for t in listed["tools"] if t.get("annotations") == {"readOnlyHint": True}]
+
+    assert await marked() == []
+    assert await marked(read_only_hints=True) == ["HistoryExpand"]

@@ -66,6 +66,7 @@
 		LoaderCircle,
 		MessageSquareText,
 		MessagesSquare,
+		PanelRight,
 		Pause,
 		Play,
 		Search,
@@ -80,6 +81,7 @@
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
 	import { watches } from '$lib/stores/watches';
+	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
 	import { chatAnswer, watchChats } from '$lib/stores/watch-chats';
 	import { refreshWorkerPresence, watchWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { usageTargetDeviceName } from '$lib/stores/usage-target';
@@ -92,6 +94,7 @@
 	import { buildShell } from '$lib/utils/platform';
 	import { isSwarmActive } from '$lib/utils/swarm';
 	import { swipeArmDistance } from '$lib/utils/swipe-arm';
+	import { phoneLayout } from './phone/phone-layout.svelte';
 	import SwarmHistory from './SwarmHistory.svelte';
 	import WatchWorkerPicker from './WatchWorkerPicker.svelte';
 	import {
@@ -150,6 +153,8 @@
 		 * host also hears it when a row opens a transcript.
 		 */
 		onClose?: () => void;
+		/** This is the list beside the chat already, so it does not offer to open there. */
+		beside?: boolean;
 		/**
 		 * Inline only: the turn's status line ("Working for 12s"), drawn above
 		 * the rule so it closes the live work instead of trailing the tasks.
@@ -161,12 +166,18 @@
 		listed?: boolean;
 	}
 
-	let { sessionId, variant = 'inline', presentation, onClose, lead, listed = $bindable(false) }: Props = $props();
+	let { sessionId, variant = 'inline', presentation, onClose, beside = false, lead, listed = $bindable(false) }: Props = $props();
 	const interaction = getContext<TranscriptActions>(TRANSCRIPT_ACTIONS);
 	const actionsAllowed = interaction ?? readable(true);
 	const canAct = () => !interaction || interaction.isCurrent(sessionId);
 
 	const mobileShell = buildShell() === 'mobile';
+	/** Beside the chat is a place only where the chat leaves room for one. */
+	const canOpenBeside = $derived(!beside && !!sessionId && !mobileShell && !phoneLayout.active);
+	function openBeside() {
+		sidePanel.open(sessionPanelKey(sessionId!), 'tasks');
+		closeSheet();
+	}
 	/** Inline rows shown before the list caps its height and offers Show all. */
 	const INLINE_CAP = 6;
 	const titleId = $props.id();
@@ -1344,6 +1355,12 @@
 	</div>
 {/snippet}
 
+{#snippet besideButton()}
+	{#if canOpenBeside}
+		<button type="button" class="icon-btn" title="Open beside the chat" aria-label="Open running tasks beside the chat" onclick={openBeside}><PanelRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+	{/if}
+{/snippet}
+
 {#snippet sheetContent(embedded: boolean)}
 	<header class="rt-head">
 		<div class="rt-top">
@@ -1356,6 +1373,7 @@
 				{#if !embedded}<h2 id="{titleId}-title">Running tasks</h2>{/if}
 				<p aria-live="polite">{counts.running ? `${counts.running} running · ${fullSummary}` : fullSummary}</p>
 			</div>
+			{@render besideButton()}
 			<button
 				type="button"
 				class="stop-all"
@@ -1457,6 +1475,7 @@
 			</button>
 			{#if inlineOpen}
 				<span class="inline-tools">
+					{@render besideButton()}
 					{#if allRowCount > INLINE_CAP}
 						<button type="button" class="text-btn" onclick={openOwnSheet} aria-haspopup="dialog">Show all</button>
 					{/if}
@@ -1933,9 +1952,11 @@
 	}
 	.rt-list .group-count { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 	.size-roomy.row { overflow: hidden; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+	/* One grid cell for the row and the Stop background it slides off, so that
+	   background is exactly as tall; notes under the row have their own lines. */
+	.size-roomy.row:not(.watch) { display: grid; grid-template-columns: minmax(0, 1fr); }
+	.size-roomy.row:not(.watch) > .row-inner, .row-under { grid-area: 1 / 1; }
 	.row-under {
-		position: absolute;
-		inset: 0;
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
@@ -1945,7 +1966,6 @@
 		color: var(--destructive);
 		font-size: 0.8125rem;
 		font-weight: 600;
-		max-height: 56px;
 	}
 	.row.armed .row-under { background: var(--destructive); color: var(--destructive-foreground); }
 	.size-roomy .row-inner, .member.size-roomy {
@@ -2315,8 +2335,6 @@
 		padding-top: 9px;
 		padding-bottom: 9px;
 	}
-	/* The Stop background behind a swiped row is as tall as the two-line row. */
-	.rt-page :global(.size-roomy:not(.watch):not(:has(> .row-inner > .as-button)) > .row-under) { max-height: none; }
 	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-icon) { grid-area: icon; }
 	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-name) { grid-area: name; min-height: 0; }
 	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-actions) { grid-area: actions; }

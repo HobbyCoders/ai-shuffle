@@ -49,6 +49,22 @@ describe('t3code-style review panel', () => {
 		await waitFor(() => expect(api.getFileDiff).toHaveBeenCalledTimes(4));
 		expect(api.refreshChangedFiles).toHaveBeenCalledOnce();
 	});
+	it('reads the diffs again with every new file list, and shows the old one until then', async () => {
+		const one = [files[0]];
+		const view = render(ReviewDiffPanel, { projectId: 'project', files: one, loading: false, selected: one[0], onSelect: vi.fn(), onClose: vi.fn(), embedded: true });
+		await screen.findByText('new value');
+		await view.rerender({ files: one }); // the same reading
+		expect(api.getFileDiff).toHaveBeenCalledTimes(1);
+
+		let answer!: (value: unknown) => void;
+		api.getFileDiff.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+		await view.rerender({ files: [{ ...one[0] }] }); // read again: same counts, other lines
+		await waitFor(() => expect(api.getFileDiff).toHaveBeenCalledTimes(2));
+		expect(screen.getByText('new value')).toBeTruthy();
+		answer({ file: 'src/a.ts', diff: patch.replace('new value', 'newer value'), is_binary: false, truncated: false });
+		await screen.findByText('newer value');
+		expect(screen.queryByText('new value')).toBeNull();
+	});
 });
 
 describe('changes vs base scope', () => {
@@ -107,6 +123,21 @@ describe('diff line feedback', () => {
 	const gutter = (container: HTMLElement, row: number) => container.querySelector(`[data-row="${row}"] .gutter-col`)!;
 
 	beforeEach(() => { api.getFileDiff.mockResolvedValue({ file: 'src/a.ts', diff: multi, is_binary: false, truncated: false }); });
+
+	it('keeps the lines being commented on while a newer diff arrives', async () => {
+		const view = viewer({ refreshKey: 1 });
+		await screen.findByText('new value');
+		await fireEvent.pointerDown(gutter(view.container, 3), { button: 0, pointerType: 'mouse' });
+		await fireEvent.pointerUp(window);
+		await fireEvent.input(screen.getByLabelText('Comment for the agent'), { target: { value: 'About this' } });
+		api.getFileDiff.mockResolvedValue({ file: 'src/a.ts', diff: multi.replace('new value', 'newer value'), is_binary: false, truncated: false });
+		await view.rerender({ refreshKey: 2 });
+		await waitFor(() => expect(api.getFileDiff).toHaveBeenCalledTimes(2));
+		expect(screen.getByText('new value')).toBeTruthy();
+		expect((screen.getByLabelText('Comment for the agent') as HTMLTextAreaElement).value).toBe('About this');
+		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+		await screen.findByText('newer value');
+	});
 
 	it('selects a range from line numbers and sends one composed message', async () => {
 		const { container, onAskAgent } = viewer();

@@ -4,9 +4,8 @@ import type { BroadcastCandidate } from '$lib/components/layout/sidebar/Broadcas
 /**
  * Whether "Message all active chats" is open, and what is in it. The sidebar
  * owns the dialog (it knows which chats are active); the command palette opens
- * it from here. When no sidebar is mounted (a collapsed desktop sidebar, a
- * phone drawer not opened yet), each shell sees `open` with no host and mounts
- * its sidebar.
+ * it from here. When no sidebar is mounted (a phone drawer not opened yet), the
+ * shell sees `open` with no host and mounts its sidebar.
  *
  * The draft lives here, not in the dialog: a resize across the phone
  * breakpoint can unmount one sidebar and mount another while the dialog is

@@ -11,7 +11,7 @@ import type { ActiveSessionState } from '../active-session';
  */
 export function sessionRuntimeReset(): Pick<
 	ActiveSessionState,
-	| 'isStreaming' | 'liveTurnId' | 'stopRequestedTurnId' | 'stopTimedOutTurnId' | 'turnParked' | 'ultrafastRefusedBy'
+	| 'isStreaming' | 'liveTurnId' | 'liveThoughtId' | 'stopRequestedTurnId' | 'stopTimedOutTurnId' | 'turnParked' | 'ultrafastRefusedBy'
 	| 'liveModel' | 'liveRequestedModel' | 'liveProvider' | 'liveRerouted' | 'liveRerouteReason' | 'liveCompaction'
 	| 'totalTokensIn' | 'totalTokensOut' | 'totalCacheCreationTokens' | 'totalCacheReadTokens'
 	| 'contextUsed' | 'contextMax' | 'liveContextUsage'
@@ -20,6 +20,7 @@ export function sessionRuntimeReset(): Pick<
 	return {
 		isStreaming: false,
 		liveTurnId: null,
+		liveThoughtId: null,
 		stopRequestedTurnId: null,
 		stopTimedOutTurnId: null,
 		turnParked: false,

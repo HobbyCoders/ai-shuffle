@@ -28,14 +28,23 @@ object DeviceToolsRuntime {
     private var handoffInFlight = false
     private val mutableAvailability = MutableStateFlow("foreground_required")
     val availability: StateFlow<String> = mutableAvailability
+    // Someone picked the worker, and it has not answered a call that says so yet.
+    private var picked = false
+    private val mutableRefusal = MutableStateFlow<Pair<String, String>?>(null)
+    /** Worker id and reason, when a picked worker refused this phone. It outlives automatic calls, which get no code. */
+    internal val refusal: StateFlow<Pair<String, String>?> = mutableRefusal
 
-    /** Call onResume (or after account/server selection); detach onPause. Main thread only. */
-    fun attach(activity: Activity, server: Server) {
+    /**
+     * Call onResume (or after account/server selection); detach onPause. Main thread only.
+     * [picked]: someone chose this worker for phone tools just now, so a new phone may ask its owner.
+     */
+    fun attach(activity: Activity, server: Server, picked: Boolean = false) {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         if (!authorizedTarget(activity, server)) { stop(); mutableAvailability.value = "authorization_revoked"; return }
         if (this.server == server && polling?.isActive == true) {
             this.activity = WeakReference(activity)
             ToolApprovals.attach(activity)
+            if (picked) this.picked = true
             return
         }
         val store = com.hobbycoders.aishuffle.data.ServerStore.get(activity)
@@ -56,7 +65,11 @@ object DeviceToolsRuntime {
             registered = true
         }
         this.activity = WeakReference(activity)
+        // Kept through an automatic attach of the same worker until it is answered.
+        this.picked = picked || (this.picked && this.server == server)
         this.server = server
+        if (picked || mutableRefusal.value?.first != server.id) mutableRefusal.value = null
+        if (picked) mutableAvailability.value = "connecting"
         ToolApprovals.attach(activity)
         startPolling()
     }
@@ -81,7 +94,35 @@ object DeviceToolsRuntime {
         activity.get()?.let { ToolApprovals.detach(it) }
         activity.clear()
         server = null
+        picked = false
+        mutableRefusal.value = null
         mutableAvailability.value = "signed_out"
+    }
+    /**
+     * Say what this phone offers. False when the worker refused this phone and tools stopped.
+     * Shared by the production poller and JVM tests.
+     */
+    internal suspend fun announce(target: Server, send: suspend (background: Boolean) -> Unit): Boolean {
+        while (true) {
+            val asks = picked
+            picked = false
+            try {
+                send(!asks)
+                mutableRefusal.value = null
+                return true
+            } catch (e: ToolsAuthorizationRevoked) {
+                if (picked) continue // Picked while an automatic call was on its way.
+                val shown = mutableRefusal.value?.takeIf { it.first == target.id }
+                stop()
+                mutableRefusal.value = if (asks) target.id to e.message.orEmpty() else shown
+                mutableAvailability.value = "authorization_revoked"
+                return false
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                if (asks) picked = true // The worker has not answered the choice yet.
+                throw e
+            }
+        }
     }
     internal fun preferencesChanged() {
         deactivate()
@@ -186,7 +227,10 @@ object DeviceToolsRuntime {
                 try {
                     if (!authorizedTarget(app, target)) { stop(); mutableAvailability.value = "authorization_revoked"; return@launch }
                     val enabled = ToolsPreferences(app).enabled
-                    DeviceToolsApi.request(target, "capabilities", capabilities(enabled))
+                    val accepted = announce(target) { background ->
+                        DeviceToolsApi.request(target, "capabilities", capabilities(enabled), background)
+                    }
+                    if (!accepted) return@launch
                     mutableAvailability.value = if (!enabled) "disabled" else if (activity.get() != null) "foreground_only" else "cross_app_consent_required"
                     pollCommands(journal, scopeId, currentGeneration, enabled, executor) { path, body ->
                         DeviceToolsApi.request(target, path, body)

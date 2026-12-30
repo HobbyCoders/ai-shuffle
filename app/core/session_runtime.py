@@ -517,6 +517,8 @@ _WS_TRIMMED_RENDER_FRAMES = frozenset({
     # Not a render frame, but no WS consumer either: provider liveness for the
     # Task worker watchdog, which reads it from the event log.
     "provider_alive",
+    # When a call of a batch began: the transcript reads it from the SSE feed.
+    "tool_started",
 })
 
 # Cap on the serialized size of a tool frame's ``input`` on the WS leg.
@@ -722,6 +724,7 @@ async def _broadcast_work_time(session_id: str) -> None:
             updates={
                 "work_ms": int(row.get("work_ms") or 0),
                 "work_started_at": started,
+                "work_baseline_ms": row.get("work_baseline_ms"),
                 "last_turn_failed": outcome == "failed",
                 # A Stop, before any reply text or after it, reads Stopped (#1340).
                 "last_turn_stopped": outcome == "stopped",

@@ -8,6 +8,7 @@ memory, mcp_servers, system prompt, etc.).
 import logging
 from typing import Any, cast
 
+from app.core.agent_provider_models import provider_models_error
 from app.core.model_registry import selectable_model_values
 from app.core.models import profile_name_error
 from app.mcp.config_agent_edits import (
@@ -31,7 +32,8 @@ _PROVIDER_MODELS_SCHEMA = {
     "additionalProperties": {"type": "string"},
     "description": (
         "Task model per caller provider (__any__ = every provider, __native__ = "
-        "Claude, __voice__ = voice, else a provider id); replaces the map."
+        "Claude, else a provider id); replaces the map. Voice calls use the same "
+        "model unless __voice__ names one, or prov:off for none."
     ),
 }
 _SUBAGENT_LIST_FIELDS = ("tools", "skills")
@@ -162,7 +164,8 @@ def _create_subagent_tools(is_admin: bool) -> list:
         if models_error:
             return _error(models_error)
         if api_error := (claude_api_choice_error(provider_models or {}, where="a subagent")
-                         or claude_api_choice_error(args.get("model"), where="a subagent")):
+                         or claude_api_choice_error(args.get("model"), where="a subagent")
+                         or provider_models_error(provider_models)):
             return _error(api_error)
 
         import re
@@ -347,9 +350,11 @@ def _create_subagent_tools(is_admin: bool) -> list:
             if unmatched:
                 details["not_found_for_remove"] = unmatched
             if "provider_models" in update_kwargs:
-                api_error = claude_api_choice_error(
-                    update_kwargs["provider_models"] or {}, existing.get("provider_models") or {},
-                    where="a subagent")
+                models_after = update_kwargs["provider_models"] or {}
+                models_before = existing.get("provider_models") or {}
+                api_error = (
+                    claude_api_choice_error(models_after, models_before, where="a subagent")
+                    or provider_models_error(models_after, models_before))
                 if api_error:
                     return api_error, None, None, None, None
             if "model" in update_kwargs:

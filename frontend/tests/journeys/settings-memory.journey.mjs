@@ -2,7 +2,7 @@
 // exercised on the preview cookie: filter, search, save, a stale save keeps the
 // draft, a refused write stays readable, delete asks first, phone Back is clean.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openRailPlace, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 const STALE = 'This memory changed since you opened it. Refresh it and try again.';
@@ -13,7 +13,6 @@ const seed = () => [
  memory('c', 'The old toolchain was retired in the spring.', { status: 'archived' }),
  memory('d', 'Two facts disagree about the staging address.', { needs_review: true }),
 ];
-const workspace = page => page.getByRole('navigation', { name: 'Workspace', exact: true });
 // Memory health opens its own pane; it is not a saved memory.
 const MEMORY_ROW = '.mem-list [data-settings-item]:not([data-settings-item="health"])';
 const rows = page => page.locator(MEMORY_ROW).filter({ visible: true });
@@ -47,11 +46,8 @@ await runJourney({ name: 'settings-memory', browser: async () => ({ context: { s
   if (mobileShell) {
    await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
    expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
-  } else {
-   await gotoApp(page, status);
-   if (variant.viewport === 'phone') await showSidebar(page);
-  }
-  await openRailPlace(page, 'Settings');
+  } else await gotoApp(page, status);
+  await openPlace(page, 'Settings');
   await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true }).first().click();
   await rows(page).first().waitFor({ timeout: 15000 });
  },

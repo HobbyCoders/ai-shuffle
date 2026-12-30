@@ -87,3 +87,20 @@ def get_client_ip(request: Request) -> str:
                 return hop
         return hops[0]
     return direct_ip
+
+
+def client_network(address: str) -> str:
+    """What one client can speak from: its IPv4 address, or its IPv6 /64.
+
+    Whoever has one IPv6 address usually has all of its /64. Text that is not
+    an address stands for itself.
+    """
+    try:
+        addr = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if addr.version == 6:
+        if addr.ipv4_mapped is None:
+            return str(ipaddress.ip_network((addr, 64), strict=False))
+        addr = addr.ipv4_mapped
+    return str(addr)

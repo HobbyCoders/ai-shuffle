@@ -101,6 +101,7 @@ from app.api.sessions_worktree import (
     worktree_router,
 )
 from app.api.sessions_create import CreateSessionResponse, create_empty_session
+from app.api.sessions_helpers import CreateChatRoute
 from app.api.sessions_permissions import router as permissions_router
 from app.api.sessions_uploads import router as uploads_router
 from app.api.sessions_attach import router as attach_router
@@ -121,7 +122,7 @@ router.include_router(broadcast_router)
 # this router directly because a sub-router cannot own the bare prefix path.
 router.add_api_route(
     "", create_empty_session, methods=["POST"],
-    response_model=CreateSessionResponse, tags=["Sessions"],
+    response_model=CreateSessionResponse, tags=["Sessions"], route_class_override=CreateChatRoute,
 )
 
 
@@ -1675,8 +1676,8 @@ async def write_title_and_status(existing: dict, title: Optional[str],
                                  session_status: Optional[str] = None) -> Optional[dict]:
     """The app's one title (and status) write: the row, its CLI transcript, open clients.
 
-    ``PATCH /sessions/{id}`` and renaming the always-on agent by talking
-    (``app.core.agent_settings``) both land here, so other tabs, devices and
+    ``PATCH /sessions/{id}`` and renaming the always-on agent
+    (``agent_settings.retitle_conversation``) both land here, so other tabs, devices and
     a mirrored copy follow either one the same way. For a chat another worker
     runs, the route renames it there first (``app.network.session_title``);
     this then only brings the copy here up to date.

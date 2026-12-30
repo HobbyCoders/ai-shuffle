@@ -72,6 +72,8 @@ def tool_entry(spec: dict[str, Any]) -> dict[str, Any]:
              "inputSchema": spec.get("input_schema") or {"type": "object"}}
     if spec.get("meta"):
         entry["_meta"] = spec["meta"]
+    if spec.get("annotations"):
+        entry["annotations"] = spec["annotations"]
     return entry
 
 

@@ -52,8 +52,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 	check((await local.locator('.prov-cost-val').innerText()) === 'No price', 'unpriced provider shows No price');
 	check(!(await local.innerText()).includes('$0'), 'unpriced provider never shows $0', await local.innerText());
 	check((await row('claude').locator('.prov-chip').innerText()) === 'Subscription', 'Claude billing chip');
-	check((await row('claude').locator('.prov-cost-note').innerText()) === 'API equiv.', 'subscription cost note');
-	check((await row('p-oai').locator('.prov-cost-note').innerText()) === '+2 unpriced', 'partial cost note');
+	check((await row('claude').locator('.row-note').innerText()) === 'API equiv.', 'subscription cost note');
+	check((await row('p-oai').locator('.row-note').innerText()) === '+2 unpriced', 'partial cost note');
 	check((await row('unattributed').locator('.prov-chip').innerText()) === 'Billing unknown', 'unknown billing chip');
 	check(await row('claude').locator('[data-testid="usage-estimated"]').isVisible(), 'estimated-token badge on Claude');
 	check(await page.getByText('140 older turns were recorded before per-provider tracking').isVisible(), 'inferred footnote');

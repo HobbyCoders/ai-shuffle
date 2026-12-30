@@ -52,7 +52,7 @@ def _font(size, weight):
     return gui.CreateFontIndirect(font)
 
 
-def render(w, h, scale, status, stop, reply):
+def render(w, h, scale, status, stop, reply, *, colors):
     """Render at twice the monitor's physical resolution, including font fallback."""
     output = w, h
     w, h, scale = w * 2, h * 2, scale * 2
@@ -88,16 +88,16 @@ def render(w, h, scale, status, stop, reply):
             label = min(label, w - fixed - px(4))
             width = fixed + label
             left, cy = (w - width) // 2, px(22)
-            box(left, px(2), width, px(40), px(20), "#f4f8ff", "#c8d7eb")
+            box(left, px(2), width, px(40), px(20), colors["surface"], colors["edge"])
             cx = left + px(22)
-            for radius, color in ((13, "#daeaff"), (10, "#1256df"), (7, "#267dff")):
+            for radius, color in ((13, colors["halo"]), (10, colors["accent"])):
                 r = px(radius)
                 box(cx - r, cy - r, r * 2, r * 2, r, color)
             for offset, length in ((-4, 6), (0, 12), (4, 8)):
-                box(cx + px(offset - 1), cy - px(length) // 2, px(2), px(length), px(1), "#ffffff")
+                box(cx + px(offset - 1), cy - px(length) // 2, px(2), px(length), px(1), colors["on_accent"])
             divider = left + lead + label + pad
-            box(divider, cy - px(9), max(1, px(1)), px(18), 0, "#c3d2e6")
-            box(divider + pad, cy - mark // 2, mark, mark, px(2), "#db3449")
+            box(divider, cy - px(9), max(1, px(1)), px(18), 0, colors["edge"])
+            box(divider + pad, cy - mark // 2, mark, mark, px(2), colors["stop"])
             flags = con.DT_NOPREFIX | con.DT_SINGLELINE | con.DT_VCENTER
             gui.DrawTextW(dc, status, -1, (left + lead, 0, divider - pad, cy * 2),
                           flags | con.DT_END_ELLIPSIS)
@@ -118,14 +118,14 @@ def render(w, h, scale, status, stop, reply):
                     space = text.find(" ", start + 6, start + 24)
                     start = space + 1 if space >= 0 else start + 10
                 width = tw + px(28)
-                box((w - width) // 2, top - px(10), width, th + px(20), px(16), "#ffffff", "#d4dfed")
+                box((w - width) // 2, top - px(10), width, th + px(20), px(16), colors["surface"], colors["edge"])
                 gui.DrawTextW(dc, visible, -1, ((w - limit) // 2, top, (w - limit) // 2 + limit,
                                                top + th), flags | con.DT_NOPREFIX)
         pixels = ctypes.create_string_buffer(size)
         if _gdi.GetBitmapBits(bitmap, size, pixels) != size:
             raise RuntimeError("Could not read the call text mask")
     mask = Image.frombytes("RGB", (w, h), pixels.raw, "raw", "BGRX").getchannel("G")
-    art.paste("#142c4e", (0, 0, w, h), mask)
+    art.paste(colors["ink"], (0, 0, w, h), mask)
     return art.resize(output, Image.Resampling.LANCZOS)
 
 
@@ -136,8 +136,8 @@ def dpi_scale(hwnd):
     return (dpi(hwnd) or 96) / 96
 
 
-def paint(hwnd, *frame):
-    present(hwnd, render(*frame))
+def paint(hwnd, *frame, colors):
+    present(hwnd, render(*frame, colors=colors))
 
 
 def present(hwnd, image):

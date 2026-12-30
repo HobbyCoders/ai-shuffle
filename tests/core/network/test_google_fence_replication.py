@@ -22,7 +22,7 @@ from tests.core.network.test_control import _new_session
 _CURRENT = policy.collection("sessions")
 OLD = dataclasses.replace(
     _CURRENT, fields=tuple(f for f in _CURRENT.fields if f != "google_data_at"),
-    late_fields=("speed",), local_fields=(*_CURRENT.local_fields, "google_data_at"))
+    late_fields=tuple(f for f in _CURRENT.late_fields if f != "google_data_at"), local_fields=(*_CURRENT.local_fields, "google_data_at"))
 
 
 def _pair(workers):

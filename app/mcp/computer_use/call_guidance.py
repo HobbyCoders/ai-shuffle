@@ -179,7 +179,7 @@ def render_pointer(pointer, scale, now):
     return x-radius, y-radius, image.resize((size, size), Image.Resampling.LANCZOS)
 
 
-def _render_text(mark, scale, count):
+def _render_text(mark, scale, count, colors):
     """Lay out the full note before typing, so its anchor and line breaks stay put."""
     from PIL import Image, ImageDraw, ImageFont
 
@@ -207,9 +207,9 @@ def _render_text(mark, scale, count):
     h = px(24) * len(lines) + px(16)
     image = Image.new("RGBA", (w, h))
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((0, 0, w-1, h-1), px(11), fill="#f4f9ff", outline="#1665f4", width=px(2))
+    draw.rounded_rectangle((0, 0, w-1, h-1), px(11), fill=colors["surface"], outline=colors["accent"], width=px(2))
     for i, line in enumerate(lines):
-        draw.text((pad, px(8 + 24*i)), line[:max(0, count)], font=font, fill="#142c4e")
+        draw.text((pad, px(8 + 24*i)), line[:max(0, count)], font=font, fill=colors["ink"])
         count -= len(line)
     w, h = (w+1)//2, (h+1)//2
     x, y = mark.points[0]
@@ -219,13 +219,14 @@ def _render_text(mark, scale, count):
     return x, y, image.resize((w, h), Image.Resampling.LANCZOS)
 
 
-def render(mark, scale, count=80):
-    """Paint only the affected rectangle. White halo for dark and light apps."""
+def render(mark, scale, count=80, *, colors):
+    """Paint only the affected rectangle. A note is a themed card. Other marks lie
+    on the app itself, so their white halo suits dark and light apps alike."""
     from PIL import Image, ImageDraw
 
     scale = min(3, max(1, scale))
     if mark.kind == "text":
-        return _render_text(mark, scale, count)
+        return _render_text(mark, scale, count, colors)
     pad = round(23 * scale)
     xs, ys = zip(*mark.points)
     left, top = min(xs) - pad, min(ys) - pad

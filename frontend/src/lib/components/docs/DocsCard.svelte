@@ -46,8 +46,8 @@
  }
  onMount(() => {
   if (activeSlug || initialItemId || mobile || platform.isMobile || window.innerWidth <= 600) return;
-  const [category, slug] = lastOpen() ?? [activeCategory, docsByCategory[activeCategory]?.[0]?.slug];
-  if (slug) selectDoc(category, slug);
+  const open = lastOpen();
+  if (open) selectDoc(open[0], open[1]);
  });
  function selectDoc(category: string, slug: string, query = '') {
   activeCategory = category;
@@ -58,6 +58,12 @@
   selectionKey = key;
   find = query ? { query, key } : null;
   remember(`${category}/${slug}`);
+ }
+ /** The guide last open, else the first one. */
+ function openFirst() {
+  const category = categories.find((cat) => docsByCategory[cat.id]?.length);
+  const [cat, slug] = lastOpen() ?? (category ? [category.id, docsByCategory[category.id][0].slug] : []);
+  if (cat && slug) selectDoc(cat, slug);
  }
  function backToList() {
   detailOpen = false;
@@ -76,18 +82,20 @@
   }
  });
 </script>
-<ViewShell label="Docs" {detailOpen} detailKey={selectionKey} onBack={backToList}>
+<ViewShell label="Docs" first={initialItemId ? null : openFirst} {detailOpen} detailKey={selectionKey} onBack={backToList}>
  {#snippet panel()}
-  <ViewPanel title="Docs">
+  <ViewPanel title="Docs" facts={`${docs.length} guides`}>
    {#snippet search()}<DocsSearch {searchEngine} onSelectResult={handleSearchResult} />{/snippet}
-   <nav aria-label="Documentation">
+   <nav class="docs-nav" aria-label="Documentation">
     {#each categories as cat}
      {#if docsByCategory[cat.id]?.length}
+      <div class="docs-cat">
       <ListGroupLabel label={cat.label} compact />
       <div class="docs-group list-group">
       {#each docsByCategory[cat.id] as doc}
-       <ListItem variant="plain" id={`${cat.id}/${doc.slug}`} name={doc.title} selected={activeCategory === cat.id && activeSlug === doc.slug} onselect={() => selectDoc(cat.id, doc.slug)} />
+       <ListItem variant="plain" id={`${cat.id}/${doc.slug}`} name={doc.title} selected={(detailOpen || !platform.isDesktop) && activeCategory === cat.id && activeSlug === doc.slug} onselect={() => selectDoc(cat.id, doc.slug)} />
       {/each}
+      </div>
       </div>
      {/if}
     {/each}
@@ -95,7 +103,7 @@
   </ViewPanel>
  {/snippet}
  {#snippet main(back)}
-  <DetailPane width="docs" name={currentDoc?.title || "Docs"} backLabel="Docs" onBack={back}>
+  <DetailPane width="docs" name={currentDoc?.title || "Docs"} subtitle={platform.isDesktop ? currentDoc?.description : undefined} backLabel="Docs" onBack={back}>
    <div class="docs-layout">
     <article class="doc-content" bind:this={articleEl}>
      {#if currentDoc}
@@ -115,6 +123,10 @@
 </ViewShell>
 <style>
  .docs-group { margin-left: 0; }
+ .docs-nav, .docs-cat { display: contents; }
+ /* The page itself: the guides by subject, side by side, read like a contents page. */
+ :global(.view-panel.index) .docs-nav { display: block; columns: 4 220px; column-gap: 32px; padding-top: 10px; }
+ :global(.view-panel.index) .docs-cat { display: block; break-inside: avoid; padding-bottom: 28px; }
  /* One column by default; the "On this page" rail only joins it when the
     canvas is about 1600px wide, so it does not crowd the article or read as a second nav.
     Below that the contents fold into a disclosure at the top of the article. */

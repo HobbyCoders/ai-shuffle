@@ -60,20 +60,25 @@ import {
 	chatState,
 	errorRow,
 	expect,
+	laneCard,
+	laneOf,
+	noProjectPicked,
 	openNewChat,
-	openPopup,
-	pick,
+	openModelPicker,
 	pickAccess,
+	pickAgent,
 	pickProject,
 	scriptTag,
 	showSidebar,
+	startNewChat,
 	stopButton,
+	turnOnWorktree,
 	typeAndSend,
 	uniq,
 	waitApp,
 	waitChat,
 	waitTurnSettled,
-	withChatSetup
+	worktreeBranch
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { runJourney } from './runner.mjs';
@@ -86,11 +91,9 @@ const inMobileShell = (variant) => mobileShell && variant.viewport === 'phone';
 
 const CARD = (id) => `[data-session-card="${id}"]`;
 
-const laneOf = (page, id) => page.evaluate((selector) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') ?? null, CARD(id));
-
 async function waitLane(page, id, lane, timeout = 30_000) {
 	await page.getByRole('complementary', { name: 'Chats' })
-		.or(page.getByRole('button', { name: /^(Show sidebar|Chats|Back to chats)/ }))
+		.or(page.locator('[data-show-panel]')).or(page.getByRole('button', { name: /^Back to chats/ }))
 		.first().waitFor({ timeout: 60_000 });
 	await showSidebar(page);
 	if (lane === 'settled') {
@@ -98,8 +101,7 @@ async function waitLane(page, id, lane, timeout = 30_000) {
 		if (await section.getAttribute('aria-expanded') === 'false') await section.click();
 	}
 	try {
-		await page.waitForFunction(({ selector, lane }) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') === lane,
-			{ selector: CARD(id), lane }, { timeout });
+		await page.locator(laneCard(lane, id)).waitFor({ state: 'attached', timeout });
 	} catch {
 		throw new Error(`the row never reached the ${lane} lane; it is in ${await laneOf(page, id)}`);
 	}
@@ -125,15 +127,12 @@ async function makeChat(ctx, label, { agent = null, model = null, access = 'Bypa
 	if (again) await backToNew(page);
 	else await openNewChat(ctx);
 	if (agent) {
-		const hero = page.getByRole('region', { name: 'New chat' });
-		const menu = page.getByRole('menu', { name: 'Agent selection' });
-		await pick(hero.getByRole('button', { name: /^Agent:/ }), menu, menu.getByRole('button', { name: agent, exact: true }), hero.getByRole('button', { name: `Agent: ${agent}` }));
+		await pickAgent(page, agent);
 	}
 	if (model) {
 		// The agent does not choose the model, and an earlier journey on this worker can
 		// leave a native one saved (#1869). The stable id, not a versioned Sonnet.
-		const picker = page.getByRole('dialog', { name: 'Choose model' });
-		await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }), picker);
+		const picker = await openModelPicker(page);
 		await picker.getByRole('option').and(picker.locator(`[data-value="${model}"]`)).click();
 		if (await picker.isVisible()) await page.keyboard.press('Escape');
 		await picker.waitFor({ state: 'hidden' });
@@ -147,8 +146,7 @@ async function makeChat(ctx, label, { agent = null, model = null, access = 'Bypa
 }
 
 async function backToNew(page) {
-	await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+	await startNewChat(page);
 	await waitChat(page, { surface: 'new' });
 }
 
@@ -184,18 +182,12 @@ async function expectDangerColour(locator, what, log = () => {}) {
 
 /**
  * Everything a failed row must say: the sign, the word for assistive tech, the
- * lane, and agreement after a reload. The open chat (`open`) does not change
- * section under the user: it stays in Active until they leave it, and a reload
- * places it in Needs you.
+ * lane, and agreement after a reload. A chat that starts to wait on the user
+ * moves to Needs you at once, also while it is the open one (sidebar/lanes.ts).
  */
-async function expectFailedRow({ page, mark, log, variant }, id, { open = false } = {}) {
+async function expectFailedRow({ page, mark, log, variant }, id) {
 	await waitStatus(page, id, 'Failed');
-	if (open) {
-		await page.waitForTimeout(500);
-		expect(await laneOf(page, id) === 'active', 'the open chat stays in Active while the user is on it');
-	} else {
-		await waitLane(page, id, 'needs-you');
-	}
+	await waitLane(page, id, 'needs-you');
 	await expectDangerColour(page.locator(`${CARD(id)} .lead [data-state="failed"]`), 'the row\'s sign', log);
 	await mark('reload');
 	await page.reload({ waitUntil: 'domcontentloaded' });
@@ -304,7 +296,7 @@ const LEAVE_WAITING = {
 		const runCommand = async (label, options) => {
 			await backToNew(page);
 			await mark(`send ${label}`);
-			await chooseProject(page, page.getByRole('region', { name: 'New chat' }), PROJECT);
+			await pickProject(page, PROJECT);
 			await pickAccess(page, 'Ask first');
 			const token = `${label}-${uniq()}`;
 			await typeAndSend(page, `run it ${token} ${scriptTag(variant, 'tool-bash', options)}`);
@@ -378,18 +370,17 @@ const FAILED_OPEN = {
 		await errorRow(page, /HTTP 500/).first().waitFor({ timeout: 90_000 });
 		await waitChat(page, { streaming: 'false' }, { timeout: 30_000 });
 		await page.waitForTimeout(800);
-		await expectFailedRow(ctx, chat.id, { open: true });
+		await expectFailedRow(ctx, chat.id);
 
-		await mark('a good turn clears it, and the row stays put while the chat is open');
+		await mark('a good turn clears it, and the row leaves Needs you at once');
 		await openRow(page, chat.id, { reopen: true });
 		await waitChat(page, { streaming: 'false' }, { timeout: 60_000 });
 		await typeAndSend(page, `all good ${uniq()}`);
 		await waitTurnSettled(page, { messagesAtLeast: 3 });
 		await waitStatus(page, chat.id, 'Done');
-		await page.waitForTimeout(500);
-		expect(await laneOf(page, chat.id) === 'needs-you', 'the sent-again chat does not jump to its project while open');
+		await waitLane(page, chat.id, 'active');
 
-		await mark('leave the chat: now it moves');
+		await mark('leave the chat: it stays in Active');
 		if (inMobileShell(variant)) {
 			// The phone shell has no New chat of its own: a reload places the row afresh.
 			await page.reload({ waitUntil: 'domcontentloaded' });
@@ -421,7 +412,7 @@ const FAILED_CLAUDE = {
 		await page.getByRole('log', { name: 'Conversation messages' }).getByText(/API Error|overloaded/i).first().waitFor({ timeout: 90_000 });
 		await waitChat(page, { streaming: 'false' }, { timeout: 30_000 });
 		await page.waitForTimeout(800);
-		await expectFailedRow(ctx, chat.id, { open: true });
+		await expectFailedRow(ctx, chat.id);
 	},
 	allow: [{ kind: 'layout_shift', reason: 'the row changes lane, which is what this case sets up' }]
 };
@@ -472,19 +463,6 @@ const PROJECT_ALLOW = [
 	{ kind: 'layout_shift', reason: 'the first send moves the composer down' }
 ];
 
-const noProjectChosen = (hero) => hero.getByRole('button', { name: /^No project/ });
-
-/** Choose the project unless the screen already holds it (a new chat starts with none). */
-async function chooseProject(page, hero, name) {
-	// A phone keeps the project in the Setup sheet: pickProject opens it and does
-	// nothing when the project is already chosen.
-	if ((page.viewportSize()?.width ?? 1440) < 700) return pickProject(page, hero, name);
-	// Wait for the row to show one or the other: just after New chat it may not be drawn yet.
-	const chosen = hero.getByRole('button', { name: `Workspace folders: ${name}` });
-	await noProjectChosen(hero).or(chosen).first().waitFor({ timeout: 10_000 });
-	if (await noProjectChosen(hero).isVisible()) await pickProject(page, hero, name);
-}
-
 /**
  * A project that worked without a remote, a chat in it, then a remote: what the app
  * links the next time it looks. Leaves the new-session screen open with the project
@@ -500,7 +478,7 @@ async function chooseProject(page, hero, name) {
  */
 async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 	const { page, status } = ctx;
-	const hero = await openNewChat(ctx);
+	await openNewChat(ctx);
 	const id = `linked-late-${uniq()}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
 	const storedChoice = () => page.evaluate(() => localStorage.getItem('ai-shuffle-composer:project'));
 	const byCatalogRow = (raw) => {
@@ -511,7 +489,7 @@ async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 	};
 	ctx.project = { id, name: `Linked late ${id.slice(-6)}` };
 	await api(page, 'POST', '/projects', { id, name: ctx.project.name });
-	await pickProject(page, hero, ctx.project.name);
+	await pickProject(page, ctx.project.name);
 	await pickAccess(page, 'Bypass');
 	ctx.older = `older-${uniq()}`;
 	await typeAndSend(page, `a chat from before the link ${ctx.older}`);
@@ -532,25 +510,21 @@ async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 	}
 
 	await backToNew(page);
-	await chooseProject(page, hero, ctx.project.name);
+	await pickProject(page, ctx.project.name);
 	giveProjectARemote(status, id);
 }
 
 /** The worktree toggle, a new branch, and the composer showing it. Drop gets its own error. */
-async function chooseNewWorktreeBranch(page, hero, branch) {
+async function chooseNewWorktreeBranch(page, branch) {
 	try {
-		// A sentence word on a wide screen, a labelled switch in the Setup sheet on a phone.
-		await withChatSetup(page, async () => {
-			await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click({ timeout: 10_000 });
-			await hero.getByRole('button', { name: /^Worktree branch:/ }).click({ timeout: 10_000 });
-			const menu = page.getByRole('dialog', { name: 'Worktree branch' }).or(hero.locator('.branch-dropdown'));
-			await menu.getByRole('button', { name: /New branch/ }).click({ timeout: 10_000 });
-			await page.getByPlaceholder('Enter a branch name').fill(branch, { timeout: 10_000 });
-			await page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 10_000 });
-			await hero.getByRole('button', { name: `Worktree branch: ${branch}` }).waitFor({ timeout: 10_000 });
-		});
+		await turnOnWorktree(page);
+		await worktreeBranch(page).click({ timeout: 10_000 });
+		await page.getByRole('dialog', { name: 'Worktree branch' }).getByRole('button', { name: /New branch/ }).click({ timeout: 10_000 });
+		await page.getByPlaceholder('Enter a branch name').fill(branch, { timeout: 10_000 });
+		await page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 10_000 });
+		await worktreeBranch(page, `Worktree branch: ${branch}`).waitFor({ timeout: 10_000 });
 	} catch (error) {
-		if (await noProjectChosen(hero).isVisible()) throw new Error(`the chosen project was dropped while choosing its worktree branch (#1078): ${error.message.split('\n')[0]}`);
+		if (await noProjectPicked(page).isVisible()) throw new Error(`the chosen project was dropped while choosing its worktree branch (#1078): ${error.message.split('\n')[0]}`);
 		throw error;
 	}
 }
@@ -565,10 +539,9 @@ const PROJECT_ONCE = {
 		if (project) await api(page, 'DELETE', `/projects/${project.id}`).catch(() => {});
 	},
 	async act({ page, mark, log, project, olderId }) {
-		const hero = page.getByRole('region', { name: 'New chat' });
 		await mark('a worktree on a new branch, then the first message');
-		await chooseProject(page, hero, project.name);
-		await chooseNewWorktreeBranch(page, hero, `journey/${uniq()}`);
+		await pickProject(page, project.name);
+		await chooseNewWorktreeBranch(page, `journey/${uniq()}`);
 		const token = `once-${uniq()}`;
 		await typeAndSend(page, `first message ${token}`);
 		await waitTurnSettled(page, { timeout: 120_000 });
@@ -578,7 +551,7 @@ const PROJECT_ONCE = {
 
 		await mark('the Filter lists the project once');
 		const sessions = await showSidebar(page);
-		await sessions.getByRole('button', { name: 'Filter', exact: true }).click();
+		await sessions.getByRole('button', { name: /^Filter\b/ }).click();
 		const sheet = page.getByRole('dialog', { name: 'Filter chats' });
 		await sheet.waitFor({ timeout: 10_000 });
 		const entries = sheet.getByRole('button', { name: project.name, exact: true });

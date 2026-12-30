@@ -218,6 +218,11 @@ export interface V2SessionState {
 	 *  the turn-error banner rule (turn-error-banner.ts). Optional so a cached
 	 *  state from before the field reads as none. */
 	turnOutcomes?: TurnOutcomes;
+	/** A started worker launch (its tool_use id) whose own row a worker card
+	 *  replaced: it still holds back the calls after it. Not on the card, because
+	 *  a sync launch outlives a worker that failed and was sent again. Cleared by
+	 *  its result, a later call's start and the next turn. */
+	openLaunch?: string | null;
 }
 
 /** The neutral transcript record a user stop leaves when nothing was said since
@@ -465,6 +470,18 @@ function findByToolId(
 		if (m.type === 'tool_use' && m.toolId === toolId) return m;
 	}
 	return undefined;
+}
+
+/** Whether a call the engine started still runs ahead of `card` (or of the next one) in this turn. */
+function waitsBehindStarted({ messages, openLaunch }: V2SessionState, card?: ChatMessage): boolean {
+	if (card?.toolStarted) return false;
+	if (openLaunch) return true;
+	for (let i = (card ? messages.indexOf(card) : messages.length) - 1; i >= 0; i--) {
+		const m = messages[i];
+		if (m.role === 'user') return false;
+		if (m.type === 'tool_use' && m.toolStatus === 'running' && m.toolStarted) return true;
+	}
+	return false;
 }
 
 /** The model label a task summary already carries for a subagent card's keys. */
@@ -1663,6 +1680,7 @@ function reduceInternal(
 				liveTurnId: typeof event.turn_id === 'string' ? event.turn_id : state.liveTurnId,
 				liveTurnProfileId:
 					typeof event.profile_id === 'string' && event.profile_id ? event.profile_id : null,
+				openLaunch: null,
 				pendingPumpAck: null,
 				pumpAckBuffer: '',
 				liveModel: null,
@@ -2374,6 +2392,7 @@ function reduceInternal(
 						toolName: str(event.name),
 						...(input ? { toolInput: input } : {}),
 						...(screenshot ? { toolScreenshot: screenshot } : {}),
+						...(waitsBehindStarted(next, existing) ? { toolQueued: true } : {}),
 					}),
 				};
 			}
@@ -2391,8 +2410,28 @@ function reduceInternal(
 				...(screenshot ? { toolScreenshot: screenshot } : {}),
 				// A voice research card outlives a dropped agent attempt.
 				...(syntheticTranscript ? { turnId } : {}),
+				...(waitsBehindStarted(next) ? { toolQueued: true } : {}),
 			};
 			return appendMessage(next, msg, seq);
+		}
+
+		// The engine reached this call. The calls made after it wait their turn
+		// until their own start; an engine that sends no starts queues nothing.
+		case 'tool.started': {
+			const toolUseId = str(event.tool_use_id);
+			const card = toolUseId && findByToolId(state.messages, toolUseId, state.messageOriginSeq);
+			if (!card || card.toolStatus !== 'running') return state;
+			const from = state.messages.indexOf(card);
+			return {
+				...state,
+				openLaunch: null, // never read-only, so nothing starts before it ends
+				messages: state.messages.map((m, i) => {
+					if (i === from) return { ...m, toolStarted: true, toolQueued: false };
+					const waits = i > from && m.type === 'tool_use' && m.toolStatus === 'running'
+						&& !m.toolStarted && !m.toolQueued && m.toolInput !== undefined;
+					return waits ? { ...m, toolQueued: true } : m;
+				}),
+			};
 		}
 
 		case 'tool.input_delta': {
@@ -2448,6 +2487,7 @@ function reduceInternal(
 			if (!toolUseId) return state;
 			const existing = findByToolId(state.messages, toolUseId, state.messageOriginSeq);
 			if (!existing) {
+				if (state.openLaunch === toolUseId) state = { ...state, openLaunch: null };
 				// A Task launch that fails before spawning a worker may surface ONLY
 				// as an error/rejection tool.result joined to the card by toolId —
 				// without this belt the card spins forever.
@@ -2538,6 +2578,12 @@ function reduceInternal(
 			const absorbedCard = launchToolUseId
 				? next.messages.find((m) => m.type === 'subagent' && m.toolId === launchToolUseId)
 				: undefined;
+			const launchCall = launchToolUseId
+				? findByToolId(next.messages, launchToolUseId, next.messageOriginSeq)
+				: undefined;
+			if (launchCall?.toolStarted && launchCall.toolStatus === 'running' && !isSwarmTool(launchCall.toolName ?? '')) {
+				next = { ...next, openLaunch: launchToolUseId };
+			}
 			// Id first: this runs over every row once per started task, and the
 			// swarm test allocates for each tool row it reads.
 			next = withoutMessages(next, (m) =>

@@ -194,10 +194,17 @@ function commandProgram(command: string): string | null {
 	return null;
 }
 
+/** What a call's row shows: 'queued' while an earlier call of its batch holds it back. */
+export function callStatus(message: Pick<ChatMessage, 'toolStatus' | 'toolQueued'>): 'queued' | ToolDisplayStatus {
+	const status = message.toolStatus || 'running';
+	return status === 'running' && message.toolQueued ? 'queued' : status;
+}
+
 /**
  * The tool the main agent is running right now, as its card names it.
  *
- * Every call of a batch reads "running" from the moment it is announced, so with
+ * A call known to wait its turn is not it. An engine that does not say so reads
+ * every call of a batch as "running" from the moment it is announced, so with
  * more than one open, or one still being written, nothing here says which it is:
  * then null, never a guess. The one pair that does say so is a code-mode cell and
  * the call it makes: the model writes every call of a batch, so its arguments
@@ -209,7 +216,7 @@ export function runningToolName(messages: readonly ChatMessage[]): string | null
 		const message = messages[i];
 		if (message.role === 'user') break;
 		if (
-			(message.type === 'tool_use' && message.toolStatus === 'running') ||
+			(message.type === 'tool_use' && message.toolStatus === 'running' && !message.toolQueued) ||
 			(message.type === 'subagent' && message.agentStatus === 'running')
 		) open.push(message);
 	}

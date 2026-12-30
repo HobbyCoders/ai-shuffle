@@ -1626,7 +1626,8 @@ def build_options_from_profile(
     # An owner coordination chat (no project): the app asks the owner on the permission prompt for the
     # high-risk calls itself (``app.core.background_permissions``).
     assistant_scope = ({"session_id": session_id, "home_session_id": session_id,
-                        "roots": [], "cwd": working_dir} if owner_coordinator else None)
+                        "roots": [], "cwd": working_dir,
+                        "agent_conversation": agent_conversation} if owner_coordinator else None)
     if owner_coordinator:
         from app.core.coordinator_files import roots
         try:
@@ -2457,6 +2458,13 @@ def build_options_from_profile(
         uploads_dir = str(ensure_chat_uploads_dir())
         if uploads_dir not in (str(d) for d in merged_add_dirs):
             merged_add_dirs.append(uploads_dir)
+    if session_id:
+        # Files attached while this session had no checkout (settled, or not
+        # made yet) stay in its own staging folder, outside the cwd.
+        from app.core.upload_transfer import staged_read_dir
+        staged_dir = staged_read_dir(session_id)
+        if staged_dir and staged_dir not in (str(d) for d in merged_add_dirs):
+            merged_add_dirs.append(staged_dir)
     if session_mode == "chat":
         # Not for the chat lane. ``add_dirs`` widens the set of directories the
         # delegated CLI treats as "the working directory" for its read

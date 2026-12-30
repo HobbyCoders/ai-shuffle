@@ -491,7 +491,7 @@ export interface ProfileConfig {
 	setting_sources?: string[] | null;  // null/unset = all scopes; [] = none
 	model?: string;
 	provider?: string | null;  // model_providers.id this model runs through; unset/null = native Anthropic
-	provider_models?: Record<string, string>;  // subagent model by caller provider; values are a Claude alias or prov:<id>:<model> (any leg). __native__ = native Claude callers, __any__ = every caller without its own key; neither = subagent default
+	provider_models?: Record<string, string>;  // subagent model by caller provider; values are a Claude alias or prov:<id>:<model> (any leg). __native__ = native Claude callers, __any__ = every caller without its own key; neither = subagent default. __voice__ overrides it in voice calls (prov:off = kept out)
 	allowed_tools?: string[];
 	disallowed_tools?: string[];
 	tool_selection_mode?: 'all' | 'none' | 'allow' | 'disallow';  // UI-only: persists the editor dropdown so it round-trips even when the tool list is empty
@@ -694,8 +694,9 @@ export type UsageLimitsSnapshot = UsageSnapshot;
  * the usage pill before the first `usage_snapshot` WS event arrives. Pass
  * `refresh=true` to force a live fetch (and provider-usage poll) on the server.
  */
-export async function getUsageLimits(refresh = false): Promise<UsageLimitsSnapshot> {
+export async function getUsageLimits(refresh = false, reuse = true): Promise<UsageLimitsSnapshot> {
 	if (refresh) return api.get<UsageLimitsSnapshot>('/usage/limits?refresh=true');
+	if (!reuse) return api.get<UsageLimitsSnapshot>('/usage/limits');
 	// The composer asks again whenever its model resolves; the reading changes
 	// through usage_snapshot events and forced refreshes, not within seconds.
 	return api.getShared<UsageLimitsSnapshot>('/usage/limits', { maxAgeMs: USAGE_LIMITS_REUSE_MS });

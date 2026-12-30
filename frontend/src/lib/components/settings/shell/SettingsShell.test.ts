@@ -32,6 +32,7 @@ import { page } from '$app/state';
 import { isAdmin } from '$lib/stores/auth.svelte';
 import { layout } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
+import { sidePanel } from '$lib/stores/view-panel.svelte';
 import { registerSearchShortcut } from '$lib/services/search-shortcut';
 import { FEATURE_PANEL_CONTEXT } from '$lib/components/layout/feature-panel-context';
 import { settingsNav, encodeTarget } from '$lib/settings/navigation.svelte';
@@ -120,6 +121,39 @@ describe('SettingsShell search', () => {
 		general.focus();
 		await fireEvent.keyDown(general, { key: '/' });
 		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Search settings' })));
+	});
+
+	it.each([
+		['"/"', () => fireEvent.keyDown(document.querySelector('.view-shell')!, { key: '/' })],
+		['Ctrl+K', () => fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true })]
+	])('%s brings out the side panel that holds the index hidden', async (_, press) => {
+		const { reg } = appSearchKey();
+		const host = document.body.appendChild(document.createElement('div'));
+		sidePanel.list = host;
+		layout.setSidebarCollapsed(true);
+		try {
+			render(SettingsShell);
+			await waitFor(() => expect(host.contains(nav())).toBe(true));
+			expect(layout.current.sidebarCollapsed).toBe(true);
+			await press();
+			await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Search settings' })));
+			expect(layout.current.sidebarCollapsed).toBe(false);
+		} finally {
+			reg.unregister();
+			cleanup();
+			sidePanel.list = null;
+			host.remove();
+			layout.setSidebarCollapsed(false);
+		}
+	});
+
+	it('leaves the side panel hidden in a narrow window, where the index is in the page', async () => {
+		layout.setSidebarCollapsed(true);
+		render(SettingsShell);
+		await fireEvent.keyDown(within(nav()).getByRole('button', { name: 'General' }), { key: '/' });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Search settings' })));
+		expect(layout.current.sidebarCollapsed).toBe(true);
+		layout.setSidebarCollapsed(false);
 	});
 });
 

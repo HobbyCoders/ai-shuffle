@@ -3,7 +3,7 @@
  * line and the dashboard link the backend names. A metered row renders as
  * before, and a payload from an older worker without the field still renders.
  */
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, cleanup } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import {
@@ -12,7 +12,7 @@ import {
 	type ProviderUsageLinkEntry,
 	type UsageSourceInfo,
 } from '$lib/stores/rate-limit';
-import { usageSections } from '$lib/stores/expansion-preferences';
+import { allAccounts, line, metaLine, openAccount, panel, press, pressRing, text, toMain } from '$lib/test-stubs/usage-panel';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
 import { api } from '$lib/api/client';
 import { hydrateModelRegistry } from '$lib/constants/models';
@@ -62,9 +62,6 @@ vi.mock('$lib/api/sessions', async (importOriginal) => {
 	return { ...actual, getContextUsage: mocks.getContextUsage };
 });
 
-/** Both usage groups open, so each test reads the sections inside them. */
-const GROUPS_OPEN = { 'group:subscriptions': true, 'group:api': true };
-
 const T0 = Date.UTC(2026, 10, 12, 12, 0, 0);
 const KIMI_CODE = 'https://www.kimi.com/membership/subscription?tab=quota';
 const MINIMAX_BALANCE = 'https://platform.minimax.io/user-center/payment/balance';
@@ -95,26 +92,22 @@ const KIMI_API: ProviderUsageEntry = {
 };
 
 async function open() {
-	const view = render(ContextUsageBar);
-	await fireEvent.click(view.container.querySelector('.usage-indicator') as HTMLButtonElement);
-	return view.container;
+	render(ContextUsageBar);
+	await pressRing();
 }
 
-/** Each meta line as "text -> href". */
-function metaLines(container: HTMLElement): string[] {
-	return Array.from(container.querySelectorAll('.usage-meta')).map((meta) => {
-		const text = meta.querySelector('.usage-meta-text')?.textContent ?? '';
-		const href = meta.querySelector('a.provider-dashboard-link')?.getAttribute('href') ?? '';
-		return `${text} -> ${href}`;
-	});
-}
-
-/** Every section header, in order, as "name · subtext". */
-function headers(container: HTMLElement): string[] {
-	return Array.from(container.querySelectorAll('.provider-header')).map((h) =>
-		[h.querySelector('.section-device')?.textContent, h.querySelector('.section-account')?.textContent]
-			.filter(Boolean).join(' · '),
-	);
+/** Every account's meta line, as "text -> href". */
+async function metaLines(): Promise<string[]> {
+	await allAccounts();
+	const ids = [...panel().querySelectorAll<HTMLElement>('.account')].map((row) => row.dataset.pane!);
+	const lines: string[] = [];
+	for (const id of ids) {
+		await toMain();
+		await press(line('all'));
+		await press(line(id));
+		lines.push(`${metaLine()} -> ${panel().querySelector('.meta a')?.getAttribute('href') ?? ''}`);
+	}
+	return lines;
 }
 
 /** Load the provider registry the way /models does. */
@@ -128,16 +121,14 @@ async function registry(providers: unknown[]) {
 }
 
 // Plans above API accounts; within each group alphabetical (Kimi before OpenCode, MiniMax before OpenCode).
-const LINK_HEADERS = ['Kimi · Subscription', 'OpenCode · Subscription', 'MiniMax · API', 'OpenCode · API'];
+const LINK_ROWS = ['Kimi On dashboard', 'OpenCode Subscription On dashboard', 'MiniMax On dashboard', 'OpenCode API On dashboard'];
 
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
 	vi.setSystemTime(T0);
 	vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 	localStorage.clear();
-	mocks.adapters.get('context_usage_sections')?.apply(GROUPS_OPEN);
 	mocks.adapters.get('context_usage_hidden_providers')?.apply(undefined);
-	usageSections.set(GROUPS_OPEN);
 	rateLimit.__resetForTests();
 	mocks.getContextUsage.mockReset();
 	mocks.getContextUsage.mockResolvedValue({ available: false, reason: 'not_connected' });
@@ -151,8 +142,8 @@ afterEach(() => {
 describe('usage links', () => {
 	it('each key kind with no meter gets its line and the vendor page; a metered row is unchanged', async () => {
 		rateLimit.applySnapshot({ available: false, windows: [], providers: [KIMI_API], usage_links: LINKS });
-		const container = await open();
-		const lines = metaLines(container);
+		await open();
+		const lines = await metaLines();
 		expect(lines).toEqual(expect.arrayContaining([
 			`No quota meter for this key -> ${KIMI_CODE}`,
 			`No balance meter for this key -> ${MINIMAX_BALANCE}`,
@@ -162,10 +153,10 @@ describe('usage links', () => {
 		]));
 		expect(lines.filter((l) => l.startsWith('No '))).toHaveLength(4);
 		// The metered row keeps its figure and its own link label.
-		expect(container.textContent).toContain('$12.50 left');
-		const kimiLink = container.querySelector(`a[href="${KIMI_PLATFORM}"]`);
-		expect(kimiLink?.getAttribute('aria-label')).toBe('Compare on the provider dashboard');
-		const opencode = container.querySelector(`a[href="${OPENCODE_CONSOLE}"]`) as HTMLAnchorElement;
+		expect(await openAccount('Sample Kimi API')).toContain('Balance left $12.50');
+		expect(panel().querySelector('.meta a')?.getAttribute('aria-label')).toBe('Compare on the provider dashboard');
+		await openAccount('OpenCode');
+		const opencode = panel().querySelector<HTMLAnchorElement>('.meta a')!;
 		expect(opencode.target).toBe('_blank');
 		expect(opencode.rel).toContain('noopener');
 	});
@@ -173,15 +164,15 @@ describe('usage links', () => {
 	it('an older worker\'s provider list clears links; null keeps them', async () => {
 		rateLimit.applySnapshot({ available: false, windows: [], providers: [], usage_links: LINKS });
 		rateLimit.applySnapshot({ available: false, windows: [], providers: [], usage_links: null });
-		let container = await open();
-		expect(metaLines(container).filter((l) => l.startsWith('No '))).toHaveLength(4);
+		await open();
+		expect((await metaLines()).filter((l) => l.startsWith('No '))).toHaveLength(4);
 		cleanup();
 		rateLimit.applySnapshot({ available: false, windows: [], providers: [] });
-		container = await open();
-		expect(metaLines(container).filter((l) => l.startsWith('No '))).toEqual([]);
+		await open();
+		expect(await metaLines()).toEqual([]);
 	});
 
-	describe('headers and order', () => {
+	describe('names and order', () => {
 		afterEach(async () => {
 			await registry([]);
 		});
@@ -189,13 +180,15 @@ describe('usage links', () => {
 		it('hold with the registry missing (/models failed or empty): the entry says plan or API', async () => {
 			await registry([]);
 			rateLimit.applySnapshot({ available: false, windows: [], providers: [], usage_links: LINKS });
-			expect(headers(await open())).toEqual(LINK_HEADERS);
+			await open();
+			expect(await allAccounts()).toEqual(LINK_ROWS);
 		});
 
 		it('hold when the registry lacks these rows (deleted between the two requests)', async () => {
 			await registry([{ id: 'other', name: 'Other', provider_type: 'kimi', auth_mode: null, auth_kind: 'api', models: [] }]);
 			rateLimit.applySnapshot({ available: false, windows: [], providers: [], usage_links: LINKS });
-			expect(headers(await open())).toEqual(LINK_HEADERS);
+			await open();
+			expect(await allAccounts()).toEqual(LINK_ROWS);
 		});
 	});
 
@@ -206,8 +199,8 @@ describe('usage links', () => {
 			windows: [], fetched_at: T0, available: false, generation: 2,
 			snapshots: undefined, self_instance_id: undefined, self_device_id: undefined,
 		});
-		const container = await open();
-		expect(metaLines(container).filter((l) => l.startsWith('No '))).toHaveLength(4);
-		expect(container.textContent).toContain('$12.50 left');
+		await open();
+		expect((await metaLines()).filter((l) => l.startsWith('No '))).toHaveLength(4);
+		expect(await openAccount('Sample Kimi API')).toContain('$12.50');
 	});
 });

@@ -2550,6 +2550,11 @@ def _run_column_migrations(cursor: Any) -> None:
                 "ALTER TABLE sessions ADD COLUMN work_started_at TIMESTAMP WITH TIME ZONE"
             )
             migrations_applied.append("sessions.work_started_at")
+        # The total when the owner's last message started work (the chat's own
+        # timer counts from it). NULL on every pre-existing row = unknown.
+        if not column_exists(cursor, "sessions", "work_baseline_ms"):
+            cursor.execute("ALTER TABLE sessions ADD COLUMN work_baseline_ms BIGINT")
+            migrations_applied.append("sessions.work_baseline_ms")
         # What a chat's turns no longer say about its outcome (turns.set_outcome_baseline).
         if not column_exists(cursor, "sessions", "outcome_baseline_order"):
             cursor.execute("ALTER TABLE sessions ADD COLUMN outcome_baseline_order BIGINT")
@@ -2963,6 +2968,9 @@ IS_WORKER_BACKFILL_MARKER = "migration:sessions_is_worker_backfilled"
 #: system_settings key holding the fingerprint of the migration code that has
 #: successfully run against this database (see :func:`migrations_fingerprint`).
 MIGRATIONS_FINGERPRINT_KEY = "schema_migrations_fingerprint"
+
+#: Set once a worker (instance id appended) has kept the phones it already had.
+PHONES_IN_USE_MARKER = "migration:mobile_phones_in_use_approved:"
 
 
 def _get_marker(cursor, key: str) -> Optional[str]:
@@ -3731,7 +3739,7 @@ def migrations_fingerprint() -> str:
         schema_postgres, mobile_hub, network, owner_state, working_record, watches, watch_delivery,
         session_mode_migration, session_archive_migration, model_provider_slots, project_setup, stop_notices,
         project_catalog_aliases, terminal_device_links, agent_actions, agent_posts, agent_chat, agent_tasks,
-        task_runs, spending_limits,
+        task_runs, spending_limits, browser_signins,
     )
     from app.core import owner_auth
 
@@ -3743,7 +3751,7 @@ def migrations_fingerprint() -> str:
         sys.modules[__name__], schema_postgres, mobile_hub, owner_auth, network, owner_state,
         working_record, watches, watch_delivery, session_mode_migration, session_archive_migration, model_provider_slots,
         project_setup, stop_notices, project_catalog_aliases, terminal_device_links, agent_actions, agent_posts,
-        agent_chat, agent_tasks, task_runs, spending_limits,
+        agent_chat, agent_tasks, task_runs, spending_limits, browser_signins,
     ):
         path = getattr(module, "__file__", None)
         if not path:
@@ -3946,6 +3954,15 @@ def init_database() -> None:
                 # a failure anywhere above rolls this back with it, so the
                 # fingerprint can only ever describe a COMPLETED migration.
                 _set_marker(cursor, MIGRATIONS_FINGERPRINT_KEY, fingerprint)
+
+        # Once per worker, not per database: a second worker on this database
+        # may start its first new version after the pass above is up to date.
+        # Never again, also not after a rollback: phones wait for the owner now.
+        phones_marker = PHONES_IN_USE_MARKER + str(settings.effective_instance_id)
+        if not _get_marker(cursor, phones_marker):
+            from app.db.mobile_hub import approve_phones_in_use
+            approve_phones_in_use(cursor)
+            _set_marker(cursor, phones_marker, "1")
 
     logger.info("Database initialized successfully")
 

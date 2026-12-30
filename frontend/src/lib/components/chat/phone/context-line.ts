@@ -1,35 +1,26 @@
-import type { ComposerSetupRow } from '../composer-shell';
+import type { ComposerPlanLow } from '../composer-shell';
 
-/** What a new chat on the phone knows about where it will run. */
+/** What a new chat on the phone knows that is out of the ordinary. */
 export interface NewChatFacts {
 	/** Why Send waits for an agent (agentRequirement), or null. */
 	agentNeeded?: string | null;
-	/** The worker picked for this chat, when it is not the usual one. */
-	pickedWorkerName?: string | null;
-	/** The branch picked for this chat; null leaves the usual one. */
-	pickedBranch?: string | null;
+	/** The plan the chosen model spends, once it is nearly or fully used up. */
+	plan?: ComposerPlanLow | null;
 }
 
-/** One quiet note under a new chat's text, and the Setup row a tap on it opens. */
+/** One quiet note under a new chat's line; a tap on it opens what it is about. */
 export interface NewChatNote {
-	row: ComposerSetupRow;
+	about: 'agent' | 'usage';
 	text: string;
-	/** Send waits for this. */
-	needed?: boolean;
+	tone?: 'warning' | 'danger';
 }
 
 /** Only what differs from the usual: a new chat with nothing special says nothing. */
 export function newChatNotes(facts: NewChatFacts): NewChatNote[] {
 	const notes: NewChatNote[] = [];
-	if (facts.agentNeeded) notes.push({ row: 'agent', text: facts.agentNeeded, needed: true });
-	if (facts.pickedWorkerName) notes.push({ row: 'worker', text: `Runs on ${facts.pickedWorkerName}` });
-	if (facts.pickedBranch) notes.push({ row: 'branch', text: `On ${facts.pickedBranch}` });
+	if (facts.agentNeeded) notes.push({ about: 'agent', text: facts.agentNeeded, tone: 'warning' });
+	if (facts.plan) notes.push({ about: 'usage', text: facts.plan.text, tone: facts.plan.over ? 'danger' : 'warning' });
 	return notes;
-}
-
-/** The question a new chat asks: it is the empty field's own text. */
-export function newChatQuestion(projectName: string | null): string {
-	return projectName ? `What should change in ${projectName}?` : 'What should we work on?';
 }
 
 /**
@@ -39,4 +30,10 @@ export function newChatQuestion(projectName: string | null): string {
  */
 export function writtenLarge(length: number, large: boolean): boolean {
 	return length < (large ? 90 : 70);
+}
+
+/** A sideways swipe on the page: 1 is the next project, -1 the one before, 0 is not a swipe. */
+export function projectSwipe(dx: number, dy: number): 1 | -1 | 0 {
+	if (Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.5) return 0;
+	return dx < 0 ? 1 : -1;
 }

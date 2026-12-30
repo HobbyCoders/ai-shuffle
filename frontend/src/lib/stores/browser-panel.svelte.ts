@@ -272,8 +272,8 @@ export const browserPanel = {
 		if (this.forSession(sessionId).open) this.closePanel(sessionId);
 		else this.openPanel(sessionId);
 	},
-	setExpanded(sessionId: string, expanded: boolean) {
-		sidePanel.setExpanded(sessionPanelKey(sessionId), expanded);
+	setExpanded(sessionId: string, expanded: boolean, remember = true) {
+		sidePanel.setExpanded(sessionPanelKey(sessionId), expanded, remember);
 		updateSession(sessionId, s => ({ ...s, expanded }));
 	},
 	setInspectMode(on: boolean, sessionId: string) {

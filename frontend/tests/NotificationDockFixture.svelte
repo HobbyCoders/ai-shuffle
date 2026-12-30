@@ -16,6 +16,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { DOCK_ORDER } from '../src/lib/stores/notification-dock.svelte';
 	import { notify } from '../src/lib/stores/notifications';
+	import { voiceCallState } from '../src/lib/services/voiceCall';
 
 	// A stand-in app shell in AppLayout + MainPanel's structure, with the real
 	// top bar (the desktop drag strip), the real dock and real notices, mounted
@@ -70,6 +71,7 @@
 			sidePanel.open(key, view);
 			sidePanel.setExpanded(key, expanded);
 		},
+		setSound(on: boolean) { voiceCallState.update(s => ({ ...s, status: on ? 'live' : 'idle', pcAudioTask: on ? 'task' : null }) as typeof s); },
 		setOffline(value: boolean) { offline = value; },
 		setComputerUse(active: boolean) { Object.assign(computerUse, { active, stopReason: active ? null : 'user' }); },
 	};

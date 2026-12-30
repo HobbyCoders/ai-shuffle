@@ -2,9 +2,12 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from app.core.agent_provider_models import (
     ANY_PROVIDER_KEY,
     NATIVE_PROVIDER_KEY,
+    VOICE_OFF,
     VOICE_PROVIDER_KEY,
     available_subagents,
     available_voice_subagents,
@@ -14,6 +17,7 @@ from app.core.agent_provider_models import (
     model_for_provider,
     normalized_provider_models,
     parent_subagent_guidance,
+    provider_models_error,
     resolve_subagent,
 )
 
@@ -426,12 +430,12 @@ def test_duplicate_subagent_names_require_an_id(mock_db):
 # ─── voice roster ─────────────────────────────────────────────────────────────
 
 
-def test_voice_roster_is_the_voice_assigned_agents(mock_db, monkeypatch):
+def test_voice_roster_runs_a_saved_voice_model(mock_db, monkeypatch):
     from types import SimpleNamespace
     from app.core import provider_agent as pa
     from app.db import database
 
-    database.create_profile("plain", "Plain", None, {"model": "opus"})
+    database.create_profile("plain", "Plain", None, {})  # no model anywhere: not offered
     database.create_profile(
         "native-voice", "Native Voice", "Helps by voice",
         {"provider_models": {NATIVE_PROVIDER_KEY: "opus", VOICE_PROVIDER_KEY: "sonnet"}},
@@ -456,7 +460,8 @@ def test_voice_roster_is_the_voice_assigned_agents(mock_db, monkeypatch):
         pa, "validate_provider_model", lambda *a, **kw: SimpleNamespace(ok=True),
     )
 
-    roster = available_voice_subagents()
+    # The database's own "default" agent has a model, so it is offered too.
+    roster = [t for t in available_voice_subagents() if t.id != "default"]
     by_id = {t.id: t for t in roster}
     assert list(by_id) == ["bound-voice", "read-only", "native-voice"]
     assert all(t.provider_pinned for t in roster)
@@ -485,7 +490,260 @@ def test_voice_roster_drops_a_disabled_provider(mock_db):
         "off-voice", "Off Voice", None,
         {"provider_models": {VOICE_PROVIDER_KEY: "prov:row-off:m"}},
     )
-    assert available_voice_subagents() == ()
+    assert "off-voice" not in {t.id for t in available_voice_subagents()}
+
+
+def _voice_rows(database):
+    """Two gateways; ``newer`` is listed first, as on the Models tab."""
+    for provider_id in ("older", "newer"):
+        database.create_model_provider(
+            provider_id, provider_id, "custom", "https://example.invalid",
+            auth_token="k", models=[{"id": "m"}],
+        )
+
+
+def _voice_leg(database, provider_models, api_user_id=None, **config):
+    database.create_profile("agent", "Agent", None, {"provider_models": provider_models, **config})
+    return [(t.provider_id, t.model)
+            for t in available_voice_subagents(api_user_id=api_user_id) if t.id == "agent"]
+
+
+@pytest.mark.parametrize("models, expected", [
+    # One model for this agent, and the pin for Claude callers ahead of it.
+    ({ANY_PROVIDER_KEY: "prov:older:m"}, [("older", "m")]),
+    ({ANY_PROVIDER_KEY: "prov:older:m", NATIVE_PROVIDER_KEY: "opus"}, [(None, "opus")]),
+    # Provider pins: Claude's first, then ``__any__``, then the listed order.
+    ({"older": "m", "newer": "prov:newer:m", NATIVE_PROVIDER_KEY: "opus"}, [(None, "opus")]),
+    ({"older": "m", "newer": "haiku", ANY_PROVIDER_KEY: "opus"}, [(None, "opus")]),
+    ({"older": "m", "newer": "m"}, [("newer", "m")]),
+    # A pin that can no longer run gives way to the agent's next one...
+    ({"older": "m", "newer": "gone"}, [("older", "m")]),
+    # ...but never to the subagent default, as in Task.
+    ({"newer": "gone"}, []),
+    # No model of its own: the subagent default.
+    ({}, [(None, "sonnet")]),
+    # A saved voice model, or off, is the whole answer.
+    ({NATIVE_PROVIDER_KEY: "opus", VOICE_PROVIDER_KEY: "haiku"}, [(None, "haiku")]),
+    ({NATIVE_PROVIDER_KEY: "opus", VOICE_PROVIDER_KEY: "prov:newer:gone"}, []),
+    ({NATIVE_PROVIDER_KEY: "opus", VOICE_PROVIDER_KEY: VOICE_OFF}, []),
+])
+def test_voice_follows_the_agents_own_model(mock_db, models, expected):
+    from app.core import subagent_default
+    from app.db import database
+
+    _voice_rows(database)
+    subagent_default.write("sonnet")
+    assert _voice_leg(database, models) == expected
+
+
+def test_voice_offers_nothing_without_any_model(mock_db):
+    from app.db import database
+
+    assert _voice_leg(database, {}) == []
+
+
+def test_followed_agents_keep_the_callers_subagent_rules(mock_db):
+    from app.core import subagent_default
+    from app.db import database
+
+    subagent_default.write("sonnet")
+    voiced = {"provider_models": {VOICE_PROVIDER_KEY: "haiku"}}
+    database.create_profile("caller", "Caller", None, {
+        "agent_invoke_mode": "custom", "enabled_agents": ["allowed"]})
+    database.create_profile("allowed", "Allowed", None, {})
+    database.create_profile("other", "Other", None, {})
+    database.create_profile("voiced", "Voiced", None, voiced)
+
+    def ids():
+        roster = available_voice_subagents(caller_profile_id="caller")
+        return {t.id for t in roster} - {"default"}  # the database's own agent
+
+    # Not the calling agent (dispatch refuses that cycle) nor one it may not
+    # invoke; a saved voice model is offered as it always was.
+    assert ids() == {"allowed", "voiced"}
+    assert "default" not in {t.id for t in available_voice_subagents(caller_profile_id="caller")}
+    database.update_profile("caller", config={"agent_invoke_mode": "all"})
+    assert ids() == {"allowed", "other", "voiced"}
+    assert {t.id for t in available_voice_subagents()} >= {"caller", "allowed", "other", "voiced"}
+
+
+@pytest.mark.parametrize("state", ["missing", "read_error"])
+def test_an_unreadable_caller_policy_offers_a_call_nothing(mock_db, monkeypatch, state):
+    from app.db import database
+
+    database.create_profile("caller", "Caller", None, {
+        "agent_invoke_mode": "custom", "enabled_agents": ["reader"]})
+    for agent in ("reader", "coder"):
+        database.create_profile(agent, agent.title(), None, {"model": "sonnet"})
+    assert [t.id for t in available_voice_subagents(caller_profile_id="caller")] == ["reader"]
+
+    def unreadable(profile_id):
+        if state == "missing":
+            return None
+        raise RuntimeError("profile read failed")
+
+    monkeypatch.setattr(database, "get_profile", unreadable)
+    assert available_voice_subagents(caller_profile_id="caller") == ()
+    # The settings listing has no calling agent, so there is no policy to read.
+    assert {"reader", "coder"} <= {t.id for t in available_voice_subagents()}
+
+
+@pytest.mark.parametrize("tools, may_call", [
+    ({"tool_selection_mode": "all"}, True),
+    ({"tool_selection_mode": "allow", "allowed_tools": ["Read", "Task"]}, True),
+    ({"tool_selection_mode": "disallow", "disallowed_tools": ["Bash"]}, True),
+    ({"tool_selection_mode": "none"}, False),
+    ({"tool_selection_mode": "allow", "allowed_tools": ["Read"]}, False),
+    ({"tool_selection_mode": "disallow", "disallowed_tools": ["Task"]}, False),
+    ({"tool_selection_mode": "disallow", "disallowed_tools": ["mcp__builtins__*"]}, False),
+])
+def test_a_caller_without_task_starts_no_agent_in_a_call(mock_db, tools, may_call):
+    from app.db import database
+
+    database.create_profile("caller", "Caller", None, {"agent_invoke_mode": "all", **tools})
+    database.create_profile("coder", "Coder", None, {"model": "sonnet"})
+    database.create_profile("voiced", "Voiced", None, {"provider_models": {VOICE_PROVIDER_KEY: "haiku"}})
+    offered = {t.id for t in available_voice_subagents(caller_profile_id="caller")}
+    assert offered - {"default"} == ({"coder", "voiced"} if may_call else set())
+
+
+def _signed_out_chatgpt(database, provider_id="lapsed"):
+    database.create_model_provider(
+        provider_id, "ChatGPT", "chatgpt", "https://example.invalid",
+        models=[{"id": "m"}], auth_mode="chatgpt")
+    database.update_model_provider(provider_id, codex_access_token="enc:t", needs_reauth=True)
+
+
+@pytest.mark.parametrize("models, expected", [
+    # Listed first, but its sign-in lapsed: the working pin is used.
+    ({"lapsed": "m", "older": "m"}, [("older", "m")]),
+    ({NATIVE_PROVIDER_KEY: "prov:lapsed:m", "older": "m"}, [("older", "m")]),
+    ({"rejected": "m", "older": "m"}, [("older", "m")]),
+    ({"lapsed": "m"}, []),
+    # The subagent default is held to the same check.
+    ({}, []),
+])
+def test_voice_skips_a_model_whose_account_cannot_run(mock_db, models, expected):
+    from app.core import subagent_default
+    from app.db import database
+
+    _voice_rows(database)
+    database.create_model_provider("rejected", "Rejected", "custom", "https://example.invalid",
+                                   auth_token="k", models=[{"id": "m"}])
+    database.record_credential_check("rejected", False)
+    _signed_out_chatgpt(database)
+    subagent_default.write("prov:lapsed:m")
+    assert _voice_leg(database, models) == expected
+
+
+@pytest.mark.parametrize("mode, default, models, owner, key", [
+    # The owner's Claude plan, then a ChatGPT sign-in: the key's next model.
+    ("subscription", "sonnet", {NATIVE_PROVIDER_KEY: "opus", "older": "m"}, [(None, "opus")], [("older", "m")]),
+    ("subscription", "sonnet", {NATIVE_PROVIDER_KEY: "prov:plan:m", "older": "m"}, [("plan", "m")], [("older", "m")]),
+    ("subscription", "sonnet", {ANY_PROVIDER_KEY: "opus"}, [(None, "opus")], []),
+    ("subscription", "sonnet", {}, [(None, "sonnet")], []),
+    ("subscription", "prov:older:m", {}, [("older", "m")], [("older", "m")]),
+    # Claude paid for by a cloud account is not the owner's plan.
+    ("cloud", "sonnet", {NATIVE_PROVIDER_KEY: "opus", "older": "m"}, [(None, "opus")], [(None, "opus")]),
+    # A model saved for calls is never swapped for another: the agent is left out.
+    ("subscription", "sonnet", {VOICE_PROVIDER_KEY: "opus", "older": "m"}, [(None, "opus")], []),
+    ("subscription", "sonnet", {VOICE_PROVIDER_KEY: "prov:older:m"}, [("older", "m")], [("older", "m")]),
+])
+def test_a_keys_call_skips_the_owners_subscriptions(mock_db, monkeypatch, mode, default, models, owner, key):
+    from app.core import claude_auth_mode, subagent_default
+    from app.db import database
+
+    _voice_rows(database)
+    database.create_model_provider(
+        "plan", "plan", "chatgpt", "https://example.invalid", auth_token="k", auth_mode="chatgpt",
+        models=[{"id": "m"}])
+    subagent_default.write(default)
+    monkeypatch.setattr(claude_auth_mode, "current_mode", lambda *a, **k: mode)
+    assert _voice_leg(database, models) == owner
+    database.delete_profile("agent")
+    assert _voice_leg(database, models, api_user_id="limited") == key
+
+
+@pytest.mark.parametrize("models, expected", [
+    ({NATIVE_PROVIDER_KEY: "opus", "older": "m"}, [("older", "m")]),
+    ({ANY_PROVIDER_KEY: "opus"}, []),
+    ({}, []),
+    # A model saved for calls stays the owner's choice; the start says what is missing.
+    ({VOICE_PROVIDER_KEY: "opus"}, [(None, "opus")]),
+])
+@pytest.mark.real_agent_gate
+def test_voice_skips_claude_while_it_is_off(mock_db, models, expected):
+    from app.core import claude_auth_mode, subagent_default
+    from app.db import database
+
+    _voice_rows(database)
+    subagent_default.write("sonnet")
+    claude_auth_mode.set_mode("off")
+    assert _voice_leg(database, models) == expected
+    # Chat's Task resolves as before; it reports the missing login itself.
+    if models.get(ANY_PROVIDER_KEY):
+        database.create_profile("caller", "Caller", None, {})
+        by_id = {t.id: t for t in available_subagents("caller", None)}
+        assert by_id["agent"].model == "opus"
+
+
+@pytest.mark.real_agent_gate
+def test_the_registry_says_what_the_voice_row_needs(mock_db):
+    """The Models tab mirrors the roster from these fields (agentList.ts voiceModel)."""
+    from app.core import claude_auth_mode
+    from app.core.model_registry import registry_payload
+    from app.db import database
+
+    for provider_id in ("old", "new"):  # creating "new" switches the account to it
+        database.create_model_provider(
+            provider_id, provider_id, "openrouter", "https://example.invalid",
+            auth_token="k", models=[{"id": "model-a"}])
+    database.create_model_provider("gateway", "Keyless", "custom", "https://example.invalid",
+                                   models=[{"id": "m"}])
+    _signed_out_chatgpt(database)
+    payload = registry_payload()
+    rows = {row["id"]: (row.get("task_ready", True), row.get("account_ids", []))
+            for row in payload["providers"]}
+    # A gateway with no key can chat, but Task refuses it, so a call does too.
+    assert rows == {"new": (True, ["old"]), "gateway": (False, []), "lapsed": (False, [])}
+    assert "task_ready" not in payload["claude"]  # not checked yet: assumed ready
+
+    # The pin still names the old account; the call runs it on the active one.
+    assert _voice_leg(database, {NATIVE_PROVIDER_KEY: "prov:old:model-a", "gateway": "m"}) == [
+        ("old", "model-a")]
+    claude_auth_mode.set_mode("off")
+    assert registry_payload()["claude"]["task_ready"] is False
+
+
+def test_voice_off_is_never_a_model():
+    # No reader takes it for a model id, whichever key it sits under. Releases
+    # before it existed decode it the same way, so they offer nothing either.
+    for key in (VOICE_PROVIDER_KEY, NATIVE_PROVIDER_KEY, ANY_PROVIDER_KEY, "row-1"):
+        assert decode_subagent_binding(key, VOICE_OFF) is None
+    assert model_for_provider({"provider_models": {VOICE_PROVIDER_KEY: VOICE_OFF}}, None) is None
+
+
+@pytest.mark.parametrize("models, refused", [
+    ({VOICE_PROVIDER_KEY: VOICE_OFF}, False),
+    ({VOICE_PROVIDER_KEY: "opus"}, False),
+    ({VOICE_PROVIDER_KEY: "claude-opus-4-7"}, False),
+    ({VOICE_PROVIDER_KEY: "prov:row-1:m"}, False),
+    ({VOICE_PROVIDER_KEY: " "}, False),  # blank clears the entry
+    ({VOICE_PROVIDER_KEY: "off"}, True),
+    ({VOICE_PROVIDER_KEY: "prov:none"}, True),
+    ({NATIVE_PROVIDER_KEY: VOICE_OFF}, True),
+    ({ANY_PROVIDER_KEY: VOICE_OFF}, True),
+    (None, False),
+])
+def test_voice_values_are_checked_on_write(models, refused):
+    assert bool(provider_models_error(models)) is refused
+    assert provider_models_error(models, models) is None  # already saved: no block
+
+
+def test_an_old_untrimmed_value_counts_as_unchanged():
+    old = {f" {VOICE_PROVIDER_KEY}": " gpt-old ", " row ": VOICE_OFF}
+    assert provider_models_error({VOICE_PROVIDER_KEY: "gpt-old", "row": VOICE_OFF}, old) is None
+    assert provider_models_error({VOICE_PROVIDER_KEY: "gpt-other"}, old)
 
 
 def test_decode_subagent_binding_shapes():

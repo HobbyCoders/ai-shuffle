@@ -253,12 +253,12 @@ Object.assign(window, {
 		// and same-ID replacements use the real store's public update method.
 		setSession(id: string) {
 			activeSession.current.sessionId = id;
-			activeSession.setWorktreeBranch('fixture');
+			activeSession.setTitle(activeSession.current.sessionId!, 'fixture');
 		},
 		setDraft(text: string) { activeSession.setDraft(text); },
 		setScrollTop(top: number) { activeSession.setScrollTop(top); },
 		churn(index: number) {
-			activeSession.setWorktreeBranch(`stream-update-${index}`);
+			activeSession.setTitle(activeSession.current.sessionId!, `stream-update-${index}`);
 			state = { ...state, revision: state.revision + 1, busy: index % 2 === 0 };
 			const socket = sockets.at(-1)!;
 			socket.publish();

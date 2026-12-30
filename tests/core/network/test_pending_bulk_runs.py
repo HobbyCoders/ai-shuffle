@@ -49,8 +49,8 @@ def test_mixed_window_failure_preserves_predecessors(
             raise engine.TransientApplyError("metadata dependency")
         return real_apply(cursor, ctx, env, member, result)
 
-    def insert(cursor, coll, rows, envelopes, hashes):
-        real_insert(cursor, coll, rows, envelopes, hashes)
+    def insert(cursor, coll, rows, envelopes, hashes, *superseded):
+        real_insert(cursor, coll, rows, envelopes, hashes, *superseded)
         # Fail after a metadata run and an event write in the same transaction.
         if envelopes[0]["origin_seq"] == ops[2]["origin_seq"]:
             failures.append(True)

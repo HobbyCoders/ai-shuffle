@@ -33,7 +33,7 @@ import re
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -100,13 +100,44 @@ def send_wake(session_id: str, max_seq: int, *, recheck_log: bool = False) -> No
     others join the next batch, so a hundred streaming agents share a handful of
     notify transactions instead of paying for one per event batch.
     """
+    collected = getattr(_wake_scope, "wakes", None)
+    if collected is not None:
+        _merge_wake(collected, session_id, max_seq, recheck_log)
+        return
+    _dispatch_wakes({session_id: (max_seq, recheck_log)})
+
+
+_wake_scope = threading.local()
+
+
+@contextmanager
+def one_wake():
+    """Send the wakes this thread asks for inside as one, at the end.
+
+    For a transaction that writes many events one by one: each asks for a wake
+    of its own once it commits, and each would be a notify transaction.
+    """
+    if getattr(_wake_scope, "wakes", None) is not None:
+        yield
+        return
+    _wake_scope.wakes = wakes = {}
+    try:
+        yield
+    finally:
+        _wake_scope.wakes = None
+        if wakes:
+            _dispatch_wakes(wakes)
+
+
+def _dispatch_wakes(wakes: Dict[str, Tuple[int, bool]]) -> None:
     global _wakes_sending
     with _wake_lock:
         if _wakes_sending:
-            _merge_wake(_wakes_waiting, session_id, max_seq, recheck_log)
+            for session_id, wake in wakes.items():
+                _merge_wake(_wakes_waiting, session_id, *wake)
             return
         _wakes_sending = True
-    _send_wakes({session_id: (max_seq, recheck_log)})
+    _send_wakes(wakes)
     with _wake_lock:
         if not _wakes_waiting:
             _wakes_sending = False
@@ -232,7 +263,7 @@ def _resend_wakes() -> None:
 # already happened outside the database, sometimes nowhere else.
 PROGRESS_EVENT_TYPES = frozenset({
     "assistant.text_delta", "assistant.thinking_delta", "tool.input_delta",
-    "turn.provider_alive", "subagent.progress", "team.member_progress",
+    "tool.started", "turn.provider_alive", "subagent.progress", "team.member_progress",
 })
 
 
@@ -706,8 +737,30 @@ def _first_turn_starts(session_id: str) -> Dict[str, int]:
         return {row["turn_id"]: int(row["seq"]) for row in cursor.fetchall()}
 
 
-def get_tail_window_start(session_id: str) -> Optional[int]:
+def _earliest_cut_since(session_id: str, seq: int) -> Optional[int]:
+    """The lowest prompt a rewind at or after ``seq`` went back to."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT payload FROM session_events "
+            "WHERE session_id = %s AND seq >= %s AND event_type = 'transcript.rewound'",
+            (session_id, seq),
+        )
+        cuts = [_parse_payload(row["payload"]).get("from_seq") for row in cursor.fetchall()]
+    return min((cut for cut in cuts if isinstance(cut, int)), default=None)
+
+
+def get_tail_window_start(
+    session_id: str, before: Optional[int] = None, turns_wanted: Optional[int] = None
+) -> Optional[int]:
     """Seq of the turn a long chat can be opened from, or ``None`` for all of it.
+
+    With ``before`` (where the turns a reader already holds begin) the answer
+    is where the page in front of them begins, by the same rules. A page then
+    needs no look at open work: the turns after it hold all of it. Its limits
+    always hold: leaving out little is worth it for an open, but a page that
+    took in the rest of the log could be of any size.
+    ``turns_wanted`` asks for a page of another size, its byte limit with it.
 
     Reads newest first and stops at :data:`TAIL_WINDOW_TURNS` turns or before
     the turn that would pass :data:`TAIL_WINDOW_BYTES`; the newest turn is
@@ -731,14 +784,17 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
     """
     from app.db.session_questions import is_transcript_only_turn
 
+    max_turns = turns_wanted or TAIL_WINDOW_TURNS
+    max_bytes = TAIL_WINDOW_BYTES * max_turns // TAIL_WINDOW_TURNS
+    least_skipped = TAIL_WINDOW_MIN_SKIPPED_ROWS if before is None else 1
     start: Optional[int] = None
     open_from: Optional[int] = None
     first_starts: Dict[str, int] = {}
     turns = 0
     size = 0
-    cut: Optional[int] = None
+    cut = _earliest_cut_since(session_id, before) if before is not None else None
     prompt_turn: Optional[str] = None
-    before: Optional[int] = None
+    first_scan = True
     while True:
         with get_db() as conn:
             cursor = conn.cursor()
@@ -753,16 +809,18 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
                 (session_id, *(() if before is None else (before,)), _TAIL_SCAN_PAGE),
             )
             rows = rows_to_list(cursor.fetchall())
-        if before is None:
-            if not rows or int(rows[0]["seq"]) <= TAIL_WINDOW_MIN_SKIPPED_ROWS:
+        if first_scan:
+            if not rows or int(rows[0]["seq"]) <= least_skipped:
                 return None
-            open_from = _oldest_open_owner(session_id)
+            if before is None:
+                open_from = _oldest_open_owner(session_id)
+            first_scan = False
             first_starts = _first_turn_starts(session_id)
         for row in rows:
             seq, kind, turn_id = int(row["seq"]), row["event_type"], row["turn_id"]
             size += int(row["size"] or 0)
             covered = start is not None and (open_from is None or start <= open_from)
-            if start is not None and size > TAIL_WINDOW_BYTES:
+            if start is not None and size > max_bytes:
                 return start if covered else None
             before = seq
             if kind not in ("turn.started", "message.user", "transcript.rewound"):
@@ -781,8 +839,8 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
                 prompt_turn = None
                 start = seq
                 turns += 1
-                if turns >= TAIL_WINDOW_TURNS and (open_from is None or start <= open_from):
-                    return start if start > TAIL_WINDOW_MIN_SKIPPED_ROWS else None
+                if turns >= max_turns and (open_from is None or start <= open_from):
+                    return start if start > least_skipped else None
         if len(rows) < _TAIL_SCAN_PAGE:
             return None
 

@@ -7,7 +7,7 @@
 // the server refuses keeps the draft open. A desktop guard keeps the split
 // layout's behaviour: the saved item opens beside the list.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar, uniq } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, uniq } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const settingsNav = page => page.getByRole('navigation', { name: 'Settings', exact: true });
@@ -83,8 +83,7 @@ const KINDS = {
 
 async function openCategory(page, status, label) {
 	await gotoApp(page, status);
-	const nav = (await showSidebar(page)).getByRole('navigation', { name: 'Workspace', exact: true });
-	await nav.getByRole('button', { name: 'Settings', exact: true }).click();
+	await openPlace(page, 'Settings');
 	await settingsNav(page).waitFor();
 	await visible(settingsNav(page).getByRole('button', { name: label, exact: true })).click();
 	await visible(page.getByRole('heading', { name: label, exact: true, level: 1 })).waitFor();

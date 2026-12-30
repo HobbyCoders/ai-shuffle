@@ -17,32 +17,52 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - With Claude, a message sent just as the agent starts several steps at once reaches it unaltered. The agent could take such a message for a fake one and doubt it.
 - A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
-- While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
+- A long chat opens on its newest messages and brings in the earlier ones a page at a time, before you reach them. Scrolling up no longer stops or jumps at the top of what is loaded. A page that cannot be read is tried again by itself, then **Try again** appears.
+- While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards. It is one pill with one timer: while the agent thinks it says **Thinking for**, and pressing it opens the thought as it is written. A finished thought joins the turn's other steps.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
 - Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.
-- The effort picker is one filled bar with the level's name over the thumb, in a shorter card. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
+- The usage panel starts with the answer: what is left of the plan this chat runs on, and when it resets. **All accounts** lists the rest. The chat's own context has a separate part below, so it no longer looks like part of the plan. Open it from **Context** on the line above the message box.
+- The effort picker is one filled bar. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
 - The phone app opens on your chats: how many need you and how many work in large type, then every chat with what it is doing. A bar at your thumb holds the menu, **Ask anything** and search. Swipe right in a chat, or go back, to return.
 - One line beside each chat says how it stands: it weaves while the agent works, opens when it needs you, breaks when it failed and lies flat when done. A chat that moves in the list glides to its new place.
-- On the phone, the worker you are connected to is named under the headline. Tap the name, then a worker, to switch. The list says which worker needs you, how many chats each one works on, and which are offline. In the Android app its last row adds a worker.
+- The time on a running chat in the side panel is the total it has worked. The timer inside the chat (**Working for**) is the time it has worked since your last message. Neither starts over when a background agent reports back, and time spent waiting for your answer does not count.
+- On the phone, the worker you are connected to is named at the top of the menu. Tap the name, then a worker, to switch. The list says which worker needs you, how many chats each one works on, and which are offline. In the Android app its last row adds a worker.
+- You can check for updates from the phone again: open the menu, tap the worker's name, then **Check for updates**. The same row downloads the update and restarts into it, and asks first when work is still running.
 - What you typed in a new chat on the phone is still there after you switch workers and come back.
 - The phone menu shows every place at once, and says when a pull request waits for you or an automation failed. Hold the menu button, slide up to a place and let go to open it in one movement.
-- The phone composer names the effort beside the model, for example **Sonnet 5.5 · Medium**.
+- On the desktop, a new chat is one page: your projects across the top, your words in large type on a line, and the branch and worktree under it. The line splits in two when the chat gets a worktree.
+- The desktop message box is slimmer. The model, the effort and how full the context is are on a line above it. The button with the wrench opens the browser, terminal, Vault and running tasks, and the settings that were in a row under the box: permission, agent, worker, project, branch, worktree, context window and Away.
+- A desktop chat has no bar across its top: the title stands large at the start with its menu, and stays small at the edge once you scroll. Git is one pill in the corner that says what is next, such as changed lines, commits to push or the pull request, and grows into its panel.
+- **Changes** beside a desktop chat follows along: it shows what the agent edits while it works, and what a commit, push, pull or discard leaves. The running tasks list can open beside the chat too, with the button in its header.
+- A permission request or a question on the desktop is part of the message box, which stays in reach while you decide.
+- The composer has a line above it with the model, its effort and how full the chat's context is. Tap one to change it or read more. It names your plan only when that is nearly used up, and always the plan or key this chat runs on, also when the chat runs on another worker. It says so when the provider refused the key.
+- Fast and Ultrafast are the lightning bolt at the end of the effort bar: click or tap the effort, then the bolt. The effort word shimmers while they are on. A new chat has the same bar behind the tool button.
+- On the phone, the tool button opens one panel: the browser, terminal, Vault and tasks on top, and the permission, agent, worker, project, branch and Away under them, each with its current value. Tap one to change it. It replaces the separate setup screen. Attach stays beside the button.
+- On the phone, the microphone stays beside **Send** when you have typed something, also while the agent works. What you say goes in where the cursor is.
+- The phone's running tasks list no longer shows a red strip under an agent's last activity.
+- A new chat on the phone is one page with one line. Tap **Ask anything** and start typing: the keyboard is there at once. Your projects are along the top; tap one, or swipe left or right. The branch is under the line. Pull the line up, or turn on **Worktree**, to work in one of its own. The worker's name beside them opens the list of workers. The model, effort, permission and agent are behind the tool button, and the page warns you when your plan is nearly used up.
 - The Android app opens straight on your chats, on the worker you used last. If that worker does not answer, it opens another one that does and says so. The old worker list and app settings screens are gone: signing in, linking a worker and **This phone** now look like the rest of the app.
 - The Android app no longer shows a worker as **Status unavailable** while it is online.
 - In the Android app, phone Settings has a **This phone** group for your account and devices, the workers on this phone and the phone tools.
-- On the phone, every other menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
+- On the phone, every other menu opens with one large choice and at most three more. **More**, or a swipe up, shows the rest in place, and Back or a swipe down closes it.
 - On the phone, **Bypass** asks once more before it turns on.
+- Voice has one look away from its chat: a small pill at the top with the voice's dots, one word and the time, for dictation and calls alike. Tap it for the buttons, or drag it anywhere. **Stop** for a shared camera or screen is always on it.
+- Words you dictate with the hotkey in one chat no longer land in another chat you open meanwhile. Words that can't be placed or copied stay on screen with **Copy**.
 - Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
 - A renamed chat keeps its new name. Renaming a chat that another worker runs now renames it on that worker, or says why it could not (both workers need this update), and an open or reopened chat no longer shows the old name at the top.
 
 ### Agents and providers
 
+- Model prices update by themselves, about every six hours, from the public list at models.dev. A new model no longer shows **Unpriced** until the next app update, and very long prompts are priced at the higher rate some models charge for them.
+- GPT 6.3 Astra and GPT 6.1 Terra have prices, and Claude Opus 5.6, Sonnet 5.5 and Sonnet 5.6 use their own instead of an older version's.
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
+- You can rename your always-on agent: open its chat's menu and pick **Rename**. On the phone it has its own panel above your chats.
 - A chat that waits over an hour on a swarm or a long command no longer marks it as stopped while it still works. A running command stays listed, its result still arrives, and the chat gets one reminder to check that it is not stuck.
 - An agent or command that failed or was stopped between turns no longer shows as completed.
 - Plugin hooks that call `jq` work again after an in-app update on Docker and in the Linux desktop app.
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
+- Voice calls that hand work to agents use the model you already set for each agent, so there is no second model to choose. **Voice calls** on an agent's **Models** tab can pick another model or keep the agent out of calls.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
 - fal.ai models open at once: the whole catalog is kept on the worker with inputs and prices, and only new or changed models are read again.
@@ -53,15 +73,23 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ### Sign-in and security
 
-- A browser that cannot sign in at the remote access address now offers **Connect with a code**, and no longer points to a HobbyCoders account sign-in that browsers do not have. The Vault message and the [Remote access](/docs/getting-started/remote-access) page now say where the Vault works, including for a Docker worker.
+- Any browser can sign in as the owner at your worker's remote access address, Safari on an iPhone included. Choose **Sign in with HobbyCoders**, then allow that browser once under **Settings → Devices** where you are already signed in; both screens show the same code. The Vault works there, so a Docker worker no longer needs the desktop app or an Android phone for it. See [Remote access](/docs/getting-started/remote-access#use-a-browser-away-from-home).
+- A phone that is new to a worker needs one approval there, like a browser. Sign in to the app, then allow the phone under **Settings → Devices** where you are already the owner. Phones already in use stay connected. Update every worker to get this. See [Remote access](/docs/getting-started/remote-access#set-it-up).
+- Signing out of such a browser, or revoking it, ends its access at once, open chats and terminals included. Removing a paired phone now closes its open chats and terminals at once too.
+- A browser that cannot sign in where it is now offers **Connect with a code** and says where it can sign in.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
 
 ### Updates
 
 - The update button updates only the workers that are behind. A worker that is already up to date is not restarted, and you are no longer asked to stop the work running on it.
 - When an update fails to download on a Docker worker, the update button says why instead of disappearing.
-- Claude Code and Antigravity updates are part of the same button instead of a separate notice. One click updates AI Shuffle and the providers on every worker in scope, and the card shows what each worker still needs.
+- Claude Code and Antigravity updates are part of the same button instead of a separate notice. One click updates AI Shuffle and the providers on every worker in scope, and the card shows what each worker still needs. The phone's Workers list works the same way.
 - The update button no longer says **Status unavailable** for a worker it is still asking, or flips back to **Download update** for a moment after you click it.
+
+### Files
+
+- You can select several folders in the folder list and delete them together, and the arrow beside an open folder closes it again.
+- While a large file or folder is being deleted, **Files** says so and greys it out until it is gone.
 
 ### Git
 
