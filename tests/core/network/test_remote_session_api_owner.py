@@ -6,6 +6,7 @@ it, so its copy must carry the same attribution, and a mirrored copy that
 carries none must never erase the hub's.
 """
 import httpx
+import pytest
 
 from app.api.sessions_helpers import api_user_owns_session
 from app.db import database
@@ -70,11 +71,12 @@ async def test_runner_refuses_an_api_user_it_does_not_know(workers, monkeypatch)
     served = _serve(monkeypatch, runner, "http://runner.local:8000")
     with hub.active():
         store.touch_member(runner.device_id, endpoints=[served.base_url])
-        await control.create_session(runner.device_id, {
-            "id": "s-ghost", "profile_id": "default", "title": "Ghost", "api_user_id": "u-nobody",
-        }, None)
+        with pytest.raises(control.ControlRefused, match="not known on this worker yet"):
+            await control.create_session(runner.device_id, {
+                "id": "s-ghost", "profile_id": "default", "title": "Ghost", "api_user_id": "u-nobody",
+            }, None)
     with runner.active():
-        assert database.get_session("s-ghost")["api_user_id"] is None
+        assert database.get_session("s-ghost") is None
 
 
 def test_owner_copy_without_attribution_never_erases_the_hubs(workers):

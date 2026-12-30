@@ -142,7 +142,7 @@ def test_scoped_caller_defaults_to_its_only_agent_and_may_use_any_assigned(monke
 
 
 def caller(user=None):
-    request = Request({'type': 'http', 'headers': [(b'authorization', b'Bearer test-api-key')]})
+    request = Request({'type': 'http', 'method': 'GET', 'headers': [(b'authorization', b'Bearer test-api-key')]})
     request.state.api_user = {'id': 'test-user', **user} if user else None
     return request
 

@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 
+from app.core.api_user_scope import WorkerRefused
 from app.core.models import (
     QueryRequest, QueryResponse, ConversationRequest, QueryMetadata
 )
@@ -22,9 +23,9 @@ from app.core.provider.session_admission import (
 from app.core.session_title import derive_session_title
 from app.db import database
 from app.db.async_database import run_sync
-from app.api.auth import get_api_user_from_request, require_api_key, require_auth
+from app.api.auth import get_api_user_from_request, request_client_principal, require_api_key, require_auth
 from app.api.sessions_helpers import (
-    check_session_access_for_api_user, require_session, resolve_api_user_profile,
+    check_session_access_for_api_user, refuse_owners_worker, require_session, resolve_api_user_profile,
 )
 from app.api.sse_utils import is_client_disconnect
 
@@ -353,6 +354,19 @@ async def stream_one_shot_query(
     )
 
 
+async def _continued_run(session_id: str | None, profile_id: str, overrides: dict | None) -> tuple:
+    """The agent and settings a conversation request runs with in the chat it
+    continues: a worker of the key's keeps its own (``api_user_scope.worker_run``),
+    and 409 when the request names another."""
+    from app.core import api_user_scope
+
+    row = await run_sync(database.get_session, session_id) if session_id else None
+    refusal = await run_sync(api_user_scope.worker_agent_refusal, row, profile_id)
+    if refusal:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refusal)
+    return await run_sync(api_user_scope.worker_run, row, {}, profile_id, overrides)
+
+
 async def _check_continued_session(api_user: dict, session_id: str | None) -> None:
     """403 when an API user names an existing session it may not access.
 
@@ -365,6 +379,7 @@ async def _check_continued_session(api_user: dict, session_id: str | None) -> No
     session = await run_sync(database.get_session, session_id)
     if session:
         check_session_access_for_api_user(api_user, session)
+        refuse_owners_worker(api_user, session)
         from app.core import archive_guard
 
         if archive_guard.is_archived_row(session):
@@ -379,6 +394,7 @@ async def _check_continued_session(api_user: dict, session_id: str | None) -> No
 async def conversation(
     request: ConversationRequest,
     api_user: dict = Depends(require_api_key),
+    http_request: Request = None,
 ):
     """
     Multi-turn conversation - maintains context across messages.
@@ -410,9 +426,11 @@ async def conversation(
     try:
         overrides = _request_overrides(request)
 
-        from app.core import turn_manager, turn_outcome
-        from app.db import database
+        from app.core import mobile_tool_identity, turn_manager, turn_outcome
+        from app.db import database, turns as turns_db
         from app.db.async_database import run_sync
+
+        principal = await run_sync(request_client_principal, http_request)
 
         # ``submit`` requires an existing session row: resolve the caller's id or
         # mint one here (the old engine created it as a side effect of running).
@@ -428,6 +446,7 @@ async def conversation(
                     detail="Unknown session_id",
                 )
             check_session_access_for_api_user(api_user, existing)
+            refuse_owners_worker(api_user, existing)
             from app.core import archive_guard
 
             if archive_guard.is_archived_row(existing):
@@ -436,6 +455,7 @@ async def conversation(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=str(archive_guard.SessionArchived(session_id)),
                 )
+            profile_id, overrides = await _continued_run(request.session_id, profile_id, overrides)
         # The queued turn is refused by the engine too, but only as a failed
         # outcome after the wait; refuse here, before a session row is made.
         await _refuse_unready_leg(profile_id, overrides, session_id, api_user.get("id"))
@@ -494,7 +514,7 @@ async def conversation(
         # ``submit_async`` runs the three queue writes in ONE worker-thread hop
         # and fires the scheduler kick back on this loop — same semantics as
         # ``submit``, without blocking every other request on the DB writes.
-        await turn_manager.submit_async(
+        turn_id = await turn_manager.submit_async(
             session_id,
             "api",
             prompt=request.prompt,
@@ -519,7 +539,19 @@ async def conversation(
                 detail="Conversation timed out; the turn may still be running.",
             )
 
-        outcome = await asyncio.to_thread(turn_outcome.final_turn_outcome, session_id)
+        try:
+            await run_sync(mobile_tool_identity.revalidate, principal)
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated") from exc
+        # Other requests may have run in this chat meanwhile: read this one's.
+        answering = await run_sync(turns_db.get_answering_turn, turn_id)
+        if answering is None or answering.get("started_at") is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The message was taken off the queue before it started, so it was not sent.",
+            )
+
+        outcome = await asyncio.to_thread(turn_outcome.final_turn_outcome, session_id, answering["id"])
         if outcome["error"]:
             logger.error(
                 "Conversation turn failed for session %s: %s",
@@ -533,7 +565,8 @@ async def conversation(
                 detail="Conversation failed"
             )
 
-        response_text = await asyncio.to_thread(turn_outcome.extract_final_assistant_text, session_id)
+        response_text = await asyncio.to_thread(
+            turn_outcome.extract_final_assistant_text, session_id, answering["id"])
 
         usage = outcome["usage"] or {}
         cost = usage.get("total_cost_usd")
@@ -591,7 +624,7 @@ async def stream_conversation(
             detail="No profile configured. Provide 'profile' in the request."
         )
     await _check_continued_session(api_user, request.session_id)
-    overrides = _request_overrides(request)
+    profile_id, overrides = await _continued_run(request.session_id, profile_id, _request_overrides(request))
     await _refuse_unready_leg(profile_id, overrides, request.session_id, api_user_id)
 
     async def event_generator():
@@ -671,7 +704,7 @@ async def start_conversation(
             detail="No profile configured. Provide 'profile' in the request."
         )
     await _check_continued_session(api_user, request.session_id)
-    overrides = _request_overrides(request)
+    profile_id, overrides = await _continued_run(request.session_id, profile_id, _request_overrides(request))
     # The background turn is refused by the engine too, but only after this
     # call has already answered "started"; refuse here so the caller sees it.
     await _refuse_unready_leg(profile_id, overrides, request.session_id, api_user_id)
@@ -689,7 +722,7 @@ async def start_conversation(
 
         return result
 
-    except SessionBusyError as e:
+    except (SessionBusyError, WorkerRefused) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(
@@ -716,7 +749,7 @@ async def interrupt(
     A restricted API user may only interrupt sessions it can access (403 otherwise).
     """
     if get_api_user_from_request(request):
-        await require_session(request, session_id)
+        await require_session(request, session_id, changes=False)
     success = await interrupt_session(session_id)
 
     if success:
@@ -742,7 +775,7 @@ async def stop(
     refused, 503 when that worker cannot be reached. ``incomplete`` and
     ``message`` say when some background work may still run.
     """
-    session = await require_session(request, session_id)
+    session = await require_session(request, session_id, changes=False)
     from app.network import control
     try:
         owner = control.owner_of(session)

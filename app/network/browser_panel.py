@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import suppress
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -16,12 +17,15 @@ from websockets.exceptions import (
 )
 from websockets.legacy.client import connect
 
+from app.core import api_user_scope
 from app.db import network as store
 from app.db.async_database import run_sync
 from app.network import control, engine, tokens, transport
 
 MAX_MESSAGE = 10 * 1024 * 1024
 AUTH_CHECK_SECONDS = 5
+# Who opened the forwarded panel, as the worker they are connected to authenticated them.
+SENDER_HEADER = "X-Session-Sender"
 UNAVAILABLE = "The session's worker is unavailable. Reconnect when it is online."
 
 
@@ -173,7 +177,7 @@ async def relay(websocket: WebSocket, upstream, device_id: str | None = None) ->
 
 
 async def forward_websocket(
-    websocket: WebSocket, device_id: str, session_id: str
+    websocket: WebSocket, device_id: str, session_id: str, *, sender: dict | None = None
 ) -> None:
     try:
         ctx, link = await peer_link(device_id)
@@ -193,7 +197,8 @@ async def forward_websocket(
                 try:
                     async with PeerConnect(
                         uri,
-                        extra_headers={"Authorization": "Bearer " + link.token},
+                        extra_headers={"Authorization": "Bearer " + link.token,
+                                       SENDER_HEADER: json.dumps(sender or {})},
                         open_timeout=15,
                         close_timeout=3,
                         max_size=MAX_MESSAGE,
@@ -231,9 +236,9 @@ async def forward_websocket(
             await websocket.close(code=1013, reason="Reconnect to the session's worker")
 
 
-async def require_owned(session_id: str) -> None:
+async def require_owned(session_id: str) -> dict:
     try:
-        await run_sync(control._require_owned, session_id)
+        return await run_sync(control._require_owned, session_id)
     except LookupError:
         raise HTTPException(404, "Session not found") from None
     except PermissionError:
@@ -246,11 +251,18 @@ async def serve_peer(websocket: WebSocket, session_id: str) -> None:
     # Peer credentials are accepted only here, never on the public browser API.
     try:
         await run_sync(tokens.require_worker_device, websocket)
-        await require_owned(session_id)
+        session = await require_owned(session_id)
     except HTTPException as exc:
         await websocket.send_denial_response(Response(status_code=exc.status_code))
         return
     await websocket.accept()
+    try:
+        stated = json.loads(websocket.headers.get(SENDER_HEADER) or "null")
+    except ValueError:
+        stated = None
+    if await run_sync(api_user_scope.worker_refusal_for, control._sender({"sender": stated}), session):
+        await websocket.close(code=4003, reason="Access denied")
+        return
 
     async def watch_authority():
         while True:

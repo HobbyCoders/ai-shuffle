@@ -117,6 +117,8 @@ class PendingHandoff:
     # The chat's Stop sequence when the agent asked (#1419); None for an
     # owner's move or a row from an older build, which get no notice.
     stop_seq: Optional[int] = None
+    # Whether the owner asked for the turn that queued it, in an API key's chat.
+    owner_asked: Optional[bool] = None
 
     def __post_init__(self) -> None:
         if not self.expires_at:
@@ -169,7 +171,8 @@ def _save(session_id: str, pending: PendingHandoff) -> None:
 
     session_moves.save(session_id, target_id=pending.target_id, label=pending.label, note=pending.note,
                        requested_by=pending.by, requested_at=pending.requested_at,
-                       expires_at=pending.expires_at, handoff_id=pending.handoff_id, stop_seq=pending.stop_seq)
+                       expires_at=pending.expires_at, handoff_id=pending.handoff_id, stop_seq=pending.stop_seq,
+                       owner_asked=pending.owner_asked)
 
 
 def _workers() -> Dict[str, Any]:
@@ -235,9 +238,11 @@ def request(session_id: str, worker: str, note: str = "") -> Dict[str, Any]:
            else "commits and pushes the branch and moves this session there")
     # Read before taking _state_lock: busy_state does DB work (#1416).
     holding = _holding_text(session_id)
+    from app.core import api_user_scope
     from app.db import wakeups
 
     stop_seq = wakeups.current_stop_seq(session_id)  # any later Stop cancels the failure notice
+    asked = bool(api_user_scope.message_asked(session_id, session_id))
     with _state_lock:
         _check_cancelling(session_id)
         current = _active(session_id)
@@ -256,7 +261,8 @@ def request(session_id: str, worker: str, note: str = "") -> Dict[str, Any]:
             return {"queued": True, "worker": current.label, "handoff_id": current.handoff_id,
                     "message": f"Hand-off to {current.label} is already queued. {message}"}
         pending = PendingHandoff(row["device_id"], str(row.get("device_name") or row["device_id"]),
-                                 " ".join((note or "").split())[:2000], time.time(), stop_seq=stop_seq)
+                                 " ".join((note or "").split())[:2000], time.time(), stop_seq=stop_seq,
+                                 owner_asked=asked)
         _save(session_id, pending)
         _pending[session_id] = pending
         return {"queued": True, "worker": pending.label, "handoff_id": pending.handoff_id,
@@ -714,9 +720,11 @@ def _resume_turn(session_id: str, pending: PendingHandoff, label: str) -> Dict[s
     """The turn that resumes an agent's hand-off on ``label`` (``control.submit_turn`` kwargs).
 
     A server-originated ``wakeup`` turn: it neither lifts a Stop nor counts as
-    the owner's message. It runs under the chat's own agent and binding.
-    Sync (DB).
+    the owner's message. It runs under the chat's own agent and binding, in an
+    API key's chat those of whoever asked for the move. Sync (DB).
     """
+    from app.core import turn_scheduler
+    from app.core.api_user_scope import OWNER_ASKED_KEY
     from app.db import database
 
     session = database.get_session(session_id) or {}
@@ -730,9 +738,11 @@ def _resume_turn(session_id: str, pending: PendingHandoff, label: str) -> Dict[s
                "state (git status and log in a checkout) before relying on it. Judge what is left "
                "against the owner's request, not your last message. Do not redo finished steps or "
                "invent new work; if nothing is left, say so in one line.")
-    return {"prompt": prompt, "source": "wakeup", "profile_id": session.get("profile_id"),
+    return {"prompt": prompt, "source": "wakeup",
+            **turn_scheduler.follow_up_run(session, pending.owner_asked is True),
             "project_id": session.get("project_id"),
-            "payload": {RESUME_PAYLOAD: {"from": source, "note": pending.note, "handoff_id": pending.handoff_id}},
+            "payload": {RESUME_PAYLOAD: {"from": source, "note": pending.note, "handoff_id": pending.handoff_id},
+                        **({OWNER_ASKED_KEY: True} if pending.owner_asked else {})},
             "command_id": RESUME_COMMAND_PREFIX + pending.handoff_id}
 
 
@@ -878,6 +888,7 @@ async def _report_revoked_source(session_id, label):
 async def _finalize_moved_wakes(session_id: str, target_id: str, *, release: bool) -> None:
     from app.network import control
     from app.db import session_moves
+    from app.db.base import parse_jsonb
 
     # Keep the durable human-message evidence until the receiver finalizes its
     # dormant wakes. A lost reply is safe to retry; source boot resumes the row.
@@ -893,6 +904,7 @@ async def _finalize_moved_wakes(session_id: str, target_id: str, *, release: boo
             result = await control.call(row["target_id"], "handoff", {
                 "session_id": session_id, "phase": "finalize-wakes",
                 "token": row["wake_token"], "superseded": bool(row.get("wakes_superseded")), "release": release,
+                "superseded_by": parse_jsonb(row.get("superseded_by")),
             })
             if result.get("finalized" if release else "accepted"):
                 break
@@ -1429,24 +1441,26 @@ def _notice_wake(session_id: str, pending: PendingHandoff, reason: str) -> Optio
     session = database.get_session(session_id)
     if not session:
         return None
-    context = turn_scheduler._latest_context_turn(session_id) or {}
+    context, _ = turn_scheduler.requester_context(session_id, pending.owner_asked is True)
+    run = turn_scheduler.follow_up_run(session, pending.owner_asked is True, context)
     return {"id": FAILED_COMMAND_PREFIX + pending.handoff_id, "session_id": session_id, "source": FAILED_PAYLOAD,
             "prompt": (f"[hand-off] Your HandOffSession move did not happen: {reason} This chat still runs on "
                        "this worker. Fix the cause and call HandOffSession again, or tell the owner why you cannot."),
             "fire_at": time.time(), "reason": "hand-off notice", "stop_seq": pending.stop_seq,
-            "instance_id": settings.effective_instance_id,
+            "instance_id": settings.effective_instance_id, "owner_asked": pending.owner_asked,
             "profile_id": context.get("profile_id") or session.get("profile_id"),
             "project_id": context.get("project_id") or session.get("project_id"),
-            "model": (context.get("overrides") or {}).get("model")}
+            "model": (context.get("overrides") or {}).get("model"), "overrides": run.get("overrides")}
 
 
-def notice_payload(session_id: str, wakeup_id: str) -> Dict[str, Any]:
+def notice_payload(session_id: str, wakeup_id: str, asked: bool) -> Dict[str, Any]:
     """The payload the notice wake fires with: the chain context any wake of
     this chat inherits (root, depth, a remote origin's restriction), so the
-    notice can do no more than the turn that called HandOffSession could."""
+    notice can do no more than the turn that called HandOffSession could.
+    ``asked``: whether the owner asked for that turn."""
     from app.core import turn_scheduler
 
-    context = turn_scheduler._latest_context_turn(session_id) or {}
+    context, _ = turn_scheduler.requester_context(session_id, asked)
     return {**turn_scheduler._context_payload(context),
             FAILED_PAYLOAD: {"handoff_id": wakeup_id[len(FAILED_COMMAND_PREFIX):]}}
 
@@ -1901,7 +1915,7 @@ async def resume_queued() -> int:
                                      float(row["requested_at"]), by=str(row.get("requested_by") or "agent"),
                                      expires_at=float(row["expires_at"]),
                                      handoff_id=row.get("handoff_id") or str(uuid.uuid4()),
-                                     stop_seq=row.get("stop_seq"))
+                                     stop_seq=row.get("stop_seq"), owner_asked=row.get("owner_asked"))
             if not row.get("handoff_id"):
                 await asyncio.to_thread(_save, session_id, pending)
             if owner is not None:

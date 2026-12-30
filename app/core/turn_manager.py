@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 from app.core.db_polling import DB_POLL_ERRORS, DBPollWarnings
 from app.core import message_admission
+from app.core.api_user_scope import OWNER_SENT_KEY, owner_asked, worker_payload
 from app.db import turns
 
 logger = logging.getLogger(__name__)
@@ -258,7 +259,7 @@ def _split_effort_base(
 WORKER_BOUND = "worker_bound"
 
 
-def _active_worker_turn(session_id: str) -> Optional[Dict[str, Any]]:
+def _active_worker_turn(session_id: str, *, sent_by_owner: bool = False) -> Optional[Dict[str, Any]]:
     """The in-progress turn of a Task worker a person is typing into, or None.
 
     A worker's turn runs under settings its dispatch chose: the worker's own
@@ -275,7 +276,11 @@ def _active_worker_turn(session_id: str) -> Optional[Dict[str, Any]]:
     turn (``turn_scheduler._enqueue_context_wake``), which is why it steers. A
     person's message to a live worker gets the same inheritance here.
 
-    Only while the worker's work is in progress — its turn is live, queued and
+    What the owner writes to a worker of an API key's (``sent_by_owner``) always
+    goes on with the worker's last turn, also after its work has ended: it is the
+    key's work, not the owner's (``api_user_scope.worker_payload``).
+
+    Otherwise only while the worker's work is in progress — its turn is live, queued and
     not yet claimed, or parked on background work its dispatch is still
     waiting for. A worker chat a person
     resumes after the work has ended is an ordinary chat and keeps the
@@ -284,7 +289,15 @@ def _active_worker_turn(session_id: str) -> Optional[Dict[str, Any]]:
     as an ordinary one. Fails open to the ordinary path on any read error.
     """
     try:
+        from app.db import sessions as sessions_db
+
         live = turns.get_live_turn(session_id)
+        if sent_by_owner:
+            from app.core import turn_scheduler
+
+            row = sessions_db.get_session(session_id) or {}
+            return live or turn_scheduler._latest_context_turn(session_id) or {
+                key: row.get(key) for key in ("profile_id", "project_id", "worktree_id")}
         if live is None:
             # Not ``get_latest_turn``: a message already steered into the
             # worker's turn settles its own row at once, newer than the turn
@@ -298,8 +311,6 @@ def _active_worker_turn(session_id: str) -> Optional[Dict[str, Any]]:
         if (live.get("source") in _OWNER_ANSWER_SOURCES
                 and not (live.get("payload") or {}).get(WORKER_BOUND)):
             return None
-        from app.db import sessions as sessions_db
-
         row = sessions_db.get_session(session_id) or {}
         return live if row.get("is_worker") else None
     except Exception:  # noqa: BLE001 — the composer's own binding still applies.
@@ -307,15 +318,16 @@ def _active_worker_turn(session_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _supersede_wakeups(session_id: str) -> None:
-    """A person's message supersedes the session's pending wakeups."""
+def _supersede_wakeups(session_id: str, asked: bool) -> None:
+    """A person's message supersedes the pending wakeups of their own requests
+    (``asked``: whether it is the owner's)."""
     try:
         from app.core import wakeup_service
 
         # Held peer messages are not a wake the agent armed; their row is
         # the only copy of the messages, so the user's turn keeps it.
         wakeup_service.cancel_session_wakeups(
-            session_id, exclude_source=wakeup_service.HELD_PEER_SOURCE,
+            session_id, exclude_source=wakeup_service.HELD_PEER_SOURCE, asked=asked,
         )
     except Exception:  # noqa: BLE001 — never let this break an enqueue.
         logger.exception(
@@ -323,7 +335,7 @@ def _supersede_wakeups(session_id: str) -> None:
         )
 
 
-def _save_agent_pick(session_id: str, profile_id: str | None) -> bool:
+def _save_agent_pick(session_id: str, profile_id: str | None, *, by_key: bool = False) -> bool:
     """Save the agent a person sent with as the chat's own; True if it changed.
 
     The composer names the agent it shows with every send, and everything that
@@ -350,7 +362,7 @@ def _save_agent_pick(session_id: str, profile_id: str | None) -> bool:
             allowed = (database.get_api_user(api_user_id) or {}).get("profile_ids")
             if allowed and profile_id not in allowed:
                 return False
-        return database.set_session_agent(session_id, profile_id)
+        return database.set_session_agent(session_id, profile_id, by_key=by_key)
     except Exception:  # noqa: BLE001 — never let this break an enqueue.
         logger.exception("agent pick persist failed for session %s", session_id)
         return False
@@ -416,12 +428,22 @@ def _submit_blocking(
     check in ``SessionRuntime.execute`` is the guard for rows queued before
     the chat was archived.
     """
-    from app.core import archive_guard
+    from app.core import api_user_scope, archive_guard
 
     message_admission.check_cancelled(session_id, command_id)
     if archive_guard.is_archived(session_id):
         archive_guard.log_dropped(session_id, source, "refused at submit")
         raise archive_guard.SessionArchived(session_id)
+    from app.db import sessions as sessions_db
+
+    # First, so that nothing is written or lifted for a message a worker refuses.
+    row = sessions_db.get_session(session_id)
+    payload = worker_payload(row, source, payload)
+    named = profile_id if source in api_user_scope.REQUEST_SOURCES else None
+    refusal = api_user_scope.worker_agent_refusal(row, named)
+    if refusal:
+        raise api_user_scope.WorkerRefused(refusal)
+    one_agent = api_user_scope.worker_side(row) is False
     # Before the hold below, so a message held through a move keeps its caller.
     overrides = _stamp_caller(source, overrides, caller)
     _reactivate_for_send(session_id, source, payload, reactivated)
@@ -451,7 +473,7 @@ def _submit_blocking(
             # commit refuses a changed set. The durable held-message flag
             # cancels the receiver's staged wakes before finalization (#1963),
             # or the message supersedes them here if the move fails.
-            _supersede_wakeups(session_id)
+            _supersede_wakeups(session_id, owner_asked(payload or {}, source))
         return held_id
     overrides, window_base, has_window_base = _split_window_base(overrides)
     overrides, effort_base, has_effort_base = _split_effort_base(overrides)
@@ -461,7 +483,8 @@ def _submit_blocking(
     if (payload or {}).get(VOICE_DELEGATION):
         explicit_permission = False
     worker_turn = (
-        _active_worker_turn(session_id) if source in _OWNER_ANSWER_SOURCES else None
+        _active_worker_turn(session_id, sent_by_owner=(payload or {}).get(OWNER_SENT_KEY) is True)
+        if source in _OWNER_ANSWER_SOURCES else None
     )
     if worker_turn is not None:
         # The worker's binding, not the composer's (see ``_active_worker_turn``):
@@ -473,7 +496,11 @@ def _submit_blocking(
         profile_id = worker_turn.get("profile_id")
         project_id = worker_turn.get("project_id")
         worktree_id = worker_turn.get("worktree_id")
+        own_text = {"system_prompt_append": (overrides or {}).get("system_prompt_append")}
         overrides = dict(worker_turn.get("overrides") or {})
+        if api_user_scope.worker_launch(row):
+            # That turn may have had instructions of its own; the role is kept apart.
+            overrides.update(own_text)
         # A copied folder list would survive as this "user" row's own pick;
         # naming none runs it with the chat's stored folders (#1852).
         overrides.pop("workspace_project_ids", None)
@@ -484,6 +511,7 @@ def _submit_blocking(
         try:
             from app.core.model_speed import stored_pair
             from app.db import database
+            from app.db.sessions import SENT_BY_OWNER
 
             # Composer sends carry the shown pair every time; only a change is announced.
             picks_speed = window_pin is not None and (overrides.get("fast") is not None
@@ -509,6 +537,7 @@ def _submit_blocking(
                 model=overrides.get("model"),
                 effort=overrides.get("effort"),
                 permission_mode=overrides.get("permission_mode") if explicit_permission else None,
+                set_by=SENT_BY_OWNER if owner_asked(payload or {}, source) else None,
                 fast=overrides.get("fast"),
                 speed=overrides.get("speed"),
                 workspace_project_ids=overrides.get("workspace_project_ids"),
@@ -558,9 +587,11 @@ def _submit_blocking(
             )
     # Only what a person sent from a chat: a connector's or an API call's agent
     # is that caller's configuration, and a voice delegation copies the row's.
-    if (worker_turn is None and source in _OWNER_ANSWER_SOURCES
+    # A worker of a key's takes its agent as the request is queued.
+    if (worker_turn is None and source in _OWNER_ANSWER_SOURCES and not one_agent
             and not (payload or {}).get(VOICE_DELEGATION)
-            and _save_agent_pick(session_id, profile_id) and window_pin is not None):
+            and _save_agent_pick(session_id, profile_id, by_key=not owner_asked(payload or {}, source))
+            and window_pin is not None):
         # The chat's other open clients show it, or their next send would name
         # the earlier agent and put it back.
         window_pin["profile_id"] = profile_id
@@ -568,7 +599,7 @@ def _submit_blocking(
         # Durable, so the install that holds the session's latch (or a wake this
         # cancel cannot reach) learns of this message too.
         payload = {**(payload or {}), turns.PERSON_INPUT_KEY: True}
-        _supersede_wakeups(session_id)
+        _supersede_wakeups(session_id, owner_asked(payload, source))
         # ...and release the Stop latch. Stop means "nothing wakes this session
         # until the user sends a new message"; this IS that message,
         # so every wake producer is live again from here on. The same source set
@@ -603,7 +634,11 @@ def _submit_blocking(
             instance_id=instance_id,
             person_entered=_entry(person_entered),
             received_at=received_at,
+            names_agent=named,
         )
+    if (one_agent and named and not row["profile_id"] and turn.get("profile_id") == named
+            and window_pin is not None):
+        window_pin.update(profile_id=named, agent_fixed=True)
     return turn["id"]
 
 
@@ -873,6 +908,27 @@ async def _announce_reactivated(session_id: str, user_id: str) -> None:
         )
     except Exception:  # noqa: BLE001 — membership and the queued turn are durable.
         logger.warning("Could not announce reactivation of %s", session_id, exc_info=True)
+
+
+async def take_worker_agent(session: Dict[str, Any], profile_id: str) -> None:
+    """:func:`api_user_scope.settle_worker_agent` for a direct run in ``session`` that
+    is about to start, and show it; ``enqueue_turn`` does so for a queued one."""
+    if not session.get("is_worker"):
+        return
+    from app.core import api_user_scope
+    from app.db.async_database import run_sync
+    from app.db.base import get_db
+
+    def settle() -> bool:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM sessions WHERE id = %s FOR UPDATE", (session["id"],))
+            row = cursor.fetchone()
+            key = row and api_user_scope.session_api_user_id(row, cursor)
+            return bool(key) and api_user_scope.settle_worker_agent(cursor, {**row, "api_user_id": key}, profile_id)
+
+    if await run_sync(settle):
+        await _announce_window_pin(session["id"], {"profile_id": profile_id, "agent_fixed": True})
 
 
 async def _announce_window_pin(session_id: str, updates: Dict[str, Any]) -> None:

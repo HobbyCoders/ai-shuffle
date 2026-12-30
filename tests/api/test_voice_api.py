@@ -1761,6 +1761,8 @@ class TestAudioResume:
 
         class _Leftover:
             """A call whose browser socket died without the server noticing."""
+            api_user_id = "key-a"
+
             def __init__(self):
                 self.closed = False
                 self.finished = asyncio.Event()

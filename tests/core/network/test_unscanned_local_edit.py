@@ -469,6 +469,13 @@ def test_restored_worker_proof_after_peer_ops_in_a_later_chunk(workers, monkeypa
 # -- A parent's deletion cascades into shared children: unscanned children are
 # -- signed first, like the parent itself.
 
+def _delete_key_row(key):
+    """How a worker older than ``api_users.removed_at`` deletes a key: the row
+    goes, and its foreign keys clear or remove the rows that name it."""
+    with database.get_db() as conn:
+        conn.cursor().execute("DELETE FROM api_users WHERE id = %s", (key,))
+
+
 def _cascade_case(kind):
     from app.db import api_users, notes, profiles, subagents
 
@@ -503,7 +510,7 @@ def _cascade_case(kind):
             elif kind == "agents":
                 profiles.delete_profile("p1")
             else:
-                api_users.delete_api_user("u1")
+                _delete_key_row("u1")
     return parent, child, drop
 
 
@@ -987,7 +994,7 @@ def _reference_case(kind):
             api_users.create_api_user("parent", "connector:child", "hash")
             database.create_connector("child", "telegram", "original", {}, [], api_user_id="parent",
                                       is_active=False)
-        return ("api_users", "connectors", "api_user_id", create, lambda: api_users.delete_api_user("parent"),
+        return ("api_users", "connectors", "api_user_id", create, lambda: _delete_key_row("parent"),
                 lambda name: database.update_connector("child", name=name),
                 lambda: database.delete_connector("child"), lambda: database.get_connector("child"))
     if kind == "template agent":
@@ -1046,6 +1053,9 @@ def test_a_cleared_reference_alone_is_signed_by_no_one_else(workers, kind):
     assert result.retry == result.lost == 0, result.reasons
     with b.active():
         assert read()[column] is None
+        if kind == "connector key":  # B keeps the key's row, removed, and publishes that alone.
+            assert engine.scan_collection(parent) == 1
+            signed += 1
     _scan_is_quiet(b)
     assert len(_own_ops(b)) == signed
     with a.active():
@@ -1210,7 +1220,7 @@ def _unscanned_assignment(factory, kind, also=None):
         assert read()[column] == "parent"
     with a.active():
         if kind == "connector key":
-            api_users.delete_api_user("parent")
+            _delete_key_row("parent")
         else:
             profiles.delete_profile("parent")
         engine.scan_all()

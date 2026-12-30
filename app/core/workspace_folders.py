@@ -22,7 +22,7 @@ def workspace_directories(value: Any, main_project_id: str | None = None, api_us
     from app.db import database
 
     ids = normalize_workspace_project_ids(value)
-    api_user = database.get_api_user(api_user_id) if ids and api_user_id else None
+    api_user = database.get_api_user(api_user_id, include_removed=True) if ids and api_user_id else None
     paths = []
     for project_id in ids:
         if api_user_id and (not api_user or (api_user.get("project_id") and api_user["project_id"] != project_id)):

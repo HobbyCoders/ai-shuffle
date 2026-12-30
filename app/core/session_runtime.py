@@ -186,6 +186,8 @@ _STEER_STORED_COLUMNS = {
 
 # ``_steer_refusal`` reads the stored folders and binding itself unless handed them.
 _UNREAD = object()
+# The owner as the one who asked for a turn, apart from any key's id.
+_OWNER = object()
 
 
 def _binding_value(value: Any) -> Optional[str]:
@@ -201,6 +203,14 @@ def _needs_upload_setup(payload: Optional[Dict[str, Any]]) -> bool:
     """
     payload = payload or {}
     return bool(payload.get("upload_blob_ids") or payload.get("upload_references"))
+
+
+def joins_live_turn(session_id: str, payload: Dict[str, Any]) -> bool:
+    """Whether an agent message stamped ``payload`` may join the turn running in
+    ``session_id``: the rule a queued row is held to (``_same_requester``). May
+    block, so call it off the loop."""
+    runtime = _live_runtimes.get(session_id)
+    return runtime is None or runtime._same_requester({"source": "agent_message", "payload": payload})
 
 
 async def try_steer_pending(session_id: str) -> int:
@@ -824,6 +834,9 @@ class _FinalizationReplaced(Exception):
 class SessionRuntime:
     """Executes one ``turns`` row end-to-end (see module docstring)."""
 
+    # The API key the chat belongs to, once read (``_same_requester``).
+    _chat_key: Any = _UNREAD
+
     def __init__(
         self,
         turn_row: Dict[str, Any],
@@ -999,6 +1012,7 @@ class SessionRuntime:
         owner's own chat-socket message (``api_user_scope.turn_api_user_id``).
         """
         if self.api_user_id:
+            self._chat_key = self.api_user_id
             return
         from app.core import api_user_scope
 
@@ -1006,6 +1020,13 @@ class SessionRuntime:
             from app.db import database as database_mod
 
             session_row = database_mod.get_session(self.session_id)
+        self._chat_key = api_user_scope.session_api_user_id(session_row)
+        payload = self.turn.get("payload") or {}
+        settled = api_user_scope.worker_payload(session_row, self.source, payload)
+        if settled != payload:
+            # Queued before a worker's turns were all its one requester's.
+            self.turn["payload"] = settled
+            turns_db.update_queued_turn_prompt(self.turn_id, self.turn.get("prompt") or "", settled)
         resolved = api_user_scope.turn_api_user_id(
             self.turn.get("payload") or {}, self.source, session_row,
         )
@@ -1016,6 +1037,55 @@ class SessionRuntime:
                 self.session_id, self.turn_id, self.source, resolved,
             )
         self.api_user_id = resolved
+
+    def _reports_to_this_turn(self, frames: List[Dict[str, Any]]) -> bool:
+        """Whether the work ``frames`` report was asked for by whoever asked for
+        this turn. Blocking only before ``execute`` has read the chat."""
+        from app.core.api_user_scope import owner_asked, session_api_user_id
+
+        if self._chat_key is _UNREAD:
+            from app.db import database as database_mod
+
+            self._chat_key = session_api_user_id(database_mod.get_session(self.session_id))
+        return not self._chat_key or owner_asked({"pending_frames": frames}, "unpark") == owner_asked(
+            self.turn.get("payload") or {}, self.turn.get("source"))
+
+    async def _drop_refused(self, turn: Dict[str, Any]) -> None:
+        """Take this queued request off the queue, its words kept in the chat as
+        not sent, and start whatever waits behind it."""
+        from app.core import turn_scheduler
+
+        if await asyncio.to_thread(turns_db.remove_queued_turn, turn["id"],
+                                   keep_unsent_words=True, whole_request=True) is None:
+            return  # Another consumer has it.
+        logger.info("SessionRuntime: %s turn %s of %s was not started: its API key is disabled or deleted, or may not use its agent",
+                    turn.get("source"), turn["id"], self.session_id)
+        await _broadcast_queue_after_start(self.session_id)
+        turn_scheduler.kick(self.session_id)
+
+    def _same_requester(self, row: Dict[str, Any]) -> bool:
+        """Whether whoever asked for ``row`` also asked for this turn. A turn
+        that names nobody is its chat's key's, or the owner's in the owner's
+        chat; the chat is read (blocking) only if ``execute`` has not."""
+        from app.core.api_user_scope import owner_asked, session_api_user_id
+
+        def asked(payload: Dict[str, Any], source: Optional[str], key: Optional[str]) -> Any:
+            return _OWNER if owner_asked(payload, source) else key or None
+
+        payload = row.get("payload") or {}
+        theirs = asked(payload, row.get("source"), payload.get("api_user_id"))
+        if theirs is None and row.get("source") == "unpark":
+            return True  # A wake names the key of a key's chat when it is queued.
+        ours = asked(self.turn.get("payload") or {}, self.turn.get("source"), self.api_user_id)
+        if theirs == ours:
+            return True
+        if theirs is not None and ours is not None:
+            return False
+        if self._chat_key is _UNREAD:
+            from app.db import database as database_mod
+
+            self._chat_key = session_api_user_id(database_mod.get_session(self.session_id))
+        return (theirs or self._chat_key or _OWNER) == (ours or self._chat_key or _OWNER)
 
     # ------------------------------------------------------------------
     # execute
@@ -1127,14 +1197,22 @@ class SessionRuntime:
             return None
 
         # 0a. Principal. Fail-closed: a turn whose principal cannot be settled
-        #     stays queued rather than running as the owner.
+        #     stays queued rather than running as the owner. A new request of a
+        #     key that is disabled or deleted by now does not start.
+        from app.core import api_user_scope
+
         try:
-            await asyncio.to_thread(self._resolve_principal, session_row)
+            refused = await asyncio.to_thread(api_user_scope.start_refused, self.turn)
+            if not refused:
+                await asyncio.to_thread(self._resolve_principal, session_row)
         except Exception:
             logger.warning(
                 "SessionRuntime: could not resolve the principal for %s turn %s — "
                 "it stays queued", sid, tid, exc_info=True,
             )
+            return None
+        if refused:
+            await self._drop_refused(self.turn)
             return None
         dispatch.step("principal")
 
@@ -1255,6 +1333,8 @@ class SessionRuntime:
                                        started.get("insert_order") or 0)
             self.turn_id = tid = started["id"]
             self.source = started.get("source") or "user"
+            from app.core.api_user_scope import owner_asked
+            self._admission_lease.owner_asked = owner_asked(started.get("payload") or {}, self.source)
 
             if self._stop_applies() or await asyncio.to_thread(turns_db.wake_cancelled_by_stop, self.turn):
                 # Stop may have cleared the queue while start_turn was in flight.
@@ -1849,10 +1929,12 @@ class SessionRuntime:
             # engine is running (``_note_held_peer_deliveries``).
             if not resume:
                 try:
-                    from app.core import turn_scheduler
+                    from app.core import api_user_scope, turn_scheduler
 
                     held_peer = await turn_scheduler.fold_held_peer_messages_for_turn(
                         self.session_id, self.turn,
+                        owners=(api_user_scope.owner_asked(self.turn.get("payload") or {}, self.source)
+                                if isinstance(self._chat_key, str) else None),
                     )
                 except Exception:  # noqa: BLE001 — held messages never block a turn
                     logger.warning(
@@ -2177,6 +2259,8 @@ class SessionRuntime:
             return await self._steer_pending_locked()
 
     async def _steer_pending_locked(self) -> int:
+        from app.core import api_user_scope
+
         if self._steering_closed:
             return 0
         adapter = self._live_adapter()
@@ -2224,6 +2308,18 @@ class SessionRuntime:
                 break
             if row.get("source") not in _STEERABLE_SOURCES:
                 continue
+            if row.get("id") not in self._steer_attempted:
+                # The rule ``execute`` applies to a request that starts a turn. A
+                # refused one leaves the queue, so what is behind it goes on.
+                try:
+                    refused = await asyncio.to_thread(api_user_scope.start_refused, row)
+                except Exception:  # noqa: BLE001 — the drain decides it instead
+                    logger.warning("SessionRuntime: could not check who sent queued turn %s of %s — "
+                                   "it waits for the drain", row.get("id"), self.session_id, exc_info=True)
+                    break
+                if refused:
+                    await self._drop_refused(row)
+                    continue
             refusal = self._steer_refusal(row, stored_workspace_ids=stored_folders,
                                           stored_binding=stored_binding,
                                           guarded_now=guarded_now, prepares_uploads=True)
@@ -2406,7 +2502,7 @@ class SessionRuntime:
         must not already be dying — minus the queue walk and the eligibility
         rules, which are about honoring what a USER picked for a message of their
         own. A background completion belongs to the turn that launched it; the
-        model it reaches is whichever one is running.
+        model it reaches is whichever one is running for whoever asked for it.
 
         The frames are registered BEFORE the submit so a receipt that comes back
         on the very next event still finds them, and are dropped again the moment
@@ -2428,6 +2524,8 @@ class SessionRuntime:
                 "notification to the at-rest wake", self.session_id,
             )
             return False
+        if frames and not await asyncio.to_thread(self._reports_to_this_turn, frames):
+            return False  # It wakes the chat for whoever asked for that work.
         if self._steering_closed:
             # ``_strand_task_steers`` already ran: registered now, the
             # notification would never be handed back. The wake owns it.
@@ -2847,12 +2945,17 @@ class SessionRuntime:
           only while the live turn runs on that value;
         * a different profile — a message addressed to another agent.
 
+        Each turn runs for one requester: a message, a wake or a parked turn of
+        another's work is never folded in.
+
         The answer names the rule (and for a binding, the key) and never any
         prompt text, so it is safe to log.
         """
         if talk_control.separate(self, row.get("id"), row=row):
             return "computer calls and ordinary turns run separately"
         payload = row.get("payload") or {}
+        if not self._same_requester(row):
+            return "someone else asked for the live turn"
         if payload.get("compact_before_turn_id"):
             return "a compact-first follow-up runs as its own turn"
         if (row.get("prompt") or "").strip().split(None, 1)[:1] == ["/compact"]:

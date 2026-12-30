@@ -67,6 +67,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from app.core import api_user_scope
+
 logger = logging.getLogger(__name__)
 
 #: ``pending_wakeups.source`` of a scheduled limit resume.
@@ -758,7 +760,7 @@ async def _on_limit_stop(
     *,
     once: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    from app.core import wakeup_service
+    from app.core import turn_scheduler, wakeup_service
     from app.db import database
     from app.db.async_database import run_sync
 
@@ -844,6 +846,9 @@ async def _on_limit_stop(
         reason=json.dumps(meta, sort_keys=True),
         model=(turn.get("overrides") or {}).get("model"),
         source=LIMIT_RESUME_SOURCE,
+        # Kept on the timer: the turn itself does not move with the chat.
+        owner_asked=bool(api_user_scope.follow_up(turn)),
+        overrides=(await run_sync(turn_scheduler.follow_up_run, session, False, turn)).get("overrides"),
     )
     if not row:
         return None
@@ -1148,6 +1153,7 @@ async def _fire(row: Dict[str, Any]) -> Optional[str]:
             delay_seconds=max(0.0, fire_at - now), reason=json.dumps(meta, sort_keys=True),
             model=row.get("model"), source=LIMIT_RESUME_SOURCE,
             created_at=row.get("created_at"), stop_seq=row.get("stop_seq"),
+            owner_asked=bool(await run_sync(_asked, row, meta)), overrides=row.get("overrides"),
         )
         if again:
             for sid in note_sessions:
@@ -1171,16 +1177,29 @@ async def _fire(row: Dict[str, Any]) -> Optional[str]:
 
             await wakeup_service._rearm_after_failed_submit(row, restart_fence.RETRY_MESSAGE)
             return None
-        return await _resume_worker(session_id, owner, meta, wake_stop_seq=row.get("stop_seq"))
+        return await _resume_worker(session_id, owner, meta, row)
     return await _resume_chat(row, meta)
 
 
-async def _resume_worker(worker_id: str, owner: str, meta: Dict[str, Any], *,
-                         wake_stop_seq: Optional[int] = None) -> Optional[str]:
+def _asked(row: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Who asked for the turn the limit stopped, for the one that goes on with it:
+    what the timer recorded, or that turn for a timer armed before it did."""
+    from app.db import turns
+
+    asked = row.get(api_user_scope.OWNER_ASKED_KEY)
+    if asked is not None:
+        return {api_user_scope.OWNER_ASKED_KEY: True} if asked else {}
+    return api_user_scope.follow_up(turns.get_turn(meta["turn_id"]) if meta.get("turn_id") else None)
+
+
+async def _resume_worker(worker_id: str, owner: str, meta: Dict[str, Any],
+                         row: Optional[Dict[str, Any]] = None) -> Optional[str]:
     from app.core import turn_scheduler
     from app.core.task_registry import task_registry
     from app.core.worker_checkout import WorkerCheckoutError
 
+    row = row or {}
+    wake_stop_seq = row.get("stop_seq")
     # Capture before admission AND reporting waits. Even a later user message
     # clearing Stop's latch must not revive this wake's terminal commit.
     worker_generation = task_registry.stop_generation(worker_id)
@@ -1191,7 +1210,7 @@ async def _resume_worker(worker_id: str, owner: str, meta: Dict[str, Any], *,
             worker_id, RESUME_SENDER, WORKER_RESUME_TEXT, reply_to=owner,
             extra_payload={PAYLOAD_KEY: {"limit_key": meta.get("limit_key"),
                                          "reset_at": meta.get("reset_at")},
-                           "wake_stop_seq": wake_stop_seq},
+                           "wake_stop_seq": wake_stop_seq, **await asyncio.to_thread(_asked, row, meta)},
         )
     except WorkerCheckoutError as exc:
         refusal, turn_id = str(exc) or "refused", None
@@ -1235,6 +1254,7 @@ async def _resume_worker(worker_id: str, owner: str, meta: Dict[str, Any], *,
 
 async def _resume_chat(row: Dict[str, Any], meta: Dict[str, Any]) -> Optional[str]:
     from app.core import archive_guard, turn_manager, wakeup_service
+    from app.db import wakeups as wakeups_db
 
     session_id = row["session_id"]
     try:
@@ -1246,14 +1266,13 @@ async def _resume_chat(row: Dict[str, Any], meta: Dict[str, Any]) -> Optional[st
         await wakeup_service._announce_dropped_wake(row, "no agent profile could be resolved")
         return None
     api_user_id = await asyncio.to_thread(wakeup_service._session_api_user_id, session_id)
-    overrides = {"model": row["model"]} if row.get("model") else None
     # Marked, so the hold on automatic turns lets them through and a limit
     # they hit again is not resumed a second time.
     payload: Dict[str, Any] = {PAYLOAD_KEY: {"limit_key": meta.get("limit_key"),
                                              "reset_at": meta.get("reset_at")}}
     payload["wake_stop_seq"] = row.get("stop_seq")
     if api_user_id:
-        payload["api_user_id"] = api_user_id
+        payload.update({"api_user_id": api_user_id, **await asyncio.to_thread(_asked, row, meta)})
 
     compacted = bool(meta.get("compact")) and meta.get("leg") in COMPACTING_LEGS
     if compacted:
@@ -1262,6 +1281,7 @@ async def _resume_chat(row: Dict[str, Any], meta: Dict[str, Any]) -> Optional[st
         # a claimant never sees one without the other.
         payload["compact_first"] = True
     try:
+        overrides = await asyncio.to_thread(wakeups_db.run_settings, row)
         turn_id = await turn_manager.submit_async(
             session_id, "wakeup", prompt=RESUME_PROMPT, profile_id=profile_id,
             project_id=row.get("project_id"), overrides=overrides,

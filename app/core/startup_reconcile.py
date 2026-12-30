@@ -53,6 +53,7 @@ import traceback
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from app.core import api_user_scope
 from app.core.config import settings
 from app.db.base import get_db
 from app.db.compat import ph
@@ -953,8 +954,13 @@ async def _check_in(
         f"{body}\n"
         "</system-reminder>"
     )
+    # Whose check-in it is: the owner's when they asked for all it lists.
+    marked = await asyncio.to_thread(
+        api_user_scope.mark_frames, session_id, [{"task_id": str(_row_value(row, "task_id", 0))} for row in rows])
+    asked = api_user_scope.follow_up({"payload": {"pending_frames": marked}, "source": "unpark"})
     async with turn_scheduler._terminal_delivery_lock(session_id):
-        turn = await turn_scheduler._enqueue_context_wake(session_id, "unpark", [], [], prompt)
+        turn = await turn_scheduler._enqueue_context_wake(
+            session_id, "unpark", [], [], prompt, extra_payload=asked)
     if not turn.get("id"):
         return False
     _park_checked_in.update(told_key(r) for r in rows)

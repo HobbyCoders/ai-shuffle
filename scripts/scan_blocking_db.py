@@ -92,6 +92,8 @@ PURE_DB_CALLS = frozenset({
     "app.db.watches.budget_paused",
     # Logs that work on many chats goes on without a damaged one, no I/O.
     "app.db.session_event_store.leave_out",
+    # Picks between the two modes on a session row already in hand, no I/O.
+    "app.db.sessions.settings_for",
 })
 
 # Prefix-matched allowlist entries (pure functions, no I/O).

@@ -34,7 +34,7 @@ import json
 import logging
 import re
 import uuid
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -110,11 +110,23 @@ def picked_away(value: object) -> Optional[bool]:
     raise ValueError("away_mode must be true or false")
 
 
-def is_away(session_id: Optional[str]) -> bool:
+def card_owner(payload: Mapping[str, Any]) -> Optional[bool]:
+    """Whether the owner's request put up this card; None when it does not say."""
+    from app.core.api_user_scope import ASKED_BY_KEY, owner_asked
+
+    asked = payload.get(ASKED_BY_KEY)
+    return owner_asked(asked, "user") if asked else None
+
+
+def is_away(session_id: Optional[str], *, owner: Optional[bool] = None, asked_in: Optional[str] = None) -> bool:
     """Whether Away mode governs ``session_id``. Never raises (False on error).
 
     A delegated worker session inherits its parent's flag: its approval
     prompts are raised on the parent's UI, which nobody is watching either.
+
+    In an API key's chat the owner and the key each have their own flag.
+    ``owner`` says whose request this is for; without it the turn running in
+    ``asked_in`` (a worker whose prompt shows here) or the chat does.
     """
     if not session_id:
         return False
@@ -125,7 +137,9 @@ def is_away(session_id: Optional[str]) -> bool:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT s.away_mode AS away, s.is_worker AS is_worker, "
-                "p.away_mode AS parent_away FROM sessions s "
+                "p.away_mode AS parent_away, COALESCE(s.api_user_id, "
+                "CASE WHEN s.is_worker THEN p.api_user_id END) AS api_user_id, "
+                "s.owner_away_mode AS owner_away, p.owner_away_mode AS owner_parent_away FROM sessions s "
                 "LEFT JOIN sessions p ON p.id = s.parent_session_id "
                 "WHERE s.id = %s",
                 (session_id,),
@@ -133,6 +147,16 @@ def is_away(session_id: Optional[str]) -> bool:
             row = cursor.fetchone()
         if not row:
             return False
+        if row["api_user_id"]:
+            if owner is None:
+                from app.core.api_user_scope import owner_asks
+                from app.db import database
+
+                asking = asked_in or session_id
+                owner = owner_asks(asking, database.get_session(asking))
+            if owner:
+                row = {**dict(row), "away": row["away"] if row["is_worker"] else row["owner_away"],
+                       "parent_away": row["owner_parent_away"]}
         if bool(row["away"]) or (bool(row["is_worker"]) and bool(row["parent_away"])):
             return True
         # Only the global-on path pays for the extra ownership/identity reads.
@@ -165,8 +189,9 @@ def globally_covered(session_id: str) -> bool:
     return is_owner_session(row)
 
 
-async def is_away_async(session_id: Optional[str]) -> bool:
-    return await asyncio.to_thread(is_away, session_id)
+async def is_away_async(session_id: Optional[str], *, owner: Optional[bool] = None,
+                        asked_in: Optional[str] = None) -> bool:
+    return await asyncio.to_thread(is_away, session_id, owner=owner, asked_in=asked_in)
 
 
 def assistant_work(session_id: Optional[str]) -> bool:
@@ -191,13 +216,15 @@ def assistant_work(session_id: Optional[str]) -> bool:
         return False
 
 
-def answers_questions(session_id: Optional[str]) -> bool:
+def answers_questions(session_id: Optional[str], *, owner: Optional[bool] = None) -> bool:
     """Whether questions in ``session_id`` get recommended defaults at once."""
-    return is_away(session_id) or assistant_work(session_id)
+    return is_away(session_id, owner=owner) or assistant_work(session_id)
 
 
-async def answers_questions_async(session_id: Optional[str]) -> bool:
-    if await is_away_async(session_id):
+async def answers_questions_async(session_id: Optional[str], *, owner: Optional[bool] = None,
+                                  asked_in: Optional[str] = None) -> bool:
+    """:func:`answers_questions`, for the request :func:`is_away` takes."""
+    if await is_away_async(session_id, owner=owner, asked_in=asked_in):
         return True
     return await asyncio.to_thread(assistant_work, session_id)
 
@@ -388,14 +415,14 @@ async def answer_if_away(
     return format_answers(answers)
 
 
-async def defer_if_away(session_id: Optional[str], action: str) -> Optional[str]:
+async def defer_if_away(session_id: Optional[str], action: str, *, asked_in: Optional[str] = None) -> Optional[str]:
     """``DEFERRED_MESSAGE`` (recorded on the session) when away, else ``None``.
 
     Callers use this only where a PERSON would otherwise be asked; it never
     allows anything. A chat the owner's assistant started is deferred the same
     way when a prompt reaches it here instead of the assistant's conversation.
     """
-    if not await answers_questions_async(session_id):
+    if not await answers_questions_async(session_id, asked_in=asked_in):
         return None
     await record_decision(
         str(session_id),
@@ -428,8 +455,21 @@ def make_question_auto_answer(
     return _auto_answer
 
 
+def _still_asked(session_id: str) -> Set[str]:
+    """The waiting cards of ``session_id`` that Away mode leaves alone: in an API
+    key's chat, those of the side that is not away. Blocking."""
+    from app.core import api_user_scope
+    from app.db import database, interactions
+
+    if not api_user_scope.session_api_user_id(database.get_session(session_id)):
+        return set()
+    cards = [row.get("payload") or {} for row in interactions.get_pending_interactions(session_id)]
+    away = {owner: answers_questions(session_id, owner=owner) for owner in {card_owner(card) for card in cards}}
+    return {str(card.get("request_id")) for card in cards if not away[card_owner(card)]}
+
+
 async def release_pending_questions(session_id: str) -> int:
-    """Answer every question already waiting on the owner with its default.
+    """Answer every question already waiting, that Away governs, with its default.
 
     Used when Away mode is switched on after a question was posted, so a
     session parked on the owner resumes. Returns how many requests answered.
@@ -437,8 +477,11 @@ async def release_pending_questions(session_id: str) -> int:
     from app.core.user_question_handler import user_question_handler
 
     pending = await asyncio.to_thread(user_question_handler.get_pending_questions, session_id)
+    kept = await asyncio.to_thread(_still_asked, session_id) if pending else set()
     released = 0
     for item in pending:
+        if item.get("request_id") in kept:
+            continue
         questions = [q for q in (item.get("questions") or []) if isinstance(q, dict)]
         answers = auto_answers(questions)
         if not answers or not item.get("request_id"):
@@ -461,9 +504,10 @@ async def release_pending_approvals(session_id: str) -> int:
     from app.db import interactions
 
     rows = await asyncio.to_thread(interactions.get_pending_interactions, session_id)
+    kept = await asyncio.to_thread(_still_asked, session_id) if rows else set()
     released = 0
     for row in rows:
-        if row.get("kind") != PERMISSION_KIND:
+        if row.get("kind") != PERMISSION_KIND or (row.get("payload") or {}).get("request_id") in kept:
             continue
         payload = row.get("payload") or {}
         tag = payload.get("provider_agent") or {}

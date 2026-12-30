@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 fork_router = APIRouter(tags=["Sessions"])
 
 
-def _fork_inherited_fields(original_session: dict, checkout=None) -> dict:
+def _fork_inherited_fields(original_session: dict, checkout=None, *, api_user_id: Optional[str]) -> dict:
     """The parent-session fields a fork must carry over.
 
     The fork inherits the run binding (model / effort / permission_mode /
@@ -42,7 +42,13 @@ def _fork_inherited_fields(original_session: dict, checkout=None) -> dict:
     one (no project, or a folder that is not a Git repository) it shares the
     parent's binding (worktree_id / legacy columns), or its cwd would resolve
     to the project's base checkout instead of the parent's folder.
+
+    ``api_user_id`` is whose chat the fork is: the owner's fork of an API key's
+    chat takes the owner's permission mode there, a key's fork keeps both.
     """
+    from app.core.api_user_scope import fork_settings
+
+    original_session = fork_settings(original_session, api_user_id)
     if checkout is not None:
         own = {"project_v2_id": checkout.project_v2_id, "worktree_id": None,
                "worktree_branch": checkout.branch, "worktree_path": checkout.path}
@@ -61,6 +67,7 @@ def _fork_inherited_fields(original_session: dict, checkout=None) -> dict:
         "model": original_session.get("model"),
         "effort": original_session.get("effort"),
         "permission_mode": original_session.get("permission_mode"),
+        "owner_permission_mode": original_session.get("owner_permission_mode"),
         "context_window": original_session.get("context_window"),
         # The parent's pair at the tier it runs (never a stale refinement).
         **stored_pair(prior=original_session),
@@ -420,7 +427,7 @@ async def _fork_fluid_session(
         parent_session_id=session_id,
         fork_point_message_index=fork_message_index,
         is_active=True,
-        **_fork_inherited_fields(original_session, checkout),
+        **_fork_inherited_fields(original_session, checkout, api_user_id=api_user_id),
     )
     from app.core.message_resolver import resolve_working_dir
 
@@ -798,7 +805,7 @@ async def _fork_owned_copy(
         parent_session_id=session_id,
         fork_point_message_index=fork_message_index,
         is_active=True,
-        **_fork_inherited_fields(original_session, checkout),
+        **_fork_inherited_fields(original_session, checkout, api_user_id=api_user_id),
     )
     undo.append(lambda: database.delete_session(new_session_id))
 
@@ -942,7 +949,7 @@ async def _fork_on_owner(
                 is_active=True,
                 target_instance_id=owner,
                 _conn=txn,
-                **_fork_inherited_fields(original_session),
+                **_fork_inherited_fields(original_session, api_user_id=api_user_id),
             )
             # create_session stamps the owner only for a runner it can find;
             # the copy must name it regardless, or a send would run it here.
@@ -1121,12 +1128,12 @@ async def _fork_for_peer(
             branch=own_branch if existing.get("worktree_branch") == own_branch else None,
         ).model_dump()
 
-    # The fork keeps the API key that made it when this worker knows the key
-    # (api_users replicate); otherwise it is the owner's, as for a new chat.
+    # The fork keeps the API key that made it (api_users replicate). A key that
+    # has not reached this worker is refused, as for a new chat.
     requested = body.get("api_user_id")
-    api_user_id = None
-    if isinstance(requested, str) and requested:
-        api_user_id = requested if await run_sync(database.get_api_user, requested) is not None else None
+    api_user_id = requested if isinstance(requested, str) and requested else None
+    if api_user_id and await run_sync(database.get_api_user, api_user_id, include_removed=True) is None:
+        raise ValueError("The API key this session is for is not known on this worker yet")
     label = body.get("provenance_owner")
 
     try:

@@ -33,7 +33,7 @@ import {
 	rememberLeavingProseQuestion
 } from './prose-questions';
 import { archivedChats } from '../archived-chats';
-import { subagentChats } from '../subagent-chats';
+import { fixedAgentChats, subagentChats } from '../subagent-chats';
 // V2 Phase 1: SSE-fed reducer store — the transcript authority for a session.
 import { feedController } from './v2/feed-controller';
 import { setSkipRestore } from './session-init';
@@ -129,6 +129,8 @@ interface LiveSnapshot {
 		status?: string | null;
 		/** A subagent's chat: no Git or Vault UI. */
 		is_worker?: boolean;
+		/** Its agent and model are its own: neither can be picked here. */
+		agent_fixed?: boolean;
 		is_remote?: boolean;
 		device_name?: string | null;
 		/** Latest persisted user message, or null when none is stamped (#2249). */
@@ -165,6 +167,8 @@ interface SessionSwitcher {
 	 *  chat has no sidebar row, so a handoff that changed it is seen only so.
 	 *  Resolves to the saved agent the answer named, seen only so too. */
 	revalidateStoredProject: (sessionId: string) => Promise<string | null | undefined>;
+	/** Read again which access mode the open chat runs in for this viewer. */
+	refreshPermissionMode: (sessionId: string) => Promise<void>;
 	/** Re-read the task registry's running list and reconcile the running
 	 *  strip with it (#320). For a reconnect, which resumes the feed at its
 	 *  cursor without a fresh `/live` snapshot. */
@@ -975,6 +979,31 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		return meta?.profile_id;
 	}
 
+	/**
+	 * The open chat's agent was changed elsewhere. A chat with no saved mode runs
+	 * in its agent's, unless the change kept the mode this viewer had there: only
+	 * the worker knows, so the mode is loading until it says. A saved mode stays.
+	 */
+	async function refreshPermissionMode(sessionId: string) {
+		const { sessionId: open, profile, permissionModeOverride, fastMode, ultrafastMode } = getState();
+		if (open !== sessionId || permissionModeOverride != null) return;
+		const generation = _switchGeneration;
+		update(s => ({ ...s, bindingUnhydrated: { ...(s.bindingUnhydrated ?? {}), permission: true } }));
+		let snap: LiveSnapshot | null;
+		try {
+			snap = await api.get<LiveSnapshot>(
+				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false`
+			);
+		} catch (e) {
+			console.warn('[ActiveSession] access mode read failed:', e);
+			return;
+		}
+		if (generation !== _switchGeneration || getState().sessionId !== sessionId) return;
+		update(s => ({ ...s, ...liveComposerBindingPatch({ permission_mode: snap?.session_meta?.permission_mode ?? null }, s,
+			{ profile, permissionModeOverride, fastMode, ultrafastMode }, normalizePermissionMode) }));
+		persistSession();
+	}
+
 	async function applyMetadataSnapshot(sessionId: string, generation: number, revisionClaim: number | null = null) {
 		const initialTitle = getState().title;
 		const initialProject = getState().project;
@@ -1093,6 +1122,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			// Reloads and deep links have no row to tell an archived chat apart.
 			if (meta.status !== undefined) archivedChats.mark(sessionId, meta.status === 'archived');
 			if (meta.is_worker !== undefined) subagentChats.mark(sessionId, meta.is_worker);
+			fixedAgentChats.mark(sessionId, meta.agent_fixed === true);
 			// A deep link or reload need not have a sidebar row. The persisted
 			// lane is authoritative; missing fields from older workers are not.
 			if (meta.mode !== undefined) {
@@ -1387,6 +1417,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		switchSession,
 		refreshSessionMetadata: (sessionId: string) => applyMetadataSnapshot(sessionId, _switchGeneration),
 		revalidateStoredProject,
+		refreshPermissionMode,
 		refreshRunningTasks,
 		refreshOutputTotal,
 		newChat,

@@ -114,7 +114,7 @@ describe('voice call lifecycle', () => {
 		peers[0].connectionState = 'disconnected';
 		peers[0].dispatchEvent(new Event('connectionstatechange'));
 		await flush();
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'webrtc-failed');
+		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'webrtc-failed', ['call-1']);
 		expect(track.stop).toHaveBeenCalled();
 		expect(get(voiceCallState).status).toBe('error');
 		await start();
@@ -225,12 +225,30 @@ describe('voice call lifecycle', () => {
 		await hangup();
 
 		expect(get(voiceCallState)).toMatchObject({ sessionId: 'owner', status: 'ended' });
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'user');
+		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'user', ['call-1']);
 		expect(peers[0].connectionState).toBe('closed');
 		expect(track.stop).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(0);
 		await vi.advanceTimersByTimeAsync(60 * 60_000);
 		expect(api.mintVoiceSecret).not.toHaveBeenCalled();
+	});
+
+	it('names every connection it attached when the call ends, and only those of that call', async () => {
+		await start();
+		await vi.advanceTimersByTimeAsync(50 * 60_000);
+		await hangup();
+		expect(api.hangupVoiceCall).toHaveBeenLastCalledWith('owner', 'user', ['call-1', 'call-2']);
+		await start();
+		await hangup();
+		expect(api.hangupVoiceCall).toHaveBeenLastCalledWith('owner', 'user', ['call-3']);
+	});
+
+	it('names a connection whose attach has not answered yet', async () => {
+		await start();
+		api.attachVoiceCall.mockReturnValueOnce(new Promise(() => {}));
+		await vi.advanceTimersByTimeAsync(50 * 60_000);
+		await hangup();
+		expect(api.hangupVoiceCall).toHaveBeenLastCalledWith('owner', 'user', ['call-1', 'call-2']);
 	});
 
 	it('a mid-call connection failure ends the call with the reason on screen', async () => {
@@ -244,7 +262,7 @@ describe('voice call lifecycle', () => {
 			status: 'error',
 			error: 'The voice connection dropped.'
 		});
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'webrtc-failed');
+		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'webrtc-failed', ['call-1']);
 		expect(track.stop).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(0);
 	});

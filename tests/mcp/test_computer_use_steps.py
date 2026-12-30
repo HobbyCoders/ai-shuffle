@@ -214,6 +214,21 @@ async def test_missing_view_never_fails_or_bypasses(desktop, monkeypatch, reason
         assert notes(result)[-1]["view_missing"]
 
 
+@pytest.mark.parametrize("saved_by, denied", [("k-1", False), ("k-2", True), (None, True)])
+async def test_a_parents_saved_deny_counts_for_its_makers_requests(desktop, monkeypatch, saved_by, denied):
+    from app.core import api_user_scope
+    from app.core.permission_handler import PermissionDecision, PermissionRule, permission_handler
+
+    monkeypatch.setattr(api_user_scope, "asking_key", lambda sid: "k-2")
+    monkeypatch.setattr("app.core.provider_agent_approvals.lineage", lambda sid: [sid, "parent"])
+    monkeypatch.setitem(permission_handler._session_rules, "parent", [PermissionRule(
+        id="r", session_id="parent", profile_id=None, tool_name="mcp__computer-use__screenshot", tool_pattern=None,
+        decision=PermissionDecision.DENY, api_user_id=saved_by)])
+    result = await desktop.tools["key"]({"text": "a", "view": True})
+    assert payload(result)["success"]
+    assert bool(notes(result)[-1].get("view_missing")) == denied and bool(desktop.captures) != denied
+
+
 @pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_tree_without_shot_and_forged_lines(desktop):
     t = desktop.tools

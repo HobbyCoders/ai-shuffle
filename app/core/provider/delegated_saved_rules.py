@@ -22,7 +22,7 @@ profile id; the lookup is ``permission_handler.saved_rule``.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
 SavedDecision = Literal["allow", "deny"]
 
@@ -35,6 +35,7 @@ def saved_rule_decision(
     profile_id: Optional[str],
     tool_name: str,
     tool_input: Optional[Dict[str, Any]],
+    asking: Optional[Callable[[], Optional[str]]] = None,
 ) -> Optional[SavedDecision]:
     """``"allow"`` or ``"deny"`` when a saved rule decides this call, else None.
 
@@ -46,7 +47,7 @@ def saved_rule_decision(
     from app.core.permission_handler import PermissionDecision, permission_handler
 
     rule = permission_handler.saved_rule(
-        app_session_id, profile_id, tool_name, dict(tool_input or {}),
+        app_session_id, profile_id, tool_name, dict(tool_input or {}), asking,
     )
     if rule is None:
         return None

@@ -56,7 +56,7 @@ from app.core.environment import ProviderTurnRefused
 from app.core.provider import session_admission
 from app.core.provider.session_admission import Lease, SessionReplacedError
 from app.core.session_pool import (
-    SessionState, get_session_pool, is_mid_turn, is_subprocess_alive, retire_if_replaced,
+    SessionState, get_session_pool, is_mid_turn, is_subprocess_alive, retire_if_replaced, run_engine_for_key,
     requires_reconnect, reconnect_option_names, mark_subprocess_oom_killable,
     subprocess_pid,
 )
@@ -281,6 +281,7 @@ def _record_task_message(session_id: Optional[str], message: Any) -> None:
                 # The host already registered this launch. A delayed mirror is
                 # not authority to restart a completed Monitor incarnation.
                 receipt_only=task_registry.is_monitor_shell_task(session_id, message.task_id),
+                owner_asked=session_admission.owner_asked(session_id),
             )
             if kind == "shell":
                 tuid = getattr(message, "tool_use_id", None)
@@ -709,6 +710,7 @@ async def _execute_query_turn(
         )
 
     turn_started_at = datetime.now(timezone.utc)
+    lease.overrides = dict(overrides or {})
 
     # Store user message with profile_id for per-query tracking. Skipped on a
     # failover retry (persist_user_message=False): the original entry already
@@ -1214,6 +1216,14 @@ async def _stream_query_turn(
             return
         resume_id = session.get("sdk_session_id")
         logger.debug(f"Resuming session {session_id} with SDK session {resume_id}")
+        from app.core import api_user_scope, turn_manager
+
+        # Nothing refuses the request between this and its message being kept.
+        try:
+            await turn_manager.take_worker_agent(session, profile_id)
+        except api_user_scope.WorkerRefused as e:
+            yield {"type": "error", "message": str(e)}
+            return
     else:
         # Generate title from first message (truncate to 50 chars)
         title = derive_session_title(
@@ -1259,6 +1269,7 @@ async def _stream_query_turn(
             overrides = {k: v for k, v in overrides.items() if k != "context_window"}
         else:
             await run_sync(database.set_session_run_binding, session_id, context_window=_window)
+    lease.overrides = dict(overrides or {})
 
     # Store user message and broadcast to other devices. Skipped on a failover
     # retry (persist_user_message=False): the original entry already added the
@@ -1420,12 +1431,13 @@ async def _stream_query_turn(
                             logger.debug(f"Updated permission_mode to {new_perm_mode} for reused session {session_id}")
                         except Exception as e:
                             from fluid.engine.acp.loop import AcpModeRejected
-                            if isinstance(e, AcpModeRejected):
+                            if isinstance(e, AcpModeRejected) or state.callback_refs.get("for_owner"):
                                 # The agent kept its mode: never run the turn
                                 # while the app shows another (its message says why).
                                 raise
                             logger.warning(f"Failed to set permission_mode on reused session {session_id}: {e}")
 
+                run_engine_for_key(state, options)
                 logger.info(f"Reusing pooled client for session {session_id}")
             except BaseException:
                 state.is_streaming = False
@@ -2188,7 +2200,13 @@ async def _stream_to_websocket_turn(
         if (turns_db.person_entered(request) and turn_caller(origin) == CALLER_AUTHENTICATED
                 and origin.get("_assistant_proactive") is None and not origin.get("_permission_ceiling")):
             permission_config = {**config, "permission_mode": "bypassPermissions"}
-    permission_mode = turn_permission_mode(permission_context, session, permission_config, resume=resume)
+    # In an API key's chat the owner's requests have a mode of their own.
+    from app.core import api_user_scope
+    from app.db.sessions import settings_for
+    for_owner = not api_user_id or api_user_scope.owner_asked(
+        (loop_guard_turn or {}).get("payload") or {}, turn_source)
+    permission_mode = turn_permission_mode(permission_context, settings_for(session, owner=for_owner),
+                                           permission_config, resume=resume)
     logger.debug("[WS] Permission mode for session %s: %s", session_id, permission_mode)
     overrides = {**(overrides or {}), "permission_mode": permission_mode}
     _build_timing: dict = {}
@@ -2269,7 +2287,7 @@ async def _stream_to_websocket_turn(
     # connector, automation, wake-up, worker, a turn handed over from another
     # device). No license or no credential for the active Claude Code mode
     # refuses the turn with a setup message; nothing falls back.
-    from app.core import credential_gate, loop_guard
+    from app.core import api_user_scope, credential_gate, loop_guard
 
     # A run for anyone but the owner (an API user, or a connector message,
     # which runs as its connector's API user) never uses the owner's
@@ -2281,6 +2299,9 @@ async def _stream_to_websocket_turn(
     if _requester and turn_source == "connector" and await async_database.run_sync(
         credential_gate.connector_sender_is_owner, connector_sender, _requester
     ):
+        _requester = None
+    # So is a turn that runs as a key but goes on with what the owner asked for.
+    if _requester and api_user_scope.owner_asked((loop_guard_turn or {}).get("payload") or {}, turn_source):
         _requester = None
     _refusal = await async_database.run_sync(credential_gate.requester_refusal, options, _requester)
     _refusal = _refusal or await credential_gate.turn_refusal_async(_leg, options)
@@ -2397,6 +2418,7 @@ async def _stream_to_websocket_turn(
                 state.callback_refs.update({
                     "broadcast_func": broadcast_func,
                     "permission_mode": permission_mode,
+                    "for_owner": for_owner,
                     "allowed_tools": allowed_tools,
                     "disallowed_tools": disallowed_tools,
                     # Re-stamped like the tool lists: the pooled client outlives
@@ -2476,6 +2498,7 @@ async def _stream_to_websocket_turn(
         callback_refs = {
             "broadcast_func": broadcast_func,
             "permission_mode": permission_mode,
+            "for_owner": for_owner,
             "allowed_tools": allowed_tools,
             "disallowed_tools": disallowed_tools,
             # The session's sidepanel lane. Lives here, beside the tool lists,
@@ -3325,7 +3348,8 @@ async def _stream_to_websocket_turn(
             runtime = get_live_runtime(session_id)
             if loop_guard_turn and runtime and runtime.turn_id == loop_guard_turn.get("id"):
                 permission_context = runtime.turn.get("overrides") or {}
-            permission_mode = turn_permission_mode(permission_context, latest_session, permission_config, resume=resume)
+            permission_mode = turn_permission_mode(permission_context, settings_for(latest_session, owner=for_owner),
+                                                   permission_config, resume=resume)
             # The owner's assistant (its home, the chats it starts and their
             # workers) runs its engine in Bypass whatever the binding says, and
             # its own approver asks the owner for the high-risk calls

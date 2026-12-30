@@ -7,16 +7,13 @@ from app.api.chat_ws_handler import ChatWebSocketHandler
 
 def _request_query_principal(request: Request):
     """The already-authenticated REST identity, in the WS intake's shape."""
-    from app.api.auth import get_api_key
+    from app.api.auth import request_client_principal
     from app.core import mobile_tool_identity as identity
     from app.core.config import settings
 
     # A paired device or API key stays itself, under a preview cookie's limits
     # when one rides this request, as the socket authenticator has it.
-    value = identity.request_principal(request)
-    user = get_api_user_from_request(request)
-    if not value and user:
-        value = identity.principal("api_user", user["id"], get_api_key(request))
+    value = request_client_principal(request)
     if value:
         return identity.preview_limited(value) if identity.request_preview_limited(request) else value
     if identity.request_is_preview(request):

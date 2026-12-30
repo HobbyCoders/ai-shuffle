@@ -40,6 +40,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from app.core.api_user_scope import OWNER_ASKED_KEY
 from app.core.config import settings
 from app.db import wakeups as wakeups_db
 
@@ -353,6 +354,8 @@ async def _rearm_after_failed_submit(row: Dict[str, Any], reason: str) -> None:
             # after it was armed, including while this submit was in flight.
             created_at=row.get("created_at"),
             stop_seq=row.get("stop_seq"),
+            owner_asked=row.get("owner_asked"),
+            overrides=row.get("overrides"),
         )
     except Exception:  # noqa: BLE001 — a re-arm failure is a real drop.
         logger.exception(
@@ -566,12 +569,6 @@ async def _fire(row: Dict[str, Any]) -> None:
         await limit_resume.fire(row)
         return
 
-    # The wake must run on the scheduling turn's effective model, not the
-    # profile default — otherwise it re-primes the prompt cache on the wrong
-    # model. Rows without a model keep the default path.
-    model = row.get("model")
-    overrides = {"model": model} if model else None
-
     try:
         if row.get("source") == HELD_PEER_SOURCE:
             # Held peer messages run as a context wake (the parked turn's
@@ -583,8 +580,13 @@ async def _fire(row: Dict[str, Any]) -> None:
             )
         else:
             # A wake runs as the key that owns the session, never as the owner:
-            # any key's agent can arm one (ScheduleWakeup).
+            # any key's agent can arm one (ScheduleWakeup). The row says whether
+            # the owner asked for it.
             api_user_id = await asyncio.to_thread(_session_api_user_id, session_id)
+            # The wake must run on the scheduling turn's effective model, not the
+            # profile default — otherwise it re-primes the prompt cache on the wrong
+            # model. Rows without a model keep the default path.
+            overrides = await asyncio.to_thread(wakeups_db.run_settings, row)
             turn_id = await turn_manager.submit_async(
                 session_id,
                 "wakeup",
@@ -594,10 +596,11 @@ async def _fire(row: Dict[str, Any]) -> None:
                 overrides=overrides,
                 **({"command_id": str(wakeup_id)}
                    if row.get("source") == "handoff_resume" or _keeps_row(row) else {}),
-                payload={**(session_handoff.notice_payload(session_id, str(wakeup_id))
+                payload={**(session_handoff.notice_payload(session_id, str(wakeup_id), bool(row.get("owner_asked")))
                             if row.get("source") == "handoff_failed" else {}),
                          "wake_stop_seq": row.get("stop_seq"),
-                         **({"api_user_id": api_user_id} if api_user_id else {})},
+                         **({"api_user_id": api_user_id} if api_user_id else {}),
+                         **({OWNER_ASKED_KEY: True} if api_user_id and row.get("owner_asked") else {})},
             )
     except asyncio.CancelledError:
         raise
@@ -673,11 +676,13 @@ def cancel_session_wakeups(
     source: Optional[str] = None,
     *,
     exclude_source: Optional[str] = None,
+    asked: Optional[bool] = None,
 ) -> int:
     """Delete a session's pending wakeups and disarm their local timers.
 
     Returns the number of rows removed. ``exclude_source`` keeps that
-    source's rows when ``source`` is None. Synchronous on purpose: the callers are
+    source's rows when ``source`` is None; ``asked`` as in
+    :func:`app.db.wakeups.pop_session_wakeups`. Synchronous on purpose: the callers are
     sync (``turn_manager.submit``, the session-delete path). Use
     :func:`cancel_session_wakeups_async` from async code so the DB hit lands on
     a worker thread.
@@ -690,6 +695,7 @@ def cancel_session_wakeups(
         ids = wakeups_db.pop_session_wakeups(
             session_id, source,
             **({"exclude_source": exclude_source} if exclude_source else {}),
+            **({"asked": asked} if asked is not None else {}),
         )
     except Exception:  # noqa: BLE001 — cancelling must never break the caller.
         logger.exception(
@@ -726,11 +732,12 @@ async def cancel_named_wakeups_async(
 
 
 async def cancel_session_wakeups_async(
-    session_id: str, source: Optional[str] = None,
+    session_id: str, source: Optional[str] = None, *, asked: Optional[bool] = None,
 ) -> int:
     """Async form of :func:`cancel_session_wakeups` (DB hit off the loop)."""
     try:
-        ids = await asyncio.to_thread(wakeups_db.pop_session_wakeups, session_id, source)
+        ids = await asyncio.to_thread(wakeups_db.pop_session_wakeups, session_id, source,
+                                      **({"asked": asked} if asked is not None else {}))
     except Exception:  # noqa: BLE001
         logger.exception(
             "wakeup cancel failed for session %s (source=%s)", session_id, source
@@ -746,11 +753,12 @@ async def cancel_session_wakeups_async(
     return len(ids)
 
 
-async def take_session_wakeups(session_id: str, source: str) -> List[Dict[str, Any]]:
+async def take_session_wakeups(session_id: str, source: str, split: Any = None) -> List[Dict[str, Any]]:
     """Delete a session's pending wakeups of ``source``, disarm their timers,
-    and return the rows. A row a timer already claimed is not returned."""
-    rows = await asyncio.to_thread(wakeups_db.take_session_wakeups, session_id, source)
-    _disarm([str(row["id"]) for row in rows if row.get("id")])
+    and return the rows. A row a timer already claimed is not returned.
+    ``split``: see :func:`app.db.wakeups.take_session_wakeups`."""
+    rows = await asyncio.to_thread(wakeups_db.take_session_wakeups, session_id, source, split)
+    _disarm([str(row["id"]) for row in rows if row.get("id") and not row.get("left")])
     if rows:
         _publish_presence(session_id)
     return rows
@@ -838,6 +846,8 @@ def _held_merge_kwargs(
     profile_id: Optional[str], project_id: Optional[str], model: Optional[str],
 ) -> Dict[str, Any]:
     """``delay_seconds=None`` holds without a timer (:data:`NEVER_FIRE_AT`)."""
+    from app.core.turn_scheduler import measured_held
+
     return dict(
         id=f"wake-{uuid.uuid4().hex}",
         session_id=session_id,
@@ -846,6 +856,7 @@ def _held_merge_kwargs(
         fire_at=(NEVER_FIRE_AT if delay_seconds is None
                  else _now_epoch() + max(0.0, float(delay_seconds))),
         prepend=prepend,
+        clean=measured_held,
         profile_id=profile_id,
         project_id=project_id,
         reason="peer messages held while parked",
@@ -932,6 +943,8 @@ async def schedule(
     source: str = "schedule_wakeup",
     created_at: Any = None,
     stop_seq: Optional[int] = None,
+    owner_asked: Optional[bool] = None,
+    overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Persist a wakeup and arm its in-process timer. Returns the persisted row.
 
@@ -941,12 +954,12 @@ async def schedule(
 
     ``model`` is the scheduling turn's effective model, persisted so the wake
     replays it as a query-level override instead of running on the profile
-    default.
+    default. ``owner_asked``, ``overrides``: see :func:`app.db.wakeups.create_wakeup`.
 
     Scheduling REPLACES: any outstanding wake for the same
     ``(session_id, source)`` is deleted and disarmed first, so a producer that
     re-arms on every turn leaves one pending wake, not a growing pile that all
-    come due together.
+    come due together. In an API key's chat the owner and the key have one each.
     """
     if source != "schedule_wakeup" and _session_user_stopped(session_id):
         # No SERVER-originated producer arms a wake on a session the user
@@ -966,7 +979,8 @@ async def schedule(
         return {}
     # A postponed claimed wake retains its original boundary, and must not
     # delete a genuinely new wake armed after that boundary.
-    replaced = await cancel_session_wakeups_async(session_id, source) if stop_seq is None else []
+    replaced = await cancel_session_wakeups_async(
+        session_id, source, asked=bool(owner_asked)) if stop_seq is None else []
     if replaced:
         logger.info(
             "wakeup schedule: replaced %d outstanding %s wake(s) for session %s",
@@ -987,6 +1001,8 @@ async def schedule(
         instance_id=settings.effective_instance_id,
         created_at=created_at,
         stop_seq=stop_seq,
+        owner_asked=owner_asked,
+        overrides=overrides,
     )
     _arm(row, max(0.0, float(delay_seconds)))
     _publish_presence(session_id)

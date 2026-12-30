@@ -11,11 +11,12 @@ Manages tool permission requests with a queue system that supports:
 import asyncio
 import logging
 import fnmatch
-from typing import Optional, Dict, Any, List, Literal, Union
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 
+from app.core import api_user_scope
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.interaction_wait import Cards
 from app.core.owner_confirm import PAYLOAD_KEY as OWNER_APPROVAL_KEY, approval_of
@@ -143,6 +144,9 @@ class PermissionRule:
     tool_pattern: Optional[str]  # Optional pattern for tool input matching
     decision: PermissionDecision
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # The API key that made a session rule, which covers only what that key
+    # asked for. None = the owner's, for the whole chat.
+    api_user_id: Optional[str] = None
 
     def matches(self, tool_name: str, tool_input: Dict[str, Any]) -> bool:
         """Check if this rule matches the given tool use"""
@@ -500,8 +504,9 @@ class PermissionHandler:
 
         # Saved rules short-circuit on the executing runner (profile rules are
         # shared-DB, session rules are local).
-        rule = None if skip_saved_rules else self._check_rules(
-            session_id, profile_id, tool_name, tool_input
+        rule = None if skip_saved_rules else await asyncio.to_thread(
+            self._check_rules, session_id, profile_id, tool_name, tool_input,
+            worker_session_id=(provider_agent or {}).get("worker_session_id"),
         )
         # Safety checks still honour a saved refusal, but never a saved grant.
         if rule and (not safety_check or rule.decision == PermissionDecision.DENY):
@@ -515,7 +520,8 @@ class PermissionHandler:
         # deferred (denied with an explanation) instead of hanging the turn.
         try:
             from app.core.away_mode import defer_if_away
-            deferred = await defer_if_away(session_id, f"permission for {tool_name}")
+            deferred = await defer_if_away(session_id, f"permission for {tool_name}",
+                                           asked_in=(provider_agent or {}).get("worker_session_id"))
         except Exception:  # noqa: BLE001 — fall back to asking as usual
             logger.warning("Away-mode check failed for %s", session_id, exc_info=True)
             deferred = None
@@ -528,7 +534,7 @@ class PermissionHandler:
             # that told the agent to run it again. It never outranks a saved
             # Deny, Away or a blocked path, and a subagent never spends the
             # main chat's pass (#523).
-            saved = self._check_rules(session_id, profile_id, tool_name, tool_input)
+            saved = await asyncio.to_thread(self._check_rules, session_id, profile_id, tool_name, tool_input)
             if not (saved and saved.decision == PermissionDecision.DENY) and (
                 confirm_flow.take_approved_once(session_id, tool_name, tool_input)
             ):
@@ -546,6 +552,9 @@ class PermissionHandler:
         if skip_saved_rules:
             # A person decides this one call, so the prompt offers no "always".
             payload["skip_saved_rules"] = True
+        asker = await run_sync(api_user_scope.card_asked_by, session_id, payload)
+        if asker:
+            payload[api_user_scope.ASKED_BY_KEY] = asker
         ttl_seconds = PERMISSION_TTL_SECONDS
         if assistant_confirm is not None:
             from app.core.owner_confirm import TTL_SECONDS as ttl_seconds
@@ -625,14 +634,14 @@ class PermissionHandler:
             # wedges the turn.
             # A mode update can race the insert/broadcast above. Recheck after the
             # row is visible, as well as sweeping existing rows from the setter.
-            from app.core.away_mode import answers_questions_async, release_pending_approvals
-            if await answers_questions_async(session_id):
+            from app.core.away_mode import answers_questions_async, card_owner, release_pending_approvals
+            if await answers_questions_async(session_id, owner=card_owner(payload)):
                 await release_pending_approvals(session_id)
             if payload.get("mode_managed"):
                 from app.core.session_pool import get_session_pool
                 state = get_session_pool().peek(session_id)
                 if state and state.is_connected:
-                    await self.resolve_mode_permissions(session_id, state)
+                    await self.resolve_mode_permissions(session_id, state, asker)
             result_row = await interaction_wait.await_interaction(
                 interaction_id, session_id, float(ttl_seconds),
                 release=confirm_flow.is_parked if own_confirm else None,
@@ -685,6 +694,7 @@ class PermissionHandler:
                 payload_row.get("tool_name", ""),
                 answer.get("pattern"),
                 answer.get("decision", "allow"),
+                answer.get("remember_for"),
             )
         decision = answer.get("decision")
         if decision == "defer":
@@ -744,6 +754,7 @@ class PermissionHandler:
         answered_by_device: Optional[str],
         shown_scope: Optional[str] = None,
         owner_card: bool = False,
+        sender: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Table-backed respond. Resolves against the shared row so any install
         can answer relay-free."""
@@ -763,6 +774,14 @@ class PermissionHandler:
         payload = row.get("payload") or {}
         if decision not in ("allow", "deny", "defer"):
             return {"error": "Invalid permission decision"}
+        key = None
+        if sender is not None:
+            refusal = await run_sync(api_user_scope.answer_refusal, sender, session_id, payload)
+            if refusal:
+                return {"error": refusal, "needs_card": True}
+            key = await run_sync(api_user_scope.sender_key, sender, session_id)
+        if key and remember == "profile":
+            remember = "session"  # An agent's saved rules are the owner's to make.
         if decision == "allow" and not scope_was_shown(payload, shown_scope):
             # Left pending: bulk allow, voice that could not say it all, a chat
             # reply and an older client all send the owner to the card instead.
@@ -840,6 +859,8 @@ class PermissionHandler:
         if remember == "session":
             answer["remember"] = "session"
             answer["pattern"] = pattern
+            if key:
+                answer["remember_for"] = key
         if not await run_sync(
             interactions.answer_interaction, row["id"], answer, answered_by_device
         ):
@@ -861,10 +882,11 @@ class PermissionHandler:
                 tool_name=payload.get("tool_name", ""),
                 tool_pattern=pattern,
                 decision=PermissionDecision(decision),
+                api_user_id=key,
             )
             if remember == "session":
                 self._add_session_rule_idempotent(
-                    session_id, rule.tool_name, rule.tool_pattern, decision,
+                    session_id, rule.tool_name, rule.tool_pattern, decision, key,
                 )
             else:
                 # Awaited, not fire-and-forget: the rule must be durable before
@@ -876,8 +898,8 @@ class PermissionHandler:
                     tool_pattern=rule.tool_pattern,
                     decision=rule.decision.value,
                 )
-            resolved_ids, resolved_emits = self._v2_resolve_matching(
-                session_id, rule, answered_by_device
+            resolved_ids, resolved_emits = await asyncio.to_thread(
+                self._v2_resolve_matching, session_id, rule, answered_by_device, sender,
             )
             if resolved_ids:
                 interaction_wait.notify_changed(session_id)
@@ -935,16 +957,19 @@ class PermissionHandler:
         session_id: str,
         rule: PermissionRule,
         answered_by_device: Optional[str],
+        sender: Optional[Mapping[str, Any]] = None,
     ) -> tuple:
-        """Answer every OTHER pending permission row matching ``rule``.
+        """Answer every OTHER pending permission row matching ``rule`` that
+        ``sender`` may answer.
 
         Returns ``(resolved_request_ids, emits)`` where ``emits`` is a list of
         ``(interaction_id, request_id, answer)`` tuples for every row whose
         guarded UPDATE won — the async caller emits the durable
-        ``interaction.answered`` events, one per winning transition.
+        ``interaction.answered`` events, one per winning transition. Blocking.
         """
         from app.db import interactions
 
+        by_key = sender is not None and api_user_scope.sender_key(sender, session_id) is not None
         resolved: List[str] = []
         emits: List[tuple] = []
         for r in self._v2_pending_permissions(session_id):
@@ -954,6 +979,8 @@ class PermissionHandler:
             if self._one_shot_only(payload):
                 continue
             if not rule.matches(payload.get("tool_name", ""), payload.get("tool_input") or {}):
+                continue
+            if by_key and api_user_scope.key_answer_refusal(session_id, payload):
                 continue
             if rule.decision == PermissionDecision.ALLOW:
                 answer = {
@@ -970,6 +997,8 @@ class PermissionHandler:
             if rule.session_id is not None:
                 answer["remember"] = "session"
                 answer["pattern"] = rule.tool_pattern
+                if rule.api_user_id:
+                    answer["remember_for"] = rule.api_user_id
             if interactions.answer_interaction(r["id"], answer, answered_by_device):
                 rid = payload.get("request_id")
                 if rid is not None:
@@ -983,6 +1012,7 @@ class PermissionHandler:
         tool_name: str,
         pattern: Optional[str],
         decision: str,
+        api_user_id: Optional[str] = None,
     ) -> None:
         """Install a session-scoped rule locally if an identical one is absent.
 
@@ -998,6 +1028,7 @@ class PermissionHandler:
                 existing.tool_name == tool_name
                 and existing.tool_pattern == pattern
                 and existing.decision.value == decision
+                and existing.api_user_id in (None, api_user_id)
             ):
                 return
         rules.append(
@@ -1008,6 +1039,7 @@ class PermissionHandler:
                 tool_name=tool_name,
                 tool_pattern=pattern,
                 decision=PermissionDecision(decision),
+                api_user_id=api_user_id,
             )
         )
 
@@ -1090,10 +1122,13 @@ class PermissionHandler:
 
         # A manual re-show is another prompt-creation path. With Away on it
         # must not leave a fresh card parked after the toggle sweep ran.
-        from app.core.away_mode import answers_questions_async, release_pending_approvals
-        if await answers_questions_async(session_id):
+        from app.core.away_mode import answers_questions_async, card_owner, release_pending_approvals
+        asked = {card_owner(payload) for _, _, payload in requested_emits} or {None}
+        away = [await answers_questions_async(session_id, owner=owner) for owner in asked]
+        if any(away):
             await release_pending_approvals(session_id)
-            return []
+            if all(away):
+                return []
         return requeued_ids
 
     async def _broadcast_permission_request(
@@ -1192,8 +1227,12 @@ class PermissionHandler:
             return None
         return row.get("api_user_id") or "admin"
 
-    async def resolve_mode_permissions(self, session_id: str, state) -> None:
-        """Release only this run's ordinary prompts covered by its live mode.
+    async def resolve_mode_permissions(
+        self, session_id: str, state, sender: Optional[Mapping[str, Any]] = None,
+        *, mode: Optional[str] = None,
+    ) -> None:
+        """Release only this run's ordinary prompts covered by its live mode
+        (or ``mode``), and of those only what ``sender``, who set it, may answer.
 
         Vault requests, questions, screen-access prompts and redirected worker
         prompts retain their own explicit answer. No remembered rules are added.
@@ -1209,15 +1248,15 @@ class PermissionHandler:
             payload = row.get("payload") or {}
             if not payload.get("mode_managed") or payload.get("provider_agent"):
                 continue
-            mode = effective_permission_mode(
-                state.callback_refs.get("permission_mode"),
+            covering = effective_permission_mode(
+                mode or state.callback_refs.get("permission_mode"),
                 delegated=getattr(state.adapter, "_is_delegated", False),
             )
             # The same folders the approver that raised the prompt read (see
             # ``callback_refs`` in query_engine): switching to Accept Edits
             # releases a waiting edit of a project file, not one outside it.
             if not mode_approves_without_prompt(
-                mode, payload.get("tool_name", ""), payload.get("tool_input"),
+                covering, payload.get("tool_name", ""), payload.get("tool_input"),
                 cwd=state.callback_refs.get("cwd"),
                 extra_roots=session_edit_roots(
                     session_id, state.callback_refs.get("cwd"),
@@ -1230,14 +1269,14 @@ class PermissionHandler:
                 # a mode: Bypass refuses such calls outright and Ask leaves
                 # them to the person already asked (#105).
                 continue
-            if mode != "bypassPermissions":
+            if covering != "bypassPermissions":
                 rule = await run_sync(self.saved_rule, session_id, payload.get("profile_id"),
                                       payload.get("tool_name"), payload.get("tool_input") or {})
                 if rule is not None and rule.decision == PermissionDecision.DENY:
                     continue
             await self.respond(
                 request_id=payload["request_id"], session_id=session_id, decision="allow",
-                broadcast_func=state.callback_refs.get("broadcast_func"),
+                broadcast_func=state.callback_refs.get("broadcast_func"), sender=sender,
             )
 
     async def respond(
@@ -1251,6 +1290,7 @@ class PermissionHandler:
         answered_by_device: Optional[str] = None,
         shown_scope: Optional[str] = None,
         owner_card: bool = False,
+        sender: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Respond to a permission request.
@@ -1272,6 +1312,9 @@ class PermissionHandler:
             owner_card: the install owner answered on the card itself, as the
                 chat socket decided from its authenticated principal. Without
                 it an Allow of an :data:`OWNER_CARD_TOOLS` prompt is refused.
+            sender: who answered, as the host authenticated them
+                (``api_user_scope.answer_refusal``). None is the app itself,
+                applying a decision already made.
 
         Returns:
             Info about resolved requests
@@ -1286,6 +1329,7 @@ class PermissionHandler:
             answered_by_device=answered_by_device,
             shown_scope=shown_scope,
             owner_card=owner_card,
+            sender=sender,
         )
 
     def saved_rule(
@@ -1294,24 +1338,30 @@ class PermissionHandler:
         profile_id: Optional[str],
         tool_name: str,
         tool_input: Dict[str, Any],
+        asking: Optional[Callable[[], Optional[str]]] = None,
     ) -> Optional[PermissionRule]:
         """The saved rule that decides this call, or None: a Deny in either
         scope, else the first match, session-level before the agent's.
-        Blocking (a DB read for the agent's rules).
+        ``asking`` is the call's ``api_user_scope.asking_key_once``. Blocking.
 
         The approver consults it before a permission MODE approves a call on
         its own: a remembered Deny beats Accept Edits (and the CLI's Auto) the
         way Claude Code's deny rules beat its modes. Bypass never asks.
         """
-        return self._check_rules(session_id or "", profile_id or "", tool_name, tool_input)
+        return self._check_rules(session_id or "", profile_id or "", tool_name, tool_input, asking=asking)
 
-    def sessions_denying(self, tool_name: str, tool_input: Dict[str, Any]) -> set:
-        """The sessions holding a remembered Deny for this call. In memory only."""
+    def sessions_denying(
+        self, tool_name: str, tool_input: Dict[str, Any], asking: Optional[Callable[[], Optional[str]]] = None,
+    ) -> set:
+        """The sessions holding a remembered Deny for this call. One an API key
+        saved counts only for that key's requests, which ``asking`` tells.
+        Blocking only when such a rule matches."""
         names = self._rule_names(tool_name)
         return {
             session_id for session_id, rules in list(self._session_rules.items())
             if any(rule.decision == PermissionDecision.DENY and rule.matches(name, tool_input)
-                   for rule in rules for name in names)
+                   and (rule.api_user_id is None or asking is None or rule.api_user_id == asking())
+                   for rule in list(rules) for name in names)
         }
 
     @staticmethod
@@ -1326,9 +1376,12 @@ class PermissionHandler:
         session_id: str,
         profile_id: str,
         tool_name: str,
-        tool_input: Dict[str, Any]
+        tool_input: Dict[str, Any],
+        worker_session_id: Optional[str] = None,
+        asking: Optional[Callable[[], Optional[str]]] = None,
     ) -> Optional[PermissionRule]:
-        """Check if any saved rule matches this tool use.
+        """Check if any saved rule matches this tool use, which
+        ``worker_session_id`` made when it is a Task worker's. Blocking.
 
         A matching Deny wins over every matching Allow, whichever scope each
         was saved in and whichever is newer.
@@ -1341,12 +1394,14 @@ class PermissionHandler:
         (``HarnessAdapter._saved_rule_decision``).
         """
         names = self._rule_names(tool_name)
+        asking = asking or api_user_scope.asking_key_once(worker_session_id or session_id)
         db_rules = None
         first = None
         for name in names:
             # Check session-level rules first (more specific)
-            for rule in self._session_rules.get(session_id, ()):
-                if rule.matches(name, tool_input):
+            for rule in list(self._session_rules.get(session_id, ())):
+                if rule.matches(name, tool_input) and (
+                        rule.api_user_id is None or rule.api_user_id == asking()):
                     if rule.decision == PermissionDecision.DENY:
                         return rule
                     first = first or rule

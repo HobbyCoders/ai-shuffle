@@ -1486,10 +1486,12 @@ async def _spawn_background(
         # AI Shuffle session that spawned it; module-level spawns (no session) skip
         # registration.
         if session_id:
+            from app.core.provider import session_admission
             from app.core.task_registry import task_registry
             _registry_safe(
                 lambda: task_registry.start_task(
                     session_id, task_id, "shell", command, tool_use_id=tool_use_id,
+                    owner_asked=session_admission.owner_asked(session_id),
                 )
             )
             registered = True
@@ -2084,7 +2086,7 @@ def create_builtin_tools_server(
         # would be dropped on restart). wakeup_service owns the claim-on-fire
         # + boot rehydration; the actual wake still re-fires through
         # execute_query_with_failover (a genuine CLI-owned new turn).
-        from app.core import wakeup_service
+        from app.core import turn_scheduler, wakeup_service
 
         row = await wakeup_service.schedule(
             session_id=session_id,
@@ -2095,6 +2097,7 @@ def create_builtin_tools_server(
             reason=reason or None,
             model=model,
             source="schedule_wakeup",
+            **await asyncio.to_thread(turn_scheduler.armed_run, session_id, model, provider_id),
         )
         result = {
             "scheduled": True,

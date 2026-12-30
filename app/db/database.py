@@ -1638,6 +1638,13 @@ def _run_column_migrations(cursor: Any) -> None:
         cursor.execute("ALTER TABLE pending_wakeups ADD COLUMN stop_seq BIGINT")
         cursor.execute("UPDATE pending_wakeups SET stop_seq = 0")
         migrations_applied.append("pending_wakeups.stop_seq")
+    # Whether the owner asked for the work that armed the wake, in an API key's
+    # chat, and the settings of that work there. NULL on every pre-existing row:
+    # the chat's key, with the row's model. No version bump.
+    for column, definition in (("owner_asked", "BOOLEAN"), ("overrides", "JSONB")):
+        if not column_exists(cursor, "pending_wakeups", column):
+            cursor.execute(f"ALTER TABLE pending_wakeups ADD COLUMN {column} {definition}")
+            migrations_applied.append(f"pending_wakeups.{column}")
 
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_pending_wakeups_instance "
@@ -2663,6 +2670,12 @@ def _run_column_migrations(cursor: Any) -> None:
             cursor.execute(f"ALTER TABLE api_users ADD COLUMN {_col} TEXT")
             migrations_applied.append(f"api_users.{_col}")
 
+    # When the owner deleted the key (``api_users.delete_api_user``). NULL on
+    # every pre-existing row. Additive, no index, no SCHEMA_VERSION bump.
+    if table_exists(cursor, "api_users") and not column_exists(cursor, "api_users", "removed_at"):
+        cursor.execute("ALTER TABLE api_users ADD COLUMN removed_at TIMESTAMP WITH TIME ZONE")
+        migrations_applied.append("api_users.removed_at")
+
     # Retired agent colour column (the removed avatar feature): nothing reads or
     # writes it, but it stays so upgraded and fresh schemas match and older
     # peers' values survive. Additive/nullable, no SCHEMA_VERSION bump.
@@ -2752,7 +2765,8 @@ def _run_column_migrations(cursor: Any) -> None:
                                ("resume_exported", "BOOLEAN NOT NULL DEFAULT FALSE"),
                                ("wakes_superseded", "BOOLEAN NOT NULL DEFAULT FALSE"),
                                ("stop_seq", "BIGINT"),
-                               ("resume_attempted", "BOOLEAN NOT NULL DEFAULT FALSE")):
+                               ("resume_attempted", "BOOLEAN NOT NULL DEFAULT FALSE"),
+                               ("owner_asked", "BOOLEAN"), ("superseded_by", "JSONB")):
         if not column_exists(cursor, "session_moves", column):
             cursor.execute(f"ALTER TABLE session_moves ADD COLUMN {column} {definition}")
             migrations_applied.append(f"session_moves.{column}")
@@ -2845,6 +2859,31 @@ def _run_column_migrations(cursor: Any) -> None:
         if backfilled is not None:
             migrations_applied.append(f"sessions.is_worker_backfill({backfilled} rows)")
 
+    # The owner's own permission mode and Away mode in an API key's chat
+    # (app/db/sessions.settings_for). NULL on a pre-existing row, whose stored
+    # settings count as the key's, except that the owner keeps a stored mode
+    # stricter than the agent's own. Additive, no index, no SCHEMA_VERSION
+    # bump (the migrations fingerprint covers this block). Reads is_worker.
+    # owner_worker marks a worker the owner started there, from its launch only;
+    # worker_launch is what one of the key's was started with.
+    for column, kind in (("owner_permission_mode", "TEXT"), ("owner_away_mode", "BOOLEAN"),
+                         ("owner_worker", "BOOLEAN"), ("worker_launch", "JSONB")):
+        if table_exists(cursor, "sessions") and not column_exists(cursor, "sessions", column):
+            cursor.execute(f"ALTER TABLE sessions ADD COLUMN {column} {kind}")
+            migrations_applied.append(f"sessions.{column}")
+            if column == "owner_permission_mode":
+                from app.db.sessions import keep_owner_permission_mode
+                keep_owner_permission_mode(cursor)
+            if column == "worker_launch" and table_exists(cursor, "turns"):
+                # From here on such a worker has one agent (app/core/api_user_scope.worker_run).
+                from app.core.api_user_scope import session_api_user_id
+                cursor.execute("SELECT * FROM sessions WHERE is_worker AND profile_id IS NOT NULL "
+                               "AND id IN (SELECT session_id FROM turns WHERE state = 'queued')")
+                for worker in cursor.fetchall():
+                    if session_api_user_id(worker, cursor):
+                        cursor.execute("UPDATE turns SET profile_id = %s WHERE session_id = %s AND state = 'queued'",
+                                       (worker["profile_id"], worker["id"]))
+
     # Scrub media endpoints out of every provider's curated chat roster.
     #
     # Filtering the fetch route alone would not help an existing install: the
@@ -2930,7 +2969,9 @@ def _run_column_migrations(cursor: Any) -> None:
     for column, definition in (("remote_stop_scope", "JSONB"), ("turn_order_write_nonce", "TEXT"),
                                ("turn_order_invalid_through", "BIGINT NOT NULL DEFAULT -1"),
                                # A shutdown-stopped task owes its parent one note.
-                               ("restart_note_owed", "BOOLEAN NOT NULL DEFAULT FALSE")):
+                               ("restart_note_owed", "BOOLEAN NOT NULL DEFAULT FALSE"),
+                               # The owner asked for it, in an API key's chat.
+                               ("owner_asked", "BOOLEAN")):
         if not column_exists(cursor, "background_tasks", column):
             cursor.execute(f"ALTER TABLE background_tasks ADD COLUMN {column} {definition}")
             migrations_applied.append(f"background_tasks.{column}")

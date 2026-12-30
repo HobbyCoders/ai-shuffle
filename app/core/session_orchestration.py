@@ -12,6 +12,7 @@ import logging
 import re
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from app.core import api_user_scope
 from fluid.context.peer import format_peer_message
 from fluid.tools.hardening import defang_harness_markers
 from fluid.tools.registry import ToolOutcome
@@ -567,12 +568,16 @@ async def handle_peer_listing(body, from_device):
 
 def _context(session_id, *, allow_empty=False, _conn=None):
     from app.core import turn_scheduler
+    from app.core.provider import session_admission
     from app.db import sessions, turns
     # A new user/peer turn can be running while an older turn remains parked.
     # Its ancestry and permissions take precedence over the parked context.
     db_args = {"_conn": _conn} if _conn is not None else {}
     context = (turns.get_live_turn(session_id, **db_args)
                or turn_scheduler._latest_context_turn(session_id, **db_args))
+    if not allow_empty and session_admission.keys_run(session_id):  # Which may have no turn of its own.
+        context = turn_scheduler.requester_context(session_id, False, context)[0]
+        context = context if context.get("id") else None
     if not context and allow_empty:
         row = sessions.get_session(session_id)
         return {"id": None, "payload": {}, "worktree_id": row.get("worktree_id"),
@@ -1051,7 +1056,7 @@ def _remote_session_id(command_id):
     return str(uuid5(NAMESPACE_URL, "ai-shuffle:" + command_id))
 
 
-def _started_permission_mode(sender, overrides):
+def _started_permission_mode(sender, overrides, *, for_owner):
     """The permission binding a chat started by ``sender`` is created with.
 
     The sender's CURRENT binding, never the permission mode copied onto its
@@ -1068,8 +1073,13 @@ def _started_permission_mode(sender, overrides):
     itself cannot run in (its agent's Accept Edits runs the chat on Ask).
     StartSession takes no permission argument; the owner can change the
     child afterwards.
+
+    In an API key's chat the mode is that of whoever asked (``for_owner``).
     """
     from app.core.session_modes import permission_ceiling, session_mode_of, turn_permission_mode
+    from app.db.sessions import settings_for
+
+    sender = settings_for(sender, owner=for_owner)
 
     ceiling = permission_ceiling({"_permission_ceiling": (overrides or {}).get("_permission_ceiling")},
                                  {**sender, "is_worker": False})
@@ -1831,7 +1841,7 @@ def _started_chat_run(sender, overrides, *, plan=None, payload=None, explicit_ef
     return run, overrides
 
 
-def _create_started_chat(conn, sender, *, new_id, title, run, overrides, started_mode, checkout,
+def _create_started_chat(conn, sender, *, new_id, title, run, overrides, started_mode, for_owner, checkout,
                          principal, workspace, mode, note=None):
     """The new chat's row with ``run`` (:func:`_started_chat_run`), inheriting
     ``sender``'s agent and permission binding.
@@ -1854,7 +1864,10 @@ def _create_started_chat(conn, sender, *, new_id, title, run, overrides, started
         api_user_id=sender.get("api_user_id"), is_active=True,
         provider_id=run["provider_id"], derive_provider_from_profile=False,
         model=run["model"], effort=run["effort"],
-        permission_mode=started_mode,
+        # As for a Task worker: what the owner started keeps the owner's mode,
+        # and a key's own messages to it start on Ask.
+        permission_mode="default" if for_owner and sender.get("api_user_id") else started_mode,
+        owner_permission_mode=started_mode if for_owner else None,
         context_window=run["context_window"], fast=run["fast"], speed=run["speed"],
         mode=mode, _conn=conn, _self_device_id=run["self_device_id"], **workspace,
     )
@@ -1989,7 +2002,22 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
     # Never retry a rejected peer's work by waking it through a different tool.
     terminal = turn_scheduler._turn_terminal_payload(target["id"], target_context["id"])
     errors = str(terminal.get("errors") or "").casefold()
-    payload = turn_scheduler._context_payload(target_context)
+    asked = (api_user_scope.message_asked if action == "start" else api_user_scope.peer_stamp)(
+        target["id"], sender_id)
+    # In a key's chat the message goes on with settings of its own requester.
+    inherited, agent = target_context, None
+    if action != "start" and target.get("api_user_id") and target_context["id"]:
+        inherited, _ = turn_scheduler.requester_context(
+            target["id"], asked.get(api_user_scope.OWNER_ASKED_KEY) is True, target_context)
+        agent = inherited.get("profile_id")
+    refusal = None
+    if action != "start":
+        refusal = api_user_scope.message_refusal(target["id"], sender_id, lambda: agent)
+    elif target.get("api_user_id") and not asked:
+        refusal = api_user_scope.worker_refusal(target["api_user_id"], target["profile_id"])
+    if refusal:
+        raise PermissionError(refusal)
+    payload = turn_scheduler._context_payload(inherited)
     # Keep transport attribution from the RECEIVER, never the sender.
     payload.update(orchestration_root=root_id, orchestration_depth=depth + 1,
                    orchestration_sender=sender_id, orchestration_fingerprint=fingerprint,
@@ -2003,10 +2031,12 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
         payload["orchestration_remote_origin"] = remote_origin
     if target.get("api_user_id"):
         payload["api_user_id"] = target["api_user_id"]
+    payload.update(asked)
     prompt = _peer_prompt(sender_id, defang_harness_markers(text))
-    overrides = target_context.get("overrides") or {}
+    overrides = inherited.get("overrides") or {}
     # Read before the chain lock below: it may look up the sender's agent.
-    started_mode = _started_permission_mode(sender, overrides) if action == "start" else None
+    for_owner = payload.get(api_user_scope.OWNER_ASKED_KEY) is True
+    started_mode = _started_permission_mode(sender, overrides, for_owner=for_owner) if action == "start" else None
     if handoff_task is not None:
         started_mode = task_handoff.ASK
         overrides = {key: value for key, value in overrides.items() if key != "permission_mode"}
@@ -2114,7 +2144,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
                 workspace["project_v2_id"] = project_v2_id
             target, overrides = _create_started_chat(
                 conn, sender, new_id=new_id, title=_text(data, "title", 160), run=run,
-                overrides=overrides, started_mode=started_mode, checkout=checkout,
+                overrides=overrides, started_mode=started_mode, for_owner=for_owner, checkout=checkout,
                 principal=principals[sender_id], workspace=workspace,
                 mode=None if placement is not None else sender.get("mode"),
                 note=_checkout_note(checkout) if checkout is not None else None)
@@ -2126,7 +2156,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
                 unused.kept = True
         turn = turns.enqueue_turn(
             target["id"], "agent_message", prompt=prompt,
-            profile_id=target["profile_id"], project_id=target.get("project_id"),
+            profile_id=agent or target["profile_id"], project_id=target.get("project_id"),
             worktree_id=None if placement is not None or checkout is not None else (
                 target_context.get("worktree_id") or target.get("worktree_id")),
             overrides=overrides, payload={**payload, **_stand_in(context, root_id)}, command_id=command_id,

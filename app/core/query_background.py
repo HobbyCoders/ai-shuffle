@@ -26,7 +26,7 @@ from app.core.session_title import derive_session_title
 from app.core.provider import session_admission
 from app.core.provider.session_admission import Lease
 from app.core.session_pool import (
-    SessionState, get_session_pool, is_mid_turn, is_subprocess_alive, retire_if_replaced,
+    SessionState, get_session_pool, is_mid_turn, is_subprocess_alive, retire_if_replaced, run_engine_for_key,
     requires_reconnect,
     reconnect_option_names,
 )
@@ -339,12 +339,13 @@ async def _run_background_query_impl(
                             logger.debug(f"[Background] Updated permission_mode to {new_perm_mode} for reused session {session_id}")
                         except Exception as e:
                             from fluid.engine.acp.loop import AcpModeRejected
-                            if isinstance(e, AcpModeRejected):
+                            if isinstance(e, AcpModeRejected) or state.callback_refs.get("for_owner"):
                                 # The agent kept its mode: never run the turn
                                 # while the app shows another (its message says why).
                                 raise
                             logger.warning(f"[Background] Failed to set permission_mode on reused session {session_id}: {e}")
 
+                run_engine_for_key(state, options)
                 logger.info(f"[Background] Reusing pooled client for session {session_id}")
             except BaseException:
                 state.is_streaming = False
@@ -837,6 +838,10 @@ async def _start_background_turn(
             raise archive_guard.SessionArchived(session_id)
         resume_id = session.get("sdk_session_id")
         logger.debug(f"Resuming session {session_id} with SDK session {resume_id}")
+        from app.core import turn_manager
+
+        # Nothing refuses the request after this.
+        await turn_manager.take_worker_agent(session, profile_id)
     else:
         title = derive_session_title(
             prompt, max_chars=50, word_boundary=False
@@ -864,6 +869,7 @@ async def _start_background_turn(
             from app.api.sessions_permissions import _announce_run_settings, settings_lock
             from app.core.model_speed import stored_pair
             from app.core.turn_manager import _to_the_end
+            from app.db.sessions import SENT_BY_OWNER
 
             # Saved and announced under the chat's settings lock, as a send's pick is.
             async with settings_lock(session_id):
@@ -874,6 +880,7 @@ async def _start_background_turn(
                     model=overrides.get("model"),
                     effort=overrides.get("effort"),
                     permission_mode=overrides.get("permission_mode"),
+                    set_by=None if api_user_id else SENT_BY_OWNER,
                     fast=overrides.get("fast"),
                     speed=overrides.get("speed"),
                     workspace_project_ids=overrides.get("workspace_project_ids"),
@@ -901,6 +908,7 @@ async def _start_background_turn(
                 f"[Background] run-binding persist failed for session {session_id}"
             )
 
+    lease.overrides = dict(overrides or {})
     # Generate a message ID for the API response contract (clients key the
     # in-flight turn on it; the runner itself does not consume it).
     assistant_msg_id = f"streaming-{session_id}-{datetime.now(timezone.utc).timestamp()}"

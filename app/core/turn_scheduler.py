@@ -57,6 +57,7 @@ Installed at boot by ``app.core.startup.install_v2_turns_wiring``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -71,6 +72,7 @@ from weakref import WeakValueDictionary
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 from uuid import uuid4
 
+from app.core import api_user_scope
 from app.db import session_event_store, turns as turns_db
 from app.db.base import background_database_work, get_brief_db, get_db, limit_statements, parse_jsonb
 
@@ -240,7 +242,9 @@ def _continuation_verdict(session_id: str, row: Dict[str, Any]) -> str:
     return "emergency"
 
 
-def _latest_context_turn(session_id: str, *, _conn=None) -> Optional[Dict[str, Any]]:
+def _latest_context_turn(
+    session_id: str, *, match: Optional[Callable[[Dict[str, Any]], bool]] = None, _conn=None,
+) -> Optional[Dict[str, Any]]:
     """The turn whose context an unpark wake inherits, in preference order:
 
     1. the most recent ``parked`` turn — the one whose background work just
@@ -253,32 +257,110 @@ def _latest_context_turn(session_id: str, *, _conn=None) -> Optional[Dict[str, A
     4. a queued initial worker turn — host setup can finish before that turn
        is claimed, but its full dispatch restrictions must still be inherited.
 
-    ``None`` when the session has no usable turns at all.
+    ``match`` looks only among the turns it accepts. ``None`` when the session
+    has no such turn at all.
     """
     with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
         cursor = conn.cursor()
-        row = None
         for state_clause in (
             "state='parked'",
             "state IN ('running','draining','interrupting')",
             "state IN ('completed','aborted')",
             "state='queued' AND source='provider_agent'",
         ):
-            cursor.execute(
-                "SELECT * FROM turns WHERE session_id=%s AND " + state_clause + " "
-                # Neither a steered row nor a held progress note (#960) ran.
-                "AND COALESCE(stop_reason, '') NOT IN ('steered', 'held_progress') "
-                # A crash-recovered query has no observed completion time.
-                # Its original start is context evidence, not its replay time.
-                "ORDER BY COALESCE(ended_at, started_at) DESC NULLS LAST, "
-                "ended_at DESC NULLS LAST, position DESC, created_at DESC, id DESC "
-                "LIMIT 1",
-                (session_id,),
-            )
-            row = cursor.fetchone()
-            if row is not None:
-                break
-    return turns_db._row(row)
+            limit, offset = (20 if match else 1), 0
+            while True:
+                cursor.execute(
+                    "SELECT * FROM turns WHERE session_id=%s AND " + state_clause + " "
+                    # Neither a steered row nor a held progress note (#960) ran.
+                    "AND COALESCE(stop_reason, '') NOT IN ('steered', 'held_progress') "
+                    # A crash-recovered query has no observed completion time.
+                    # Its original start is context evidence, not its replay time.
+                    "ORDER BY COALESCE(ended_at, started_at) DESC NULLS LAST, "
+                    "ended_at DESC NULLS LAST, position DESC, created_at DESC, id DESC "
+                    "LIMIT %s OFFSET %s",
+                    (session_id, limit, offset),
+                )
+                rows = [turns_db._row(row) for row in cursor.fetchall()]
+                for row in rows:
+                    if match is None or match(row):
+                        return row
+                if len(rows) < limit or match is None:
+                    break
+                offset += limit
+    return None
+
+
+def _asked_for(turn: Dict[str, Any]) -> bool:
+    return api_user_scope.owner_asked(turn.get("payload") or {}, turn.get("source"))
+
+
+def requester_context(
+    session_id: str, asked: bool, context: Optional[Dict[str, Any]] = None,
+) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """``(context, session row)``: the turn whose agent, model and settings a
+    follow-up goes on with, as :func:`_latest_context_turn` finds it unless the
+    caller read ``context`` already.
+
+    In an API key's chat only a turn of the follow-up's own requester counts
+    (``asked``: whether the owner asked for it). One with no turn there gets the
+    chat's own agent, and the limits on the last turn still hold. A worker has one
+    requester (``api_user_scope.worker_side``), so its last turn is always the
+    right one. The row is None when it was not read.
+
+    The turn is one value: whoever queues or stores the follow-up passes on all of
+    it (:func:`follow_up_run`), never one field of it beside another turn's.
+    Blocking."""
+    if context is None:
+        context = _latest_context_turn(session_id)
+    if not context or _asked_for(context) == asked:
+        return context or {}, None
+    from app.db import sessions as sessions_db
+
+    row = sessions_db.get_session(session_id) or {}
+    if row.get("is_worker") or not api_user_scope.session_api_user_id(row):
+        return context, row
+    own = _latest_context_turn(session_id, match=lambda turn: _asked_for(turn) == asked)
+    if own:
+        return own, row
+    ceiling = (context.get("overrides") or {}).get("_permission_ceiling")
+    chain = {key: value for key, value in (context.get("payload") or {}).items() if key.startswith("orchestration_")}
+    return {**{key: row.get(key) for key in ("profile_id", "project_id", "worktree_id")}, "payload": chain,
+            "overrides": {"_permission_ceiling": ceiling} if ceiling else {}}, row
+
+
+def follow_up_run(session: Dict[str, Any], asked: bool, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The agent a follow-up in the chat ``session`` runs as, as turn arguments:
+    the chat's. In an API key's chat, the agent and all the settings of
+    :func:`requester_context` (or of ``context``, the turn it goes on with), which
+    a timer stores as they are. Blocking."""
+    if not api_user_scope.session_api_user_id(session):
+        return {"profile_id": session.get("profile_id")}
+    if context is None:
+        context, _ = requester_context(session["id"], asked)
+    return {"profile_id": context.get("profile_id") or session.get("profile_id"),
+            "overrides": dict(context.get("overrides") or {})}
+
+
+def armed_run(session_id: str, model: Optional[str], provider_id: Optional[str]) -> Dict[str, Any]:
+    """Who asked for a timer the running turn sets, and in an API key's chat the
+    settings of that turn, on the ``model`` it really runs. Blocking."""
+    from app.db import sessions as sessions_db
+
+    session = sessions_db.get_session(session_id) or {}
+    if not api_user_scope.session_api_user_id(session):
+        return {"owner_asked": False}
+    from app.core.provider import session_admission
+
+    asked = api_user_scope.owner_asks(session_id, session)
+    # A run past the turn queue has no turn of its own until it ends, so its
+    # lease holds its settings; an earlier turn's are another request's.
+    running = session_admission.run_overrides(session_id)
+    context = ({"overrides": running} if running is not None else
+               requester_context(session_id, asked, turns_db.get_live_turn(session_id))[0])
+    settings = {key: value for key, value in (context.get("overrides") or {}).items() if key != "provider"}
+    return {"owner_asked": asked, "overrides": {
+        **settings, **({"model": model} if model else {}), **({"provider": provider_id} if provider_id else {})}}
 
 
 def _context_payload(turn: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -322,7 +404,9 @@ def kick(session_id: str) -> None:
             "turn_scheduler: no running loop — kick dropped for %s", session_id,
         )
         return
-    task = loop.create_task(_kick_impl(session_id))
+    # A turn never inherits the context of what kicked it: a Swarm step, a tool
+    # call or a request in another chat.
+    task = loop.create_task(_kick_impl(session_id), context=contextvars.Context())
     _kick_tasks.add(task)
     task.add_done_callback(_kick_done)
 
@@ -1018,6 +1102,7 @@ async def _maybe_auto_continue(
 
     payload = {
         **_context_payload(settled),
+        **api_user_scope.follow_up(settled),
         "compact_first": True,
         compact_continue.PAYLOAD_KEY: {
             "interrupted_turn_id": settled.get("id"), "generation": number, "attempt": 1,
@@ -1207,15 +1292,24 @@ def _enqueue(session_id: str, source: str, **kwargs: Any) -> Dict[str, Any]:
 # on_task_terminal — policy (4) unpark
 # ---------------------------------------------------------------------------
 
-def _queued_unpark_turn(session_id: str) -> Optional[Dict[str, Any]]:
+def _frames_owners(frames: List[Dict[str, Any]]) -> bool:
+    """Whether the owner asked for the work ``frames`` report, in an API key's
+    chat (``api_user_scope.mark_frames``). False in every other chat."""
+    return api_user_scope.owner_asked({"pending_frames": frames}, "unpark")
+
+
+def _queued_unpark_turn(session_id: str, owners: bool = False) -> Optional[Dict[str, Any]]:
     """The session's front-most still-``queued`` ``source=unpark`` wake, if any
     (there is at most one by construction — near-simultaneous completions batch
-    into it). PUMP wakes (``source=unpark_pump``) are deliberately excluded — the
+    into it; in an API key's chat, one for the key's work and one for the
+    owner's, and ``owners`` says which). PUMP wakes (``source=unpark_pump``) are deliberately excluded — the
     own lane never merges into a pump turn and vice-versa. So is one a Stop is
     still settling: it is removed with everything merged into it."""
     for turn in turns_db.get_queued_turns(session_id, skip_stopped=True):
         if turn.get("source") == "unpark":
-            return turn
+            payload = turn.get("payload") or {}
+            if not payload.get("api_user_id") or api_user_scope.owner_asked(payload, "unpark") == owners:
+                return turn
     return None
 
 
@@ -1444,6 +1538,8 @@ _RELEASED_PEER_HEADER = (
 
 #: The id line in front of each held message, with the sending session when
 #: it is known (:func:`release_held_progress_from`). Stripped when rendered.
+#: The id ends with the length of the message, so nothing in a message's own
+#: text is ever read as such a line (:func:`_held_entries`).
 _HELD_MARK_RE = re.compile(
     r"^\[held-peer-message ([A-Za-z0-9_-]+)(?: sender=([A-Za-z0-9_.:-]+))?\]$", re.M,
 )
@@ -1459,21 +1555,54 @@ _DELIVERED_HELD_CAP = 512
 _delivered_held: Dict[str, Dict[str, None]] = {}
 
 
-def _held_entry(prompt: str, *, key: Optional[str] = None, sender: Optional[str] = None) -> str:
+#: Ends the id of a held message sent in work the owner asked for.
+_HELD_OWNER_SUFFIX = "-owner"
+_HELD_LENGTH_RE = re.compile(r"-n(\d{1,9})(-owner)?\Z")
+_HELD_ENDINGS_RE = re.compile(r"(?:-n\d{1,9}|-owner)+\Z")
+
+
+def _held_entry(prompt: str, *, key: Optional[str] = None, sender: Optional[str] = None,
+                owner_asked: bool = False) -> str:
     """One formatted peer message, tagged with an id (fresh unless given) and
-    its sending session when that is a plain id."""
+    its sending session when that is a plain id. The id also says whether the
+    owner asked for the work it came from, so a merge or a move keeps it."""
     tag = f" sender={sender}" if sender and _SENDER_RE.match(sender) else ""
-    return f"[held-peer-message {key or 'hp_' + uuid4().hex}{tag}]\n{prompt.strip()}"
+    key = (key or "hp_" + uuid4().hex) + (_HELD_OWNER_SUFFIX if owner_asked else "")
+    return _join_entries([(key + tag, prompt.strip())])
+
+
+def _held_asked(held: Optional[str]) -> Dict[str, Any]:
+    """Who asked, on a wake whose only content is ``held``: the owner, when
+    every message in it came from work they asked for."""
+    keys = [key.partition(" ")[0] for key in _held_ids(held)]
+    owners = bool(keys) and all(key.endswith(_HELD_OWNER_SUFFIX) for key in keys)
+    return {api_user_scope.OWNER_ASKED_KEY: True} if owners else {}
 
 
 def _held_entries(held: Optional[str]) -> List[tuple]:
     """``(id, text)`` for each message in ``held``, oldest first, duplicates
     dropped. The id keeps its ``sender=`` tag, so a rejoin carries it. Text
-    written before ids existed becomes one entry keyed by its hash."""
-    held = held or ""
-    marks = list(_HELD_MARK_RE.finditer(held))
+    written before ids existed becomes one entry keyed by its hash.
+
+    A message ends where its length says. From the first one without a length
+    (held before lengths existed) on, id lines are only looked for, and none of
+    those messages counts as the owner's."""
+    held = (held or "").strip()
     out: List[tuple] = []
     seen: Set[str] = set()
+    while mark := _HELD_MARK_RE.match(held):
+        length = _HELD_LENGTH_RE.search(mark.group(1))
+        end = mark.end() + 1 + int(length.group(1)) if length else 0
+        if not length or end > len(held) or held[end:end + 2] not in ("", "\n\n"):
+            break
+        key = (mark.group(1)[:length.start()] + (length.group(2) or "")
+               + (f" sender={mark.group(2)}" if mark.group(2) else ""))
+        text = held[mark.end() + 1:end]
+        if text and key not in seen:
+            seen.add(key)
+            out.append((key, text))
+        held = held[end:].strip()
+    marks = list(_HELD_MARK_RE.finditer(held))
     lead = (held[:marks[0].start()] if marks else held).strip()
     if lead:
         key = "legacy-" + hashlib.sha1(lead.encode("utf-8")).hexdigest()[:16]
@@ -1482,7 +1611,8 @@ def _held_entries(held: Optional[str]) -> List[tuple]:
     for i, mark in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(held)
         text = held[mark.end():end].strip()
-        key = mark.group(1) + (f" sender={mark.group(2)}" if mark.group(2) else "")
+        key = (_HELD_ENDINGS_RE.sub("", mark.group(1))
+               + (f" sender={mark.group(2)}" if mark.group(2) else ""))
         if text and key not in seen:
             seen.add(key)
             out.append((key, text))
@@ -1490,7 +1620,20 @@ def _held_entries(held: Optional[str]) -> List[tuple]:
 
 
 def _join_entries(entries: List[tuple]) -> str:
-    return "\n\n".join(f"[held-peer-message {key}]\n{text}" for key, text in entries)
+    parts = []
+    for key, text in entries:
+        # An older worker knows no lengths, and looks for id lines in the text.
+        text = _HELD_MARK_RE.sub(r"> \g<0>", text)
+        name, space, sender = key.partition(" ")
+        owner = _HELD_OWNER_SUFFIX if name.endswith(_HELD_OWNER_SUFFIX) else ""
+        parts.append(f"[held-peer-message {name.removesuffix(owner)}-n{len(text)}{owner}{space}{sender}]\n{text}")
+    return "\n\n".join(parts)
+
+
+def measured_held(held: Optional[str]) -> str:
+    """``held`` with a length on every message, so one stored before lengths were
+    says nothing about a message joined after it."""
+    return _join_entries(_held_entries(held))
 
 
 def _held_ids(held: Optional[str]) -> List[str]:
@@ -1554,7 +1697,7 @@ def _held_peer_block(held: str, *, promoted: bool = False, released: bool = Fals
 
 
 def _join_held(*parts: Optional[str]) -> str:
-    return "\n\n".join(p.strip() for p in parts if p and p.strip())
+    return "\n\n".join(p for p in map(measured_held, parts) if p)
 
 
 def _unpark_prompt(frames: List[Dict[str, Any]], payload: Dict[str, Any]) -> str:
@@ -1578,7 +1721,7 @@ def _allowed_held(session_id: str, held: str) -> str:
         return held
     allowed = []
     for key, text in _held_entries(held):
-        turn_id = key.partition(" ")[0].removeprefix("hp_")
+        turn_id = key.partition(" ")[0].removeprefix("hp_").removesuffix(_HELD_OWNER_SUFFIX)
         row = turns_db.get_turn(turn_id)
         if (row and row["session_id"] == session_id and row.get("stop_reason") == HELD_PROGRESS_STOP_REASON
                 and (row.get("payload") or {}).get("task_peer_sender") and row["prompt"].strip() == text):
@@ -1616,12 +1759,13 @@ def _check_carried_notes(turn_id: str) -> Optional[Dict[str, Any]]:
     return turns_db.update_queued_turn_prompt(turn_id, prompt, payload)
 
 
-async def _take_held(session_id: str) -> Optional[str]:
+async def _take_held(session_id: str, owners: Optional[bool] = None) -> Optional[str]:
     """Remove the session's held messages from the durable store and return
     them, oldest first. Three answers: the messages taken; "" when there is
     nothing to deliver (none held, all delivered already, or refused); None
     when it could not decide, with NOTHING taken. Messages already delivered
     to the session are dropped. Caller holds the terminal lock.
+    ``owners`` as in :func:`_take_held_peer_messages`.
 
     Decides first, takes second (:func:`held_delivery_refusal`): with nothing
     held nothing is read beyond the store (main's own reads, which raise as
@@ -1635,6 +1779,8 @@ async def _take_held(session_id: str) -> Optional[str]:
     if not await asyncio.to_thread(
             wakeups_db.session_has_pending, session_id, wakeup_service.HELD_PEER_SOURCE):
         return ""
+    if await asyncio.to_thread(api_user_scope.held_notes_wait, session_id):
+        return ""
     try:
         refusal = await held_delivery_refusal(session_id)
     except Exception:  # noqa: BLE001 — inconclusive: take nothing, they stay held
@@ -1645,6 +1791,7 @@ async def _take_held(session_id: str) -> Optional[str]:
         return None
     rows = await wakeup_service.take_session_wakeups(
         session_id, wakeup_service.HELD_PEER_SOURCE,
+        *([lambda text: _split_held(text, owners)] if owners is not None else []),
     )
     held = _undelivered(session_id, _join_held(*(row.get("prompt") for row in rows)))
     if held:
@@ -1659,15 +1806,32 @@ async def _take_held(session_id: str) -> Optional[str]:
     return held
 
 
-async def _take_held_peer_messages(session_id: str) -> str:
+def _held_by_requester(held: str) -> Dict[bool, str]:
+    """``held`` as the messages from work the owner asked for (True), and the rest."""
+    parts: Dict[bool, List[tuple]] = {False: [], True: []}
+    for key, text in _held_entries(held):
+        parts[key.partition(" ")[0].endswith(_HELD_OWNER_SUFFIX)].append((key, text))
+    return {owners: _join_entries(entries) for owners, entries in parts.items()}
+
+
+def _split_held(held: str, owners: bool) -> tuple:
+    """``held`` as the messages for a turn of one requester, and the other's."""
+    parts = _held_by_requester(held)
+    return parts[owners], parts[not owners]
+
+
+async def _take_held_peer_messages(session_id: str, owners: Optional[bool] = None) -> str:
     """:func:`_take_held` for a delivery point that has a later one: a take
     that cannot decide leaves the messages held and returns "", and the turn
     they would have ridden runs without them. Its callers are the fold at a
     turn start, an urgent message's wake and an unpark wake (each starts a
     turn whose own fold takes them again) and a steer into a live turn (the
     receiver's next turn takes them). The terminal release has no later one
-    and uses :func:`_take_held` itself (:func:`_release_held_to`)."""
-    return await _take_held(session_id) or ""
+    and uses :func:`_take_held` itself (:func:`_release_held_to`).
+
+    ``owners``: whose turn it is, in an API key's chat. Messages from the
+    other's work stay held for a turn of theirs."""
+    return await _take_held(session_id, owners) or ""
 
 
 async def held_delivery_refusal(session_id: str) -> Optional[str]:
@@ -1728,7 +1892,7 @@ async def _tell_refused_sender(sender: str, receiver: str, refusal: str) -> None
 async def _hold_in_queued_unpark(session_id: str, held: str) -> Optional[Dict[str, Any]]:
     """Add ``held`` to a queued, not yet started unpark wake. None when there
     is none or it started before the guarded update."""
-    existing = await asyncio.to_thread(_queued_unpark_turn, session_id)
+    existing = await asyncio.to_thread(_queued_unpark_turn, session_id, bool(_held_asked(held)))
     if existing is None:
         return None
     payload = dict(existing.get("payload") or {})
@@ -1832,6 +1996,22 @@ async def promote_held_peer_messages(
         held = await asyncio.to_thread(_allowed_held, session_id, held)
     if not held.strip():
         return None
+    parts = _held_by_requester(held)
+    if all(parts.values()):  # Each requester's messages wake the chat for them.
+        ids = []
+        for part in parts.values():
+            try:
+                ids.append(await promote_held_peer_messages(
+                    session_id, part, released=released, wake_stop_seq=wake_stop_seq))
+            except Exception:  # noqa: BLE001 — the other's messages still go
+                logger.warning("turn_scheduler: promoting held messages for %s failed", session_id, exc_info=True)
+                ids.append(None)
+        if not any(ids):
+            return None  # The caller puts all of them back.
+        for turn_id, part in zip(ids, parts.values()):
+            if not turn_id:
+                _restore_held_peer_messages(session_id, part)
+        return ids[0] or ids[1]
     async with _terminal_delivery_lock(session_id):
         # A timer's older text must not taint a newer queued wake. Keep that
         # claimed wake's own arm boundary through a separate durable admission.
@@ -1842,7 +2022,7 @@ async def promote_held_peer_messages(
         turn = await _enqueue_context_wake(
             session_id, "promotion", [], [],
             _held_peer_block(held, promoted=not released, released=released),
-            extra_payload={"held_peer_messages": held,
+            extra_payload={"held_peer_messages": held, **_held_asked(held),
                            **({"wake_stop_seq": wake_stop_seq} if wake_stop_seq is not None else {})},
         )
     if turn.get("id"):
@@ -1882,7 +2062,8 @@ def _move_progress_rows(session_id: str, rows: List[Dict[str, Any]]) -> List[str
             continue
         payload = row.get("payload") or {}
         sender = payload.get("task_peer_sender") or payload.get("orchestration_sender")
-        entry = _held_entry(row.get("prompt") or "", key=f"hp_{row['id']}", sender=sender)
+        entry = _held_entry(row.get("prompt") or "", key=f"hp_{row['id']}", sender=sender,
+                            owner_asked=api_user_scope.owner_asked(payload, row.get("source")))
         with transaction() as conn:
             if turns_db.remove_queued_turn(
                 row["id"], HELD_PROGRESS_STOP_REASON, _conn=conn,
@@ -2099,9 +2280,10 @@ async def _held_release_retry_loop(receiver: str) -> None:
 
 
 async def fold_held_peer_messages_for_turn(
-    session_id: str, turn: Dict[str, Any],
+    session_id: str, turn: Dict[str, Any], *, owners: Optional[bool] = None,
 ) -> str:
-    """Take the held peer messages a starting turn must carry.
+    """Take the held peer messages a starting turn must carry
+    (``owners`` as in :func:`_take_held_peer_messages`).
 
     Called by the pump as ``turn`` starts, whatever its source. Messages the
     turn already carries in ``payload.held_peer_messages`` (an unpark,
@@ -2114,7 +2296,7 @@ async def fold_held_peer_messages_for_turn(
     carried = _held_ids(((turn or {}).get("payload") or {}).get("held_peer_messages"))
     _mark_held_delivered(session_id, carried)
     async with _terminal_delivery_lock(session_id):
-        taken = await _take_held_peer_messages(session_id)
+        taken = await _take_held_peer_messages(session_id, owners)
     fresh = _undelivered(session_id, taken, set(carried))
     _mark_held_delivered(session_id, _held_ids(fresh))
     if fresh:
@@ -2289,6 +2471,10 @@ async def _on_agent_message_locked(
         {**(continuation_payload or {}), "agent_message_reply_to": reply_to}
         if reply_to else None
     )
+    # What goes on with a worker's own earlier work is no request of its own.
+    asked = await asyncio.to_thread(
+        api_user_scope.peer_stamp if continuation_payload is None else api_user_scope.message_asked,
+        session_id, sender)
     if not reply_to:
         if await _user_stopped(session_id):
             return None
@@ -2296,7 +2482,8 @@ async def _on_agent_message_locked(
             # Compatibility with messages held before immediate peer wakes:
             # carry those legacy rows whole, ahead of the newest message.
             async with _terminal_delivery_lock(session_id):
-                earlier = await _take_held_peer_messages(session_id)
+                earlier = await _take_held_peer_messages(
+                    session_id, asked.get(api_user_scope.OWNER_ASKED_KEY) is True)
             if earlier:
                 prompt = f"{_held_peer_block(earlier)}\n\n{prompt}"
                 extra_payload = {"held_peer_messages": earlier}
@@ -2311,7 +2498,13 @@ async def _on_agent_message_locked(
             "task_peer_sender": sender,
             "peer_message_content": defang_harness_markers(text),
         }
-    extra_payload = {**(extra_payload or {}), AGENT_MESSAGE_KIND_KEY: kind}
+    extra_payload = {**asked, **(extra_payload or {}), AGENT_MESSAGE_KIND_KEY: kind}
+    if asked or continuation_payload is not None:
+        from app.db import sessions as sessions_db
+
+        extra_payload = dict(await asyncio.to_thread(
+            lambda: api_user_scope.worker_payload(
+                sessions_db.get_session(session_id), "agent_message", extra_payload)))
     try:
         turn = await _enqueue_context_wake(
             session_id, "agent_message", [], [], prompt,
@@ -2337,7 +2530,8 @@ async def _on_agent_message_locked(
             owner_provenance = (provenance if reply_to == sender else
                                 await message_provenance_async(session_id, reply_to))
             task_registry.resume_task(reply_to, session_id,
-                                      assignment_owner=owner_provenance == "parent")
+                                      assignment_owner=owner_provenance == "parent",
+                                      owner_asked=extra_payload.get(api_user_scope.OWNER_ASKED_KEY) is True)
             task_registry.mark_background_launch(reply_to, session_id)
             record = supervisor.get_worker(reply_to, session_id)
             # The worker's Stop generation at this admission: a turn that later
@@ -2372,8 +2566,8 @@ async def _enqueue_context_wake(
     admit: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """Enqueue a fresh context-carrying wake turn for the OWN lane's fall-through
-    enqueue. Reads the session's latest context turn for
-    profile/project/worktree/parent linkage, attaches the ``frames`` and their
+    enqueue. Reads its requester's latest context turn (:func:`requester_context`)
+    for profile/project/worktree/parent linkage, attaches the ``frames`` and their
     ``task_ids`` to the payload, and returns the enqueued turn.
 
     Belt and braces on the Stop contract: the caller already refuses to
@@ -2402,7 +2596,8 @@ async def _enqueue_context_wake(
         return {"id": None, "session_id": session_id, "source": source}
     if await asyncio.to_thread(turns_db.get_cwd_failure, session_id):
         return {"id": None, "session_id": session_id, "source": source}
-    context = await asyncio.to_thread(_latest_context_turn, session_id) or {}
+    asked = _asked_for({"payload": {**(extra_payload or {}), "pending_frames": frames}, "source": source})
+    context, session_row = await asyncio.to_thread(requester_context, session_id, asked)
     payload = _context_payload(context)
     if context.get("stop_reason") == "profile_removed":
         from app.core.wakeup_service import announce_removed_agent_once
@@ -2427,8 +2622,7 @@ async def _enqueue_context_wake(
     payload["pending_frames"] = _dedupe_frames_by_task_id(list(frames))
     payload["task_ids"] = list(dict.fromkeys(task_ids))
     profile_id = context.get("profile_id")
-    session_row: Any = {}
-    if not profile_id or not payload.get("api_user_id"):
+    if session_row is None and (not profile_id or not payload.get("api_user_id")):
         from app.db import sessions as sessions_db
         session_row = await asyncio.to_thread(
             sessions_db.get_session, session_id,
@@ -2443,6 +2637,7 @@ async def _enqueue_context_wake(
                 session_id, task_ids,
             )
             return {"id": None, "session_id": session_id, "source": source}
+    session_row = session_row or {}
     if not profile_id:
         # Belt and braces: a profile-less wake is refused downstream ("Profile
         # not found: None") and the task notification is lost for good — the
@@ -2463,7 +2658,7 @@ async def _enqueue_context_wake(
     if source == "unpark":
         # Peer messages held while the session was parked ride its wake.
         # Every unpark caller holds the terminal-delivery lock.
-        held = await _take_held_peer_messages(session_id)
+        held = await _take_held_peer_messages(session_id, api_user_scope.owner_asked(payload, source))
         if held:
             payload["held_peer_messages"] = held
             prompt = f"{prompt}\n\n{_held_peer_block(held)}"
@@ -2745,7 +2940,7 @@ async def _try_steer_terminal_notification(
         from app.core import session_runtime
 
         if carry_held and session_runtime.get_live_runtime(session_id) is not None:
-            held = await _take_held_peer_messages(session_id)
+            held = await _take_held_peer_messages(session_id, _frames_owners(frames))
         steer_prompt = f"{prompt}\n\n{_held_peer_block(held)}" if held else prompt
         steered = await session_runtime.try_steer_task_notification(
             session_id,
@@ -3244,7 +3439,8 @@ async def _on_task_terminal_locked(
                     session_id, "unpark", f"task {task_id} {frame.get('status')}",
                 )
                 return "suppressed"
-            existing = await asyncio.to_thread(_queued_unpark_turn, session_id)
+            frame = (await asyncio.to_thread(api_user_scope.mark_frames, session_id, [frame]))[0]
+            existing = await asyncio.to_thread(_queued_unpark_turn, session_id, _frames_owners([frame]))
             if existing is not None:
                 existing_payload = dict(existing.get("payload") or {})
                 existing_task_ids = list(existing_payload.get("task_ids") or [])
@@ -3479,9 +3675,15 @@ async def on_tasks_interrupted_by_restart(
         ]
         if not frames:
             return None
+        frames = await asyncio.to_thread(api_user_scope.mark_frames, session_id, frames)
+        mine = [frame for frame in frames if _frames_owners([frame])]
+        if mine and len(mine) < len(frames):  # One wake for each requester.
+            others = [frame for frame in frames if not _frames_owners([frame])]
+            turn_ids = [await on_tasks_interrupted_by_restart(session_id, part) for part in (mine, others)]
+            return turn_ids[0] or turn_ids[1]
         task_ids = [frame["task_id"] for frame in frames]
         async with _terminal_delivery_lock(session_id):
-            existing = await asyncio.to_thread(_queued_unpark_turn, session_id)
+            existing = await asyncio.to_thread(_queued_unpark_turn, session_id, bool(mine))
             turn_id: Optional[str] = None
             if existing is not None:
                 payload = dict(existing.get("payload") or {})

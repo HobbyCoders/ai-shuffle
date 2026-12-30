@@ -12,7 +12,8 @@ async def owned_session(request: Request, session_id: str) -> dict:
     # Preserve require_auth/require_session controller semantics: paired owner
     # devices have no API-user identity, just like the install owner/admin.
     # API-key callers additionally must own the session, not merely its project.
-    session = await require_session(request, session_id)
+    # Every route here reads or stops.
+    session = await require_session(request, session_id, changes=False)
     user = get_api_user_from_request(request)
     if user and str(session.get("api_user_id")) != str(user.get("id")):
         raise HTTPException(status_code=403, detail="Access denied to this session")

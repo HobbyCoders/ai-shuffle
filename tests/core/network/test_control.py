@@ -925,6 +925,7 @@ async def test_control_session_creation_validates_its_fields(workers, monkeypatc
     served = _served_client(monkeypatch, a)
     with a.active():
         engine.create_network("Home", device_name="A")
+        database.create_api_user("u-b", "Key", "hash-b")
     join(a, b)
     with b.active():
         store.touch_member(a.device_id, endpoints=[served.base_url])
@@ -949,7 +950,7 @@ async def test_control_session_creation_validates_its_fields(workers, monkeypatc
             await control.call(a.device_id, "broken", {})
     with a.active():
         row = database.get_session("s-new")
-        assert row["api_user_id"] is None
+        assert row["api_user_id"] == "u-b"
         assert row["hidden"] in (True, 1)
         assert row["permission_mode"] == "acceptEdits" and row["branch"] == "fix/remote"
         assert row["owner_device_id"] == a.device_id

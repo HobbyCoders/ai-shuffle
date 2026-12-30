@@ -97,7 +97,9 @@ Get API user details (key is not included). This and the routes below return `40
 
 ### PATCH /api/v1/api-users/{user_id}
 
-Update an API user. Takes the same fields as create, plus `is_active` (set `false` to disable the key without deleting it; the key's open WebSockets then close with `4001`).
+Update an API user. Takes the same fields as create, plus `is_active` (set `false` to disable the key without deleting it; the key's open WebSockets then close with `4001`, and its voice calls and live event streams end).
+
+Work a disabled key already has running goes on. A request that had not started stays in its chat as not sent. If you enable the key again before that request's turn comes, it still runs.
 
 **Auth:** Owner only
 
@@ -113,7 +115,9 @@ curl -X PATCH http://localhost:8000/api/v1/api-users/3f9a1c2e \
 
 ### DELETE /api/v1/api-users/{user_id}
 
-Delete an API user and invalidate its key. The key's open WebSockets close with `4001`.
+Delete an API user and invalidate its key for good. The key's open WebSockets close with `4001`, and its voice calls and live event streams end. On another paired worker this happens shortly after the deletion reaches it.
+
+Work the key already has running goes on. A request that had not started stays in its chat as not sent. The key's chats stay, and a message of yours that the chat accepts still runs.
 
 **Auth:** Owner only
 
@@ -121,7 +125,7 @@ Delete an API user and invalidate its key. The key's open WebSockets close with 
 
 ### POST /api/v1/api-users/{user_id}/rotate-key
 
-Generate a new API key for the user, invalidating the old one. The old key's open WebSockets close with `4001`; reconnect with the new one.
+Generate a new API key for the user, invalidating the old one. The old key's open WebSockets close with `4001`, and its voice calls and live event streams end; reconnect with the new one. Work already running or waiting goes on.
 
 **Auth:** Owner only
 
@@ -170,7 +174,9 @@ Every API key acts only on the sessions it started. It cannot read, continue, st
 - `/ws/sessions/{session_id}` closes with `4003` (`4004` for an unknown id).
 - Voice call routes return `403` (see [Voice](/docs/api-reference/voice#call-control)).
 
-Worker sessions an agent starts (Task workers and the workers a voice call hands work to) belong to whoever owns the session that started them, and run as that caller. A worker started from a key's session runs with the key's tools and credentials, like a session the key started itself, and a worker on an agent outside the key's assigned agents is refused. A key's sessions cannot run a subagent on another worker. A permission answer from an API key never creates an agent-wide rule; `remember: "profile"` is kept to that session.
+Worker sessions an agent starts (Task workers and the workers a voice call hands work to) belong to whoever owns the session that started them, and run as that caller. A worker started from a key's session runs with the key's tools and credentials, like a session the key started itself, and a worker on an agent outside the key's assigned agents is refused. A key's sessions cannot run a subagent on another worker. Permission prompts and questions belong to whoever made the request, and the owner can answer all of them. The permission mode and Away mode a key sets in its session apply to the key's requests. The owner's requests there, and the work they start, use what the owner set in that session, or the agent's own permission mode and Away off when the owner set nothing. If the key sends with another agent, the owner's requests keep the mode they had. What follows a request later, such as a background report, a timer or a resume, runs with the agent, model, instructions and mode of whoever made that request. A message replaces only its sender's own timers there, and a message between agents joins a running turn only when the same caller asked for both. Otherwise it runs as its own turn. A message between agents that a key's request sends runs only on an agent the key may use. `permission_mode` and `away_mode` on a session show the values for whoever reads it. A permission answer from an API key never creates an agent-wide rule; `remember: "profile"` is kept to that session.
+
+A worker in a key's session works for one caller as long as it exists: whoever it was started for. The key can read, stop and fork a worker the owner started. Sending to it, answering it or changing it returns `403`, its browser panel closes with `4003`, and an agent working for the key gets the reason from its message tool. A worker of the key's keeps the agent, instructions and tool limits it was started with, for every message, follow-up and retry. A request there that names another agent is refused (`409` from the conversation routes); start a new chat to use another agent. If the worker's agent is deleted, the next one picked takes its place, with the same instructions and tool limits. It must be one the key may use; for a deleted key, any agent. A key limited to certain agents has to wait for the owner to pick it. A fork the key makes starts on Ask. What the owner writes to a worker of the key's joins that worker's work: it runs with the worker's own agent, model and permission mode and the key's tools and credentials, also when the key is disabled or deleted.
 
 ### Other data a key cannot reach
 

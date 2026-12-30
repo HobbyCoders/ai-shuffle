@@ -314,6 +314,12 @@ def is_subprocess_alive(state: SessionState) -> bool:
     return state.adapter.is_alive()
 
 
+def run_engine_for_key(state: "SessionState", options: Any) -> None:
+    """Give a kept engine's permission callback the mode of a run past the turn
+    queue, which comes from the key: it may still hold the mode of an earlier turn."""
+    state.callback_refs.update(permission_mode=options.permission_mode or "default", for_owner=False)
+
+
 def is_mid_turn(state: "SessionState") -> bool:
     """A route is running this client, or its engine still has a turn going.
 

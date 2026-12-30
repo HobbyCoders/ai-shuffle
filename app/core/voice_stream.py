@@ -318,7 +318,8 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
                                      spoken: str | None = None, command: str | None = None,
                                      caller: str | None = None, uploads: dict | None = None,
                                      lease=None, direct_provider: str | None = None,
-                                     direct_text: bool = False) -> str:
+                                     direct_text: bool = False, api_user_id: str | None = None,
+                                     words: str | None = None) -> str:
     """Hand one voice request to the conversation's chat agent.
 
     ``spoken`` is the caller's own words when ``transcript`` is a context
@@ -334,6 +335,12 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     ``uploads`` are the attachment fields a chat send's turn carries, so the
     turn validates them when it runs, here or on the worker it is forwarded to.
 
+    ``api_user_id`` is the key that opened the call (None for the owner). The
+    request is refused once that key has lost the conversation, and otherwise
+    runs as it. ``words`` is what its caller said, when ``transcript`` is a
+    voice model's wording of it: the turn keeps them (else ``spoken``, else
+    ``transcript``) for the chat, in case the request never runs.
+
     Returns "" when the request went through (with ``on_submitted``), else
     the note the voice should hear; a non-empty answer is an error to the
     sideband's ``submit_to_chat``. A conversation another worker runs that
@@ -343,6 +350,7 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     from app.core import api_user_scope, turn_manager, voice_remote
     from app.core.provider_agent import validate_provider_model
     from app.core.query_options import decode_provider_model
+    from app.db import turns
 
     # The transport checked the speech stamp before entering here. Pin it
     # across every await, including admission into the ordinary chat queue.
@@ -351,8 +359,12 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     owner = voice_remote.owner_of(row)
     if lease is not None and (owner or uploads is not None or not row or row.get("mode") == "voice"):
         raise ValueError("Computer control requires local conversation speech.")
+    refusal = await run_sync(api_user_scope.attached_refusal, api_user_id, row) if api_user_id else None
+    if refusal:
+        return f"Nothing was sent to chat: {refusal}"
     if owner:
-        return await _delegate_to_owner(owner, row, transcript, on_submitted, spoken, command, caller, uploads)
+        return await _delegate_to_owner(owner, row, transcript, on_submitted, spoken, command, caller, uploads,
+                                        **({"api_user_id": api_user_id} if api_user_id else {}))
     selected = await conversation_model(row)
     normal_conversation = row is not None and "mode" in row and row.get("mode") != "voice"
     if not selected:
@@ -407,11 +419,11 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     # audio transcript by app.core.voice_approval instead.
     payload: dict = {"user_message_already_recorded": not direct_text, turn_manager.VOICE_DELEGATION: True,
                      VOICE_INSTRUCTIONS: instructions, **(uploads or {})}
-    # The delegated turn runs as the key that owns the session, never as the
-    # owner (a key may open the audio socket on its own session).
-    api_user_id = await run_sync(api_user_scope.session_api_user_id, row)
+    # In a key's chat the delegated turn runs as the key (a key may open the
+    # audio socket on its own session).
+    payload.update(await run_sync(api_user_scope.call_stamp, api_user_id, row))
     if api_user_id:
-        payload["api_user_id"] = api_user_id
+        payload[turns.VOICE_WORDS_KEY] = words or spoken or transcript
     if lease is not None:
         lease.require_current(revision)
     turn_id = await turn_manager.submit_async(
@@ -459,7 +471,7 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
 
 async def _delegate_to_owner(owner: str, row: dict, transcript: str, on_submitted, spoken: str | None,
                              command: str | None = None, caller: str | None = None,
-                             uploads: dict | None = None) -> str:
+                             uploads: dict | None = None, api_user_id: str | None = None) -> str:
     """:func:`delegate_to_selected_model` for a conversation another worker runs.
 
     The owner runs the request in the session's own model and mode, so no
@@ -480,7 +492,8 @@ async def _delegate_to_owner(owner: str, row: dict, transcript: str, on_submitte
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
     try:
         turn_id = await voice_remote.submit(owner, row, transcript, instructions=instructions, spoken=spoken,
-                                            command=command, caller=caller, uploads=uploads)
+                                            command=command, caller=caller, uploads=uploads,
+                                            **({"api_user_id": api_user_id} if api_user_id else {}))
     except control.MaybeApplied as exc:
         # Reached the owner with no answer: it may be queued there. Saying
         # "nothing was sent" would invite the caller to ask again (#700).
@@ -745,13 +758,14 @@ class VoiceStream:
     close_event: dict | None = {"type": "session.close"}
 
     async def send(self, event: dict):
+        """Write one event to the provider, or keep it for the next session.
+        False when it was dropped."""
         if self.closed:
-            return
+            return False
         if self.is_live and (self.upstream is None or (self.restoring and event.get("type") != "session.start")):
-            self.hold(event)
-            return
+            return self.hold(event)
         if not self.upstream:
-            return
+            return False
         did = event.get("delegation_id")
         if did is not None and did in self.stale_delegations:
             # The delegation belonged to a provider session that has since been
@@ -764,27 +778,29 @@ class VoiceStream:
             if not self.is_live:
                 raise
             # The reader sees the same closure and restores an ordinary call.
-            self.hold(event)
+            return self.hold(event)
         except OSError:
             self.revoke_control()
             raise
+        return True
 
-    def hold(self, event: dict):
-        """Keep a non-audio event for the next provider session.
+    def hold(self, event: dict) -> bool:
+        """Keep a non-audio event for the next provider session. Whether it was.
 
         An ephemeral event (a spoken progress line) is dropped: replayed after
         the reconnect it would say "still working" after the work finished, and
         ahead of the result that is held with it.
         """
         if event.get("type") in ("session.input_audio.append", "session.start"):
-            return
+            return False
         if event.get(EPHEMERAL):
             logger.info("Voice %s dropped a progress note that could not be sent", self.session_id)
-            return
+            return False
         if len(self.held) >= MAX_HELD_EVENTS:
             self.held.popleft()
             logger.warning("Voice %s dropped a held provider event while reconnecting", self.session_id)
         self.held.append(event)
+        return True
 
     async def send_held(self):
         # Drain a snapshot: an event that fails again is held for the next session.
@@ -1149,6 +1165,8 @@ class VoiceStream:
             from app.core.voice_remote import command_id
             command = command_id(self.call_key, request_key or delegation_id)
             extra = {"uploads": uploads} if uploads else {}
+            if self.api_user_id:
+                extra["api_user_id"] = self.api_user_id
             # A typed correction has its own task stamp, not a microphone
             # transcript. Never apply it to a replacement call or desktop.
             correction = entries[0].get("desktop_correction") if entries else None

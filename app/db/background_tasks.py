@@ -106,6 +106,7 @@ def create_order_guard(cursor: Any) -> None:
                 NEW.turn_order := NULL;
                 NEW.turn_order_upper_bound := NULL;
                 NEW.turn_order_incarnation := NULL;
+                NEW.owner_asked := NULL;
                 NEW.remote_stop_scope := NULL;
             ELSIF TG_OP = 'UPDATE' THEN
                 IF NEW.turn_order_write_nonce IS NOT DISTINCT FROM OLD.turn_order_write_nonce THEN
@@ -116,6 +117,7 @@ def create_order_guard(cursor: Any) -> None:
                     NEW.turn_order := NULL;
                     NEW.turn_order_upper_bound := NULL;
                     NEW.turn_order_incarnation := NULL;
+                    NEW.owner_asked := NULL;
                 NEW.remote_stop_scope := NULL;
                 END IF;
             END IF;
@@ -128,6 +130,16 @@ def create_order_guard(cursor: Any) -> None:
             FOR EACH ROW EXECUTE FUNCTION background_task_order_guard();
         END IF;
         END $$""")
+
+
+def owner_asked(session_id: str, task_id: str) -> Optional[bool]:
+    """Whether the owner asked for a task, as stored when it started."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT owner_asked FROM background_tasks WHERE session_id=%s AND task_id=%s",
+                       (session_id, task_id))
+        row = cursor.fetchone()
+    return row["owner_asked"] if row else None
 
 
 def upsert_background_task(snapshot: Dict[str, Any]) -> None:
@@ -164,8 +176,8 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     started_at, updated_at, summary, reason, report_path, report_chars,
                     agent, roster_name, model, remote_device_id, assignment_owner, turn_order, turn_order_upper_bound,
                     turn_order_incarnation, turn_order_write_nonce, remote_stop_scope,
-                    restart_note_owed
-                ) VALUES ({", ".join(["%s"] * 26)})
+                    restart_note_owed, owner_asked
+                ) VALUES ({", ".join(["%s"] * 27)})
                 ON CONFLICT (task_id, session_id) DO UPDATE SET
                     instance_id = EXCLUDED.instance_id,
                     kind = EXCLUDED.kind,
@@ -178,6 +190,7 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     updated_at = EXCLUDED.updated_at,
                     turn_order_write_nonce = EXCLUDED.turn_order_write_nonce,
                     remote_stop_scope = EXCLUDED.remote_stop_scope,
+                    owner_asked = EXCLUDED.owner_asked,
                     turn_order = CASE
                         WHEN EXCLUDED.turn_order > background_tasks.turn_order_invalid_through
                             THEN EXCLUDED.turn_order ELSE NULL END,
@@ -242,6 +255,7 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                 uuid.uuid4().hex,
                 json.dumps(snapshot["remote_stop_scope"]) if snapshot.get("remote_stop_scope") else None,
                 _ended_by_shutdown(snapshot),
+                snapshot.get("owner_asked"),
             ) for snapshot in snapshots],
         )
 
@@ -385,7 +399,7 @@ def list_session_terminal_background_tasks(
             f"""SELECT task_id, session_id, kind, tool_use_id, title, status,
                        started_at, updated_at, summary, reason, report_path,
                        report_chars, agent, roster_name, model, remote_device_id,
-                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
+                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope, owner_asked
                   FROM background_tasks
                  WHERE session_id = %s
                    AND (status IN ({terminal_list}) OR remote_device_id IS NOT NULL)
@@ -610,7 +624,7 @@ def get_background_task(task_id: str, session_id: str) -> Optional[Dict[str, Any
             """SELECT task_id, session_id, kind, tool_use_id, title, status,
                        started_at, updated_at, summary, reason, report_path, report_chars,
                        agent, roster_name, model, remote_device_id,
-                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
+                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope, owner_asked
                   FROM background_tasks
                  WHERE task_id = %s AND session_id = %s""",
             (task_id, session_id),

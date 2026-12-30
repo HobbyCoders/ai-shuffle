@@ -16,6 +16,7 @@ No Postgres is required: the /live test drives the in-memory live-store path
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
 
 import pytest
@@ -678,7 +679,7 @@ class TestLiveActiveTasks:
             sessions_api, "require_transcript_session", new=AsyncMock(return_value=fake_session)
         ):
             return await sessions_api.get_live_session(
-                request=object(),
+                request=SimpleNamespace(state=SimpleNamespace()),
                 session_id=session_id,
                 token="tok",
             )

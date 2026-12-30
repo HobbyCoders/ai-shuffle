@@ -175,6 +175,7 @@ class SwarmCoordinator:
         self._worker_stops = {}
         self._admissions = {}  # swarm id -> start handshake still under way
         self._origins = {}  # swarm id -> origin() when it started
+        self._requesters = {}  # swarm id -> who it was started for
         # Swarms whose admission was cancelled after their queued row was
         # written; each settles as cancelled once that write returns.
         self._settlements = set()
@@ -202,8 +203,10 @@ class SwarmCoordinator:
             self.swarms[key]["updated_at"] = now()
             await self.publish(self.snapshot(key))
 
-    async def start(self, data, ctx, *, origin=None):
-        """``origin`` overrides ``self.origin()`` with one the host read earlier."""
+    async def start(self, data, ctx, *, origin=None, requester=None):
+        """``origin`` overrides ``self.origin()`` with one the host read earlier.
+        ``requester`` is the host's own record of who asked, kept for every
+        later step: each dispatch gets it as ``ctx.extra["swarm_requester"]``."""
         tasks, cap = validate(data)
         if self.closed:
             raise ValueError("Swarm host is closed")
@@ -219,9 +222,10 @@ class SwarmCoordinator:
         if origin is None and self.origin is not None:
             origin = self.origin()
         self._origins[key] = origin
+        self._requesters[key] = requester
         receipt = BackgroundTaskReceipt(task_id=key, description=self.swarms[key]["title"])
         started = ctx.extra.get("background_task_started")
-        dispatch_ctx = replace(ctx, extra=dict(ctx.extra))
+        dispatch_ctx = replace(ctx, extra={**ctx.extra, "swarm_requester": requester})
 
         async def admit():
             # Persist intent BEFORE any launch. The host's write may run where
@@ -272,6 +276,10 @@ class SwarmCoordinator:
     def origin_of(self, key):
         """The ``origin()`` swarm ``key`` started under; None when unknown."""
         return self._origins.get(key)
+
+    def requester_of(self, key):
+        """The ``requester`` swarm ``key`` was started with; None when unknown."""
+        return self._requesters.get(key)
 
     async def _settle_abandoned(self, key, write):
         try:

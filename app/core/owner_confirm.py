@@ -534,6 +534,7 @@ async def answered_elsewhere(session_id: str, row: Optional[Dict[str, Any]], dec
         confirm = approval_of(payload)
         if confirm is None or not payload.get(RELEASED_KEY) or payload.get("provider_agent"):
             return
+        from app.core import api_user_scope
         from app.core.away_mode import DEFERRED_MESSAGE
 
         if decision == "deny" and (row.get("answer") or {}).get("message") == DEFERRED_MESSAGE:
@@ -551,7 +552,7 @@ async def answered_elsewhere(session_id: str, row: Optional[Dict[str, Any]], dec
                                   "interaction_id": row["id"]}}
         if note:
             await _wake(session_id, note, command_id=f"approval-answered-{row['id']}",
-                        extra=granted)
+                        extra={**(granted or {}), **api_user_scope.card_follow_up(payload)} or None)
     except Exception:  # noqa: BLE001 — the answer already stands
         logger.warning("Could not report an approval answered for %s", session_id, exc_info=True)
 
@@ -626,6 +627,7 @@ async def on_expired(rows: Iterable[Dict[str, Any]]) -> int:
     woken = 0
     for row in rows:
         try:
+            from app.core import api_user_scope
             from app.core.permission_handler import PERMISSION_KIND
 
             payload = row.get("payload") or {}
@@ -635,7 +637,8 @@ async def on_expired(rows: Iterable[Dict[str, Any]]) -> int:
                 continue
             action = confirm.get("action") or confirm.get("question") or "the call"
             await _wake(row["session_id"], expired_note(action),
-                        command_id=f"approval-expired-{row['id']}")
+                        command_id=f"approval-expired-{row['id']}",
+                        extra=api_user_scope.card_follow_up(payload) or None)
             woken += 1
         except Exception:  # noqa: BLE001 — one wake never stops the sweep
             logger.warning("Could not report an expired approval for %s", row.get("session_id"),
@@ -646,17 +649,21 @@ async def on_expired(rows: Iterable[Dict[str, Any]]) -> int:
 async def _wake(session_id: str, prompt: str, *, command_id: str,
                 extra: Optional[Dict[str, Any]] = None) -> None:
     """Queue a wake turn carrying ``prompt`` (and ``extra`` in its payload), on
-    the chat's current context."""
-    from app.core import turn_manager, turn_scheduler
+    the current context of whoever asked for the call."""
+    from app.core import api_user_scope, turn_manager, turn_scheduler
+    from app.db import database
 
-    context = await asyncio.to_thread(turn_scheduler._latest_context_turn, session_id) or {}
+    asked = api_user_scope.owner_asked(extra or {}, "wakeup")
+    context, _ = await asyncio.to_thread(turn_scheduler.requester_context, session_id, asked)
+    session = await asyncio.to_thread(database.get_session, session_id) or {}
     model = (context.get("overrides") or {}).get("model")
+    run = await asyncio.to_thread(turn_scheduler.follow_up_run, session, asked, context)
     payload = {**(turn_scheduler._context_payload(context) or {}), **(extra or {})}
     await turn_manager.submit_async(
         session_id, "wakeup", prompt=prompt,
         profile_id=context.get("profile_id"), project_id=context.get("project_id"),
         worktree_id=context.get("worktree_id"),
-        overrides={"model": model} if model else None,
+        overrides=run.get("overrides", {"model": model} if model else None),
         payload=payload or None,
         command_id=command_id,
     )

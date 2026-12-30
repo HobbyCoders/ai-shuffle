@@ -50,7 +50,7 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 from app.db import database
@@ -66,6 +66,15 @@ logger = logging.getLogger(__name__)
 # (``client.realtime.connect(call_id=...)`` builds exactly this URL and sends
 # only the Authorization header — no OpenAI-Beta, no subprotocol).
 SIDEBAND_URL = "wss://api.openai.com/v1/realtime"
+
+#: Ends a WebRTC call at the provider, whoever holds its media leg.
+CALL_HANGUP_URL = "https://api.openai.com/v1/realtime/calls/{call_id}/hangup"
+HANGUP_TIMEOUT_SECONDS = 10.0
+TOOL_RESULT_ATTEMPTS = 3
+TOOL_RESULT_RETRY_SECONDS = 0.5
+
+#: ``stop_reason`` of a call whose API key lost its access.
+ACCESS_ENDED = "access_ended"
 
 # How many times the whole credential ladder is walked before giving up, and how
 # long to wait between walks. A freshly answered WebRTC call is not instantly
@@ -859,6 +868,8 @@ class VoiceBridge:
         conversation_surface: bool = False,
         greet: bool = False,
         api_user_id: Optional[str] = None,
+        principal: Optional[Dict[str, Any]] = None,
+        on_access_ended: Optional[Callable[["VoiceBridge"], Any]] = None,
         caller: Optional[str] = None,
         lease=None,
     ) -> None:
@@ -871,9 +882,15 @@ class VoiceBridge:
         self._conversation_surface = conversation_surface
         self._conversation_progress = None
         self._conversation_progress_task = None
-        # The API key that attached the call (None for the owner). Its access is
-        # re-checked before a spoken approval, a dispatch or a follow-up.
+        # The API key that attached the call (None for the owner), and the
+        # credential it attached with. The call ends once either loses its
+        # access (_watch_access), and nothing is done for it or told to it
+        # from that moment on (_access_lost).
         self._api_user_id = api_user_id
+        self._principal = principal
+        self._on_access_ended = on_access_ended
+        self._access_refused = False
+        self._access_task: Optional[asyncio.Task] = None
         # Who attached the call, as the route authenticated them
         # (``session_modes.caller_of``); never a value the voice model or the
         # browser supplies. Stamped on every turn this call submits, as the
@@ -1056,6 +1073,10 @@ class VoiceBridge:
         self._reader_task = asyncio.create_task(
             self._read_loop(), name=f"voice-sideband-{self.session_id}"
         )
+        if self._api_user_id:
+            self._access_task = asyncio.create_task(
+                self._watch_access(), name=f"voice-access-{self.session_id}"
+            )
         # A call with no length limit (``voice_max_call_minutes`` 0) never
         # gets a deadline; the FE's re-handshake keeps renewing OpenAI's own
         # 60-minute session for as long as the caller stays.
@@ -1174,6 +1195,8 @@ class VoiceBridge:
 
         if self._deadline_task is not None and self._deadline_task is not current:
             self._deadline_task.cancel()
+        if self._access_task is not None and self._access_task is not current:
+            self._access_task.cancel()
 
         if self._ws is not None:
             try:
@@ -1201,6 +1224,79 @@ class VoiceBridge:
             "Voice: sideband detached for session %s (call %s, reason %s)",
             self.session_id, self.call_id, reason,
         )
+
+    # -- access ------------------------------------------------------------
+
+    async def _watch_access(self) -> None:
+        """End the call when the key that attached it loses its access."""
+        from app.api import ws_key_watch
+        from app.core import api_user_scope
+
+        await ws_key_watch.watch_call(
+            self._api_user_id, self._principal,
+            refusal=lambda: api_user_scope.attached_refusal(
+                self._api_user_id, database.get_session(self.session_id)),
+            on_revoke=self._end_access,
+        )
+
+    async def _access_lost(self) -> bool:
+        """Whether the key that attached the call has lost its access by now.
+
+        Asked before the call acts and before anything is said into it, so
+        neither happens in the moment before :meth:`_watch_access` ends the
+        call. Raises when the check itself fails: that one step is then
+        dropped and the call goes on. Never true for the owner's calls.
+        """
+        if self._access_refused or not self._api_user_id:
+            return self._access_refused
+        from app.api import ws_key_watch
+        from app.core import api_user_scope
+
+        refusal = await run_sync(
+            api_user_scope.call_refusal, self._api_user_id, self._principal, self.session_id)
+        if refusal:
+            self._access_refused = True
+            logger.info("Voice: call on %s lost its access (%s)", self.session_id, refusal)
+            ws_key_watch.recheck(self._api_user_id)
+        return self._access_refused
+
+    async def _end_access(self) -> None:
+        self._access_refused = True
+        if self._on_access_ended is not None:
+            await self._on_access_ended(self)
+        else:
+            await self.stop(reason=ACCESS_ENDED)
+
+    async def hang_up_provider(self) -> None:
+        """End the provider's side of the call. Never raises.
+
+        The audio runs between the caller and the provider, so closing the
+        sideband alone leaves them talking to a model that still holds this
+        conversation, on the key that funds the call.
+        """
+        from app.core.http_client import get_http_client
+
+        try:
+            # The sideband's own ladder: only the secret that created a
+            # browser's call is sure to find it.
+            ladder = _sideband_credentials(self._api_key, self._client_secret)
+        except Exception as exc:  # noqa: BLE001 - the call is over here either way
+            logger.warning("Voice: could not hang up call %s at the provider: %s", self.call_id, exc)
+            return
+        for label, bearer in ladder:
+            try:
+                response = await get_http_client().post(
+                    CALL_HANGUP_URL.format(call_id=quote(self.call_id, safe="")),
+                    headers={"Authorization": f"Bearer {bearer}"},
+                    timeout=HANGUP_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:  # noqa: BLE001 - the next credential may still do it
+                logger.warning("Voice: could not hang up call %s with the %s: %s", self.call_id, label, exc)
+                continue
+            if response.status_code < 400:
+                return
+            logger.warning("Voice: the provider refused to hang up call %s with the %s (HTTP %s)",
+                           self.call_id, label, response.status_code)
 
     def call_limit_minutes(self) -> int:
         """The call-length limit in minutes; 0 means the call has no limit."""
@@ -1328,15 +1424,19 @@ class VoiceBridge:
         )
         return True
 
-    async def _send(self, payload: Dict[str, Any]) -> None:
+    async def _send(self, payload: Dict[str, Any]) -> bool:
+        """Write one event. False when the call lost its access, so nothing was."""
         if self._ws is None:
             raise RuntimeError("voice sideband is not connected")
+        if await self._access_lost():
+            return False
         try:
             await self._ws.send(json.dumps(payload))
         except Exception:
             if self.lease is not None:
                 self.lease.close()
             raise
+        return True
 
     # -- inbound -----------------------------------------------------------
 
@@ -1440,6 +1540,8 @@ class VoiceBridge:
 
     async def _hear_approval(self, text: str) -> None:
         try:
+            if await self._access_lost():
+                return
             await self._conversation_progress.hear(text)
         except asyncio.CancelledError:
             raise
@@ -1798,6 +1900,8 @@ class VoiceBridge:
         """Run one tool call and send its result back onto the call."""
         args = _parse_arguments(arguments)
         try:
+            if await self._access_lost():
+                return  # The call is ending; there is nobody to answer.
             if self._conversation_surface:
                 if name == "check_work":
                     # Read-only status from the app's task state; no chat turn.
@@ -1833,6 +1937,7 @@ class VoiceBridge:
                             raise ValueError("No usable spoken request. Please repeat it.")
                     # The user transcript is flushed into this same history;
                     # no new session or alternate agent is created.
+                    words = " ".join(self._pending_user).strip()
                     await self._flush_exchange({})
                     from app.core.voice_stream import delegate_to_selected_model
                     submitted_ids = []
@@ -1841,7 +1946,7 @@ class VoiceBridge:
                         if self._conversation_progress:
                             await self._conversation_progress.submitted(turn_id, call_id)
                     from app.core.voice_remote import command_id
-                    extra = {}
+                    extra = {"api_user_id": self._api_user_id, "words": words} if self._api_user_id else {}
                     if speech is not None:
                         if speech is not self._control_speech or self._approval_waiting():
                             raise ValueError("The spoken request was interrupted.")
@@ -1908,24 +2013,32 @@ class VoiceBridge:
         )
 
     async def _send_call_output(self, call_id: str, result: Dict[str, Any]) -> None:
-        """Hand a tool result back and ask the model to speak the outcome."""
-        if not self.active:
-            return
-        try:
-            await self._send({
-                "type": "conversation.item.create",
-                "item": {
-                    "type": "function_call_output",
-                    "call_id": call_id,
-                    "output": json.dumps(result, default=str),
-                },
-            })
-            await self._send({"type": "response.create"})
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "Voice: could not deliver tool result for %s (call %s)",
-                self.session_id, call_id, exc_info=True,
-            )
+        """Hand a tool result back and ask the model to speak the outcome.
+
+        The model waits for this answer, so a send that failed is tried again."""
+        for payload in ({
+            "type": "conversation.item.create",
+            "item": {
+                "type": "function_call_output",
+                "call_id": call_id,
+                "output": json.dumps(result, default=str),
+            },
+        }, {"type": "response.create"}):
+            for attempt in range(1, TOOL_RESULT_ATTEMPTS + 1):
+                if not self.active:
+                    return
+                try:
+                    if await self._send(payload) is False:
+                        return
+                    break
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "Voice: could not deliver tool result for %s (call %s, attempt %d)",
+                        self.session_id, call_id, attempt, exc_info=True,
+                    )
+                    if attempt == TOOL_RESULT_ATTEMPTS:
+                        return
+                    await asyncio.sleep(TOOL_RESULT_RETRY_SECONDS)
 
     async def _caller_profile_id(self) -> Optional[str]:
         """The voice session's ``profile_id`` — the dispatch grant identity.
@@ -2005,7 +2118,7 @@ class VoiceBridge:
         row = await run_sync(database.get_session, self.session_id)
         if not row:
             return {"ok": False, "error": "Voice session no longer exists."}
-        permission_mode = await run_sync(_caller_permission_mode, row)
+        permission_mode = await run_sync(lambda: _caller_permission_mode(row, for_owner=not self._api_user_id))
         if permission_mode != "bypassPermissions":
             profile_id = row.get("profile_id")
             if not profile_id:
@@ -2078,6 +2191,7 @@ class VoiceBridge:
             caller_profile_id=await self._caller_profile_id(),
             caller_provider_id=await self._caller_provider_id(),
             roster=roster,
+            for_owner=not self._api_user_id,
         )
         # dispatch_task_tool never raises; ok=False carries an actionable error
         # (unknown agent, depth/budget/cycle refusal) that the model reads out.
@@ -2167,13 +2281,19 @@ class VoiceBridge:
             # The follow-up runs as the key that attached the call, else the
             # one the worker belongs to (its own row, else the session that
             # spawned it), and only while that key may still use the agent.
-            principal = self._api_user_id or api_user_scope.session_api_user_id(database.get_session(task_id))
+            worker = database.get_session(task_id)
+            if turn and api_user_scope.worker_side(worker) is False:
+                turn = {**turn, "profile_id": worker["profile_id"]}
+            stamp = api_user_scope.call_stamp(self._api_user_id, worker)
+            running = bool(turn) and turn.get("state") not in ("completed", "aborted", "parked")
+            principal = self._api_user_id or api_user_scope.session_api_user_id(worker)
             refusal = api_user_scope.attached_refusal(
                 self._api_user_id, database.get_session(self.session_id)
-            ) or api_user_scope.worker_refusal(principal, (turn or {}).get("profile_id"))
-            return turn, principal, refusal
+            ) or api_user_scope.worker_refusal_for(stamp, worker) or api_user_scope.worker_refusal(
+                principal, (turn or {}).get("profile_id"), for_owner=not self._api_user_id)
+            return turn, stamp, refusal, running
 
-        latest, api_user_id, refusal = await run_sync(_latest_binding)
+        latest, stamp, refusal, was_running = await run_sync(_latest_binding)
         if refusal:
             return {"ok": False, "error": refusal, "task_id": task_id}
         if not latest:
@@ -2182,8 +2302,6 @@ class VoiceBridge:
                 "error": "That worker has no turn to continue; dispatch a new agent.",
                 "task_id": task_id,
             }
-        was_running = latest.get("state") not in ("completed", "aborted", "parked")
-
         try:
             turn_id = await turn_manager.submit_async(
                 task_id,
@@ -2200,7 +2318,7 @@ class VoiceBridge:
                 overrides={key: value for key, value in (latest.get("overrides") or {}).items()
                            if key not in ("workspace_project_ids", "fast", "speed")},
                 # The voice model wrote this message: never an owner answer.
-                payload={"voice_delegation": True, **({"api_user_id": api_user_id} if api_user_id else {})},
+                payload={"voice_delegation": True, **stamp},
                 # Who started the call (#654); the copied overrides' stamp is
                 # replaced by it, never kept.
                 caller=self._caller,
@@ -2327,6 +2445,7 @@ class VoiceBridge:
         outcome as a success — the model should tell the user it is already
         handled and move on, not apologise about a missing request id.
         """
+        from app.core.api_user_scope import call_sender
         from app.core.permission_handler import permission_handler
         from app.core.voice_approval import after_call_note
 
@@ -2345,6 +2464,7 @@ class VoiceBridge:
             session_id=self.session_id,
             decision=decision,
             broadcast_func=None,
+            sender=call_sender(self._api_user_id),
         )
         self._announced_approvals.add(request_id)
 
@@ -2505,33 +2625,32 @@ class VoiceBridge:
                 request_id = (request or {}).get("request_id")
                 if not request_id or request_id in self._announced_approvals:
                     continue
-                self._announced_approvals.add(request_id)
-                after_call = after_call_note(request)
-                if after_call:
-                    await self._inject(f"{APPROVAL_PREFIX} {after_call}")
-                    continue
-                await self._inject(
-                    f"{APPROVAL_PREFIX} {_approval_summary(request)} — request id "
+                note = after_call_note(request) or (
+                    f"{_approval_summary(request)} — request id "
                     f"{request_id}. Ask the user whether to allow."
                 )
+                # One that did not go out is asked again at the next poll.
+                if await self._inject(f"{APPROVAL_PREFIX} {note}"):
+                    self._announced_approvals.add(request_id)
 
             await asyncio.sleep(APPROVAL_POLL_SECONDS)
 
-    async def _inject(self, text: str) -> None:
+    async def _inject(self, text: str) -> bool:
         """Put a backend-authored note into the call and ask for a reply."""
-        await self._send_item(text, respond=True)
+        return await self._send_item(text, respond=True)
 
-    async def _progress_note(self, event: Dict[str, Any]) -> None:
+    async def _progress_note(self, event: Dict[str, Any]) -> bool:
         """Relay one VoiceProgress update; only outcomes ask for speech.
 
         Routine progress is written as quiet context the model uses when the
         caller asks, so it does not volunteer a status line for every step.
         """
         spoken = event.get("type") == "session.commentary.append"
-        await self._send_item("[work update] " + str(event.get("content", "")), respond=spoken)
+        return await self._send_item("[work update] " + str(event.get("content", "")), respond=spoken)
 
-    async def _send_item(self, text: str, *, respond: bool) -> None:
-        """Write one backend-authored conversation item. Never raises.
+    async def _send_item(self, text: str, *, respond: bool) -> bool:
+        """Write one backend-authored conversation item. Never raises; False
+        when it did not reach the call.
 
         ``respond`` asks the model to speak straight away (a worker completion,
         an approval prompt, the opening greeting); the history replay sets it
@@ -2542,9 +2661,9 @@ class VoiceBridge:
         rather than as something the user said.
         """
         if not self.active:
-            return
+            return False
         try:
-            await self._send({
+            sent = await self._send({
                 "type": "conversation.item.create",
                 "item": {
                     "type": "message",
@@ -2552,13 +2671,15 @@ class VoiceBridge:
                     "content": [{"type": "input_text", "text": text}],
                 },
             })
-            if respond:
-                await self._send({"type": "response.create"})
+            if sent is not False and respond:
+                sent = await self._send({"type": "response.create"})
+            return sent is not False
         except Exception:  # noqa: BLE001
             logger.warning(
                 "Voice: could not inject an update into %s", self.session_id,
                 exc_info=True,
             )
+            return False
 
 
 # ============================================================================
@@ -2716,7 +2837,7 @@ def _voice_roster_targets(
         return tuple(
             target for target in available_voice_subagents(
                 caller_profile_id=caller_profile_id, api_user_id=principal)
-            if api_user_scope.worker_refusal(principal, target.id) is None
+            if api_user_scope.worker_refusal(principal, target.id, for_owner=not api_user_id) is None
         )
     except Exception:  # noqa: BLE001
         logger.warning("Voice: agent listing failed", exc_info=True)
@@ -3151,6 +3272,22 @@ class _CallEpoch:
         self.persisted_usage: Dict[str, int] = {}
 
 
+class OwnerOnCall(Exception):
+    """The owner is on a voice call in this chat, and a key's call would end it."""
+
+    def __init__(self) -> None:
+        super().__init__("The owner is on a voice call in this chat. Start yours when it has ended.")
+
+
+def owner_on_call(session_id: str) -> bool:
+    """Whether the owner is on a voice call in this chat, over either transport."""
+    from app.core import voice_stream
+
+    call, bridge = voice_stream.calls.get(session_id), registry.get(session_id)
+    return bool((call is not None and not call.closed and not call.api_user_id)
+                or (bridge is not None and bridge.active and not bridge._api_user_id))
+
+
 class VoiceCallRegistry:
     """In-process map of ``session_id -> VoiceBridge``."""
 
@@ -3159,6 +3296,8 @@ class VoiceCallRegistry:
         self._epochs: Dict[str, _CallEpoch] = {}
         # session_id -> (when the cap fired, the cap in minutes)
         self._capped: Dict[str, Tuple[float, int]] = {}
+        # Hang-ups of replaced calls still on their way to the provider.
+        self._hang_ups: Set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
 
     def get(self, session_id: str) -> Optional[VoiceBridge]:
@@ -3238,6 +3377,7 @@ class VoiceCallRegistry:
         conversation_surface: bool = False,
         greet: bool = False,
         api_user_id: Optional[str] = None,
+        principal: Optional[Dict[str, Any]] = None,
         caller: Optional[str] = None,
         lease=None,
     ) -> VoiceBridge:
@@ -3258,9 +3398,12 @@ class VoiceCallRegistry:
         not make the agent say hello again mid-conversation.
 
         The lock is held across the connect so two concurrent posts cannot both
-        end up registered.
+        end up registered. A key's call does not replace the owner's
+        (:class:`OwnerOnCall`).
         """
         async with self._lock:
+            if api_user_id and owner_on_call(session_id):
+                raise OwnerOnCall()
             previous = self._bridges.pop(session_id, None)
             first_attach = previous is None and session_id not in self._epochs
             if previous is not None:
@@ -3290,6 +3433,8 @@ class VoiceCallRegistry:
                 conversation_surface=conversation_surface,
                 greet=bool(greet) and first_attach,
                 api_user_id=api_user_id,
+                principal=principal,
+                on_access_ended=lambda gone: self.end_access(session_id, gone),
                 # Each attach's own caller: a replacement is a new request,
                 # authenticated again by the route.
                 caller=caller,
@@ -3301,30 +3446,64 @@ class VoiceCallRegistry:
             try:
                 await bridge.start()
             except BaseException:
-                if lease is not None:
-                    await bridge.stop(reason="setup_failed")
+                # It may already hold the socket, the chat's events and the watch.
+                await bridge.stop(reason="setup_failed")
                 raise
+            finally:
+                if previous is not None and previous.call_id != call_id:
+                    # Nothing here serves the old call any more, attached or
+                    # not, and its page has moved on. Not awaited: the provider
+                    # may be slow.
+                    task = asyncio.create_task(previous.hang_up_provider(),
+                                               name=f"voice-replaced-{session_id}")
+                    self._hang_ups.add(task)
+                    task.add_done_callback(self._hang_ups.discard)
             self._epochs[session_id] = epoch
             self._bridges[session_id] = bridge
             return bridge
 
     async def end_abandoned(self, session_id: str, bridge: VoiceBridge) -> None:
         """End a call whose browser is gone, unless a re-attach replaced it."""
+        if await self._drop(session_id, bridge):
+            await bridge.stop(reason="abandoned")
+
+    async def end_access(self, session_id: str, bridge: VoiceBridge) -> None:
+        """End a call whose key lost its access, on both of its legs."""
+        await self._drop(session_id, bridge)
+        await bridge.stop(reason=ACCESS_ENDED)
+        await bridge.hang_up_provider()
+
+    async def _drop(self, session_id: str, bridge: VoiceBridge) -> bool:
+        """Forget ``bridge`` and its call, unless a re-attach replaced it."""
         async with self._lock:
             if self._bridges.get(session_id) is not bridge:
-                return
+                return False
             self._bridges.pop(session_id, None)
             self._epochs.pop(session_id, None)
-        await bridge.stop(reason="abandoned")
+        return True
 
-    async def detach(self, session_id: str) -> bool:
+    async def settled(self) -> None:
+        """Wait for a call that is still connecting to be up, or to have failed."""
+        async with self._lock:
+            pass
+
+    async def detach(self, session_id: str, call_ids: Collection[str] = (), *,
+                     by_key: bool = False) -> Optional[bool]:
         """Stop and drop the session's bridge. ``False`` when there was none.
 
         This is the explicit end of a call: the epoch and any cap marker go with
-        it, so the next call starts a fresh clock.
+        it, so the next call starts a fresh clock. ``call_ids`` names the calls
+        the page ending it has had here; when the live one is another, nothing
+        is touched and the answer is ``None``. So it is ``by_key`` (an API key
+        asked) while the owner is on a call.
         """
         async with self._lock:
-            bridge = self._bridges.pop(session_id, None)
+            if by_key and owner_on_call(session_id):
+                return None
+            bridge = self._bridges.get(session_id)
+            if call_ids and bridge is not None and bridge.call_id not in call_ids:
+                return None
+            self._bridges.pop(session_id, None)
             self._epochs.pop(session_id, None)
             self._capped.pop(session_id, None)
         if bridge is None:
