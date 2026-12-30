@@ -455,6 +455,18 @@ describe('a reader scrolling up while a reply streams', () => {
 		expect(v.read()).toMatchObject({ scrollTop: 928, floor: 1428, following: true });
 	});
 
+	it('cuts the room below to a pane that grew without moving the view, then went back', async () => {
+		const v = view({ clientHeight: 500, scrollTop: 0, proseEnd: 320, anchorTop: 16, bubbles: [], banner: 0 }, true);
+		await v.update(turn(1, 0));
+		await v.drag(0);
+		await v.resize(900);
+		await v.frame();
+		await v.update({ ...turn(1, 0), isStreaming: false, liveTurnId: null });
+		expect(v.read()).toMatchObject({ scrollTop: 0, floor: 900, following: true });
+		await v.shortenedTo(500);
+		expect(v.read()).toMatchObject({ scrollTop: 0, floor: 500, following: true });
+	});
+
 	it('keeps a jump up without any input once the turn has ended', async () => {
 		const v = await shortAnchoredTurn();
 		// The end of the turn moves nothing, so no scroll event reports the new layout.

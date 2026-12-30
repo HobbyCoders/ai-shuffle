@@ -1890,8 +1890,8 @@
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
 		// Nothing moved, so no scroll event will take this layout as the baseline.
-		// A new pane height stays unseen: followPaneHeight still has to act on it.
-		else if (metrics?.scrollTop === lastKnownScrollTop && metrics.clientHeight === lastScrollMetrics?.clientHeight) lastScrollMetrics = metrics;
+		// A shorter pane stays unseen: followPaneHeight still has to act on it.
+		else if (metrics?.scrollTop === lastKnownScrollTop && metrics.clientHeight >= (lastScrollMetrics?.clientHeight ?? 0)) lastScrollMetrics = metrics;
 	}
 
 	/** Refresh the reserve first: at the bottom of a stale one, the next refresh scrolls the reader straight back. */

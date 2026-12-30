@@ -17,6 +17,9 @@ export function revealInTranscript(el: HTMLElement, block: 'start' | 'center'): 
 		const movesUp = block === 'start' ? row.top < top : row.top + row.height / 2 < (top + bottom) / 2;
 		if (movesUp) el.dispatchEvent(new CustomEvent(READER_JUMP_UP, { bubbles: true }));
 	}
-	const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-	el.scrollIntoView?.({ block, behavior: reduced ? 'auto' : 'smooth' });
+	// While a reply streams its rows correct the scroll position, and any such
+	// write ends an animation short of the row: go there in one step.
+	const atOnce = log?.getAttribute('aria-busy') === 'true' ||
+		(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+	el.scrollIntoView?.({ block, behavior: atOnce ? 'auto' : 'smooth' });
 }

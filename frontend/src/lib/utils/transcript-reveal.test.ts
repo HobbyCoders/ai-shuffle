@@ -28,4 +28,11 @@ describe('revealInTranscript', () => {
 		revealInTranscript(row, block);
 		expect(calls).toEqual(expected);
 	});
+
+	it.each([[true, 'auto'], [false, 'smooth']])('while a reply streams (%s) it goes there with behavior %s', (busy, behavior) => {
+		const { row } = rowAt(-500);
+		row.closest('[role="log"]')!.setAttribute('aria-busy', String(busy));
+		revealInTranscript(row, 'start');
+		expect(row.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'start', behavior });
+	});
 });
