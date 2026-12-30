@@ -64,6 +64,7 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		scrollRafPending: false, lastScrollMetrics: null, anchorRounding: null, manualNavigationReleaseUntil: 0,
 		mountedStart: 0, mountedEnd: 0, displayItems: [], pinnedTranscriptRange: () => null, STREAM_DEBUG: false,
 		scrollPositionCache: new Map(), scrollTopPersist: { schedule: () => {} }, Node, HTMLElement: Node, listeners,
+		window: { addEventListener: (type: string, fn: (e: unknown) => void) => { listeners[`window:${type}`] = fn; } },
 		queuedPrompts: { releaseStopFollow: () => {} }, pendingScrollToBottom: false,
 		document: { getElementById: () => (layout.unmounted ? null : anchorEl),
 			addEventListener: (type: string, fn: (e: unknown) => void) => { listeners[type] = fn; } },
@@ -133,7 +134,8 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		} };
 		// The column's padding is the tail reserve, and it ends the scroll content.
 		const chatColumnRef = { getBoundingClientRect: () => ({ bottom: layout.proseEnd + padding - layout.scrollTop }) };
-		const readScrollMetrics = () => ({ scrollTop: layout.scrollTop, scrollHeight: containerRef.scrollHeight, clientHeight: layout.clientHeight });
+		const readScrollMetrics = () => ({ scrollTop: layout.scrollTop, scrollHeight: containerRef.scrollHeight, clientHeight: layout.clientHeight, revision: transcriptRevision });
+		let transcriptRevision = 0;
 		function setProgrammaticScrollTop(top) {
 			containerRef.scrollTop = Math.max(0, top);
 			lastKnownScrollTop = containerRef.scrollTop;
@@ -208,7 +210,9 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 			},
 			/** Real input events, as the document sees them. */
 			press(button = 0) { listeners.pointerdown({ button, target: new Node(), pointerType: 'mouse', clientX: 100 }); },
-			key(key) { listeners.keydown({ key, target: new Node() }); },
+			key(key, ctrlKey = false) { listeners.keydown({ key, ctrlKey, target: new Node() }); },
+			/** The find bar closes, or the reader clicks back into the page. */
+			pageFocused() { listeners['window:focus'](); },
 			/** One scroll event px higher, right after a streamed delta was followed. */
 			async stepUp(px) {
 				followGrowthNow();
@@ -236,7 +240,29 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 				await settle();
 				commit();
 			},
-			/** A move with no input the chat knows (Tab, find in page), seen by the observer before its one scroll event. */
+			/** A tool run folds and the next words fill its room again, all before the
+			 * observer runs: the view is up where the clamp left it, at the old height. */
+			async foldAndRefill(px) {
+				layout.proseEnd -= px;
+				clamp();
+				layout.proseEnd += px;
+				onMutation();
+				await settle();
+				commit();
+				handleScroll();
+				await settle();
+			},
+			/** The same, first seen by the clamp's scroll event once our own scrolling is over. */
+			async foldSeenByScroll(px) {
+				layout.proseEnd -= px;
+				clamp();
+				layout.proseEnd += px;
+				transcriptRevision++;
+				handleScroll();
+				await settle();
+			},
+			olderAbove(rows, load) { earlierShown = true; olderEdgeDistance = () => rows; pagingLead = () => 2400; loadOlderItems = load; },
+			/** A jump the browser makes in one step (Tab, find in page), seen by the observer before its one scroll event. */
 			async jumpTo(top) {
 				layout.scrollTop = top;
 				onMutation();
@@ -264,7 +290,11 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		scroll(px: number): void;
 		drag(px: number): Promise<void>;
 		press(button?: number): void;
-		key(key: string): void;
+		key(key: string, ctrlKey?: boolean): void;
+		pageFocused(): void;
+		foldAndRefill(px: number): Promise<void>;
+		foldSeenByScroll(px: number): Promise<void>;
+		olderAbove(rows: number, load: () => void): void;
 		stepUp(px: number): Promise<void>;
 		shrink(px: number): Promise<void>;
 		shrinkSeenTwice(px: number): Promise<void>;
@@ -363,12 +393,60 @@ describe('a reader scrolling up while a reply streams', () => {
 		expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
 	});
 
-	it('keeps and saves a jump up that the observer sees before its scroll event', async () => {
+	it.each<[string, (v: View) => void]>([
+		['Tab', v => v.key('Tab')],
+		['find in page', v => v.key('f', true)]
+	])('keeps and saves a jump up by %s that the observer sees before its scroll event', async (_label, input) => {
 		const v = await shortAnchoredTurn();
+		input(v);
 		await v.jumpTo(300);
 		await v.frame();
 		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
 		expect(v.savedTop()).toBe(300);
+	});
+
+	/** A long reply followed at its end, both scroll baselines taken there and our own scrolling over. */
+	async function longFollowedTurn() {
+		const v = view({ clientHeight: 600, scrollTop: 0, proseEnd: 4000, anchorTop: 100, bubbles: [], banner: 0 }, false);
+		await v.update(turn(4, 0));
+		await v.drag(99999);
+		for (let i = 0; i < 3; i++) await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 3424, following: true });
+		return v;
+	}
+
+	it('keeps following when a run folds and new words bring the height back', async () => {
+		const v = await longFollowedTurn();
+		await v.foldAndRefill(244);
+		for (let i = 0; i < 3; i++) await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 3424, following: true });
+	});
+
+	it('keeps following when the scroll event is the first to see that fold', async () => {
+		const v = await longFollowedTurn();
+		await v.foldSeenByScroll(244);
+		for (let i = 0; i < 3; i++) await v.frame();
+		expect(v.read().following).toBe(true);
+	});
+
+	it('does not load older rows for a follower the layout moved up, only for a reader', async () => {
+		const v = await longFollowedTurn();
+		let loads = 0;
+		v.olderAbove(1000, () => { loads++; });
+		await v.foldSeenByScroll(244);
+		for (let i = 0; i < 3; i++) await v.frame();
+		expect(loads).toBe(0);
+		await v.drag(-300);
+		expect(loads).toBe(1);
+	});
+
+	it('ends find in page once the page has the keyboard again', async () => {
+		const v = await longFollowedTurn();
+		v.key('f', true);
+		v.pageFocused();
+		await v.foldAndRefill(244);
+		for (let i = 0; i < 3; i++) await v.frame();
+		expect(v.read().following).toBe(true);
 	});
 
 	it('does not take a fold that clamps the view for the reader, even while a button is held', async () => {

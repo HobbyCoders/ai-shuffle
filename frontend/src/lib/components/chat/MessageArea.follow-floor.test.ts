@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMessageSender, type MessageSenderDeps } from '$lib/stores/session/message-sender';
 import type { ActiveSessionState } from '$lib/stores/active-session';
 import { pendingQueue } from '$lib/stores/session/pending-queue';
-import { isUserScrollUpGesture } from '$lib/stores/session/auto-scroll';
+import { isUserScrollUpGesture, nextStickToBottom } from '$lib/stores/session/auto-scroll';
 import { createTranscriptWindow, pagingLead } from './transcript-window';
 import { landedFromQueue } from '$lib/utils/queue-handoff';
 import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
@@ -538,14 +538,15 @@ const readerTouch = between('let touchLastY = 0;', '/**\n\t * Put a reader').rep
 const readerLoadOlder = between('function loadOlderItems(', 'function loadNewerItems()');
 const readerPrefetch = between('const OLDER_TURNS_LEAD', '/** The saved range, where');
 function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: number, gap: number, overrides = {}) {
-	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, start: 10, leftOut: false, loads: 0, ...overrides };
-	new Function('env', 'kind', 'isUserScrollUpGesture', 'overOpenThought', 'pagingLead', `
+	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, start: 10, leftOut: false, loads: 0, changed: false, ...overrides };
+	new Function('env', 'kind', 'isUserScrollUpGesture', 'overOpenThought', 'pagingLead', 'nextStickToBottom', `
 		const headHeight = () => 0;
 		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = env.start, mountedEnd = 100;
 		const $activeSession = { olderHistory: env.failed ? 'failed' : env.leftOut ? 'available' : null };
 		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = (automatic) => { env.loads++; env.automatic = automatic; };
 		const containerRef = { scrollTop: env.top, scrollHeight: 10000, clientHeight: 634 };
-		const currentScrollTop = env.top, lastScrollMetrics = { scrollTop: env.top + (env.up ? 120 : -120) };
+		const currentScrollTop = env.top, currentMetrics = { ...containerRef, revision: env.changed ? 1 : 0 };
+		const shouldAutoScroll = env.follows, lastScrollMetrics = { ...containerRef, scrollTop: env.top + (env.up ? 120 : -120), revision: 0 };
 		const manualNavigationReleaseUntil = env.held ? Date.now() + 10000 : 0, displayItems = Array(100);
 		const disengageAutoScroll = () => { env.follows = false; };
 		const transcriptWindow = { loadOlder: () => ({ start: 6, end: 30 }) };
@@ -562,7 +563,7 @@ function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: n
 			handleTouchStart({ touches: [{ clientY: 100 }] });
 			handleTouchMove({ touches: [{ clientY: env.up ? 120 : 80 }] });
 		}
-	`)(env, kind, isUserScrollUpGesture, () => false, pagingLead);
+	`)(env, kind, isUserScrollUpGesture, () => false, pagingLead, nextStickToBottom);
 	return env;
 }
 
@@ -594,6 +595,10 @@ describe('older paging uses the retained mounted origin', () => {
 	it.each(['scroll', 'wheel', 'touch', 'explicit'] as const)('%s reads the next page before the reader is out of rows', kind => {
 		expect(readerEdgeProbe(kind, 0, 0, { start: 24, leftOut: true })).toMatchObject({ older: 1, loads: 1, automatic: true });
 		expect(readerEdgeProbe(kind, 0, 0, { start: 25, leftOut: true })).toMatchObject({ older: 1, loads: 0 });
+	});
+	it('a move up that a change to the transcript made pages for a reader, not for a follower', () => {
+		expect(readerEdgeProbe('scroll', 1500, 0, { changed: true })).toMatchObject({ older: 0, follows: true });
+		expect(readerEdgeProbe('scroll', 1500, 0, { changed: true, follows: false }).older).toBe(1);
 	});
 	it('ordinary scroll still respects an explicit navigation hold', () => {
 		expect(readerEdgeProbe('scroll', 1500, 3285.7, { held: true }).older).toBe(0);

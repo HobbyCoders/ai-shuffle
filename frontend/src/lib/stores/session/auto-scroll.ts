@@ -37,6 +37,8 @@ export interface ScrollMetrics {
 	scrollTop: number;
 	scrollHeight: number;
 	clientHeight: number;
+	/** Counts the changes to the transcript. Two reads of one revision saw one layout. */
+	revision?: number;
 }
 
 /**
@@ -145,6 +147,11 @@ export function isScrollUpKey(e: Pick<KeyboardEvent, 'key' | 'shiftKey'>, editin
 	return e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey);
 }
 
+/** Whether a key press opens or steps the browser's find bar, which scrolls to its match. */
+export function isFindKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey'>): boolean {
+	return e.key === 'F3' || ((e.ctrlKey || e.metaKey) && /^[fg]$/i.test(e.key));
+}
+
 /**
  * Whether the transcript just moved up under a reader who is scrolling without
  * a wheel or touch event: dragging the scrollbar, scroll keys, middle-click
@@ -185,7 +192,10 @@ export function nextStickToBottom(
 	// Reflow, content-visibility estimates and viewport resizing can move the
 	// scroll position in either direction. Only infer upward intent against
 	// unchanged geometry; wheel/touch intent still releases during reflow.
-	const layoutUnchanged = prev.scrollHeight === next.scrollHeight
+	// Equal heights do not prove that: a tool run that folds moves the view up,
+	// and the next words can bring the height back to exactly what it was.
+	const layoutUnchanged = prev.revision === next.revision
+		&& prev.scrollHeight === next.scrollHeight
 		&& prev.clientHeight === next.clientHeight;
 	const previousGap = distanceFromBottom(prev);
 	const nextGap = distanceFromBottom(next);
