@@ -1245,7 +1245,7 @@ async def _send(action, mode=None, scope=None, targets=None):
             # That reading found an install another worker had already started.
             raise UpdateNotSent("Waiting on workers to finish the previous update")
         due = [row for row in current["workers"] if row["role"] in ("staged", "available")]
-        operation = current["operation"]
+        operation = current.get("operation")
         if len(_shown(due, targets, "app")) < len(due):
             raise WorkersChanged
         if not current["plan"]["ready"]:
