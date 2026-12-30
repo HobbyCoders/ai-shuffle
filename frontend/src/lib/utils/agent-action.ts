@@ -14,6 +14,7 @@
  */
 import type { AgentAction, AgentActionCard, StoredAgentActionDecision } from '$lib/api/owner-agent';
 import { formatMessageTime } from './message-time';
+import { revealInTranscript } from './transcript-reveal';
 
 /** One item of a post's `proposed_actions` (app/core/agent_actions.py:proposed_entry). */
 export interface ProposedAction {
@@ -406,7 +407,7 @@ export function focusAgentAction(actionId: string, root: ParentNode = document):
 	const card = agentActionCard(root, actionId);
 	if (!card) return false;
 	const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-	card.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+	revealInTranscript(card, 'center');
 	card.focus?.({ preventScroll: true });
 	card.animate?.(
 		[

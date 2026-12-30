@@ -24,7 +24,8 @@ function followWrites(options: Record<string, unknown>) {
 		const renderedFollowEnd = () => 4156;
 		const resolveAnchoredRevealDelta = (top, height, end) => Math.max(0, end - top - height);
 		const windowShifting = false, pendingScrollToBottom = false, lastKnownScrollTop = env.last;
-		const lastScrollMetrics = { scrollTop: env.last, scrollHeight: 4180, clientHeight: 641 };
+		const clampToRestore = null;
+		let lastScrollMetrics = { scrollTop: env.last, scrollHeight: 4180, clientHeight: 641 };
 		const readerIsScrolling = () => env.scrolling;
 		const readScrollMetrics = () => ({ scrollTop: 3279, scrollHeight: 4180, clientHeight: 641 });
 		let readerMoved = false;

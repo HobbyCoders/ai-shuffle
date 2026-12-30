@@ -394,6 +394,19 @@ describe('a reader scrolling up while a reply streams', () => {
 	});
 
 	it.each<[string, (v: View) => void]>([
+		['a button is held', v => v.press()],
+		['the find bar is open', v => v.key('f', true)]
+	])('does not take that clamp for the reader while %s', async (_label, input) => {
+		const v = await shortAnchoredTurn();
+		input(v);
+		await v.shrinkSeenTwice(80);
+		expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
+		// Their own move up afterwards still counts.
+		await v.jumpTo(300);
+		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
+	});
+
+	it.each<[string, (v: View) => void]>([
 		['Tab', v => v.key('Tab')],
 		['find in page', v => v.key('f', true)]
 	])('keeps and saves a jump up by %s that the observer sees before its scroll event', async (_label, input) => {
@@ -407,9 +420,8 @@ describe('a reader scrolling up while a reply streams', () => {
 
 	it('keeps a jump up without any input once the turn has ended', async () => {
 		const v = await shortAnchoredTurn();
+		// The end of the turn moves nothing, so no scroll event reports the new layout.
 		await v.update({ ...turn(4, 0), isStreaming: false, liveTurnId: null });
-		await v.drag(0);
-		await v.frame();
 		await v.jumpTo(300);
 		await v.frame();
 		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });

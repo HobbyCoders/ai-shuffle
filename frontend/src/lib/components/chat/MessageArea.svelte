@@ -264,6 +264,8 @@
 	// nextStickToBottom() so it can measure scroll direction against the same
 	// geometry the user actually saw.
 	let lastScrollMetrics: ScrollMetrics | null = null;
+	/** A clamp whose place the anchor's maintenance is about to restore. */
+	let clampToRestore: ScrollMetrics | null = null;
 	// Set on session switch — ensures scroll-to-bottom fires after messages load,
 	// even if intermediate DOM changes set shouldAutoScroll to false.
 	let pendingScrollToBottom = false;
@@ -1820,7 +1822,7 @@
 		// grow back under must not read as the reader moving up (followGrowthNow).
 		// lastKnownScrollTop stays: it is the place to restore (beforeShrink).
 		const clamped = followerClamp();
-		if (clamped) lastScrollMetrics = clamped;
+		if (clamped) lastScrollMetrics = clampToRestore = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
 			clientHeight: containerRef.clientHeight - roomUnderReserve(),
 			contentAfterAnchor,
@@ -1830,6 +1832,7 @@
 		// taller queue, say) has no owner left to shrink it.
 		if (latestTurnTailPx > tailReservePx) latestTurnTailPx = tailReservePx;
 		await tick();
+		if (clampToRestore === clamped) clampToRestore = null;
 		if (!containerRef || currentTurnAnchorId !== maintainedTurnId
 			|| maintainedWindowVersion !== windowShiftVersion || windowShifting) return;
 
@@ -1877,7 +1880,7 @@
 		// and a move without input (voice control, a screen reader) is theirs too.
 		const metrics = readScrollMetrics();
 		if (metrics && !windowShifting && !pendingScrollToBottom &&
-			((readerIsScrolling() && isReaderScrollUp(lastKnownScrollTop, metrics)) ||
+			((readerIsScrolling() && isReaderScrollUp(clampToRestore?.scrollTop ?? lastKnownScrollTop, metrics)) ||
 				(!$activeSession.isStreaming && lastScrollMetrics && !nextStickToBottom(true, lastScrollMetrics, metrics)))) {
 			readerMoved = true; // handleScroll saves the place and pages for it.
 			return disengageAutoScroll();
@@ -1885,6 +1888,8 @@
 		const contentEnd = renderedFollowEnd();
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
+		// Nothing moved, so no scroll event will take this layout as the baseline.
+		else if (metrics?.scrollTop === lastKnownScrollTop) lastScrollMetrics = metrics;
 	}
 
 	/** Refresh the reserve first: at the bottom of a stale one, the next refresh scrolls the reader straight back. */

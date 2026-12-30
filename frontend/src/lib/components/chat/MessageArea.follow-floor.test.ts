@@ -53,7 +53,7 @@ function probe() {
 		landedFromQueue, visibleTurnError
 	};
 	const create = new Function('env', `
-		let $activeSession = env.session, lastKnownScrollTop = env.scrollTop, transcriptRevision = 0;
+		let $activeSession = env.session, lastKnownScrollTop = env.scrollTop, transcriptRevision = 0, clampToRestore = null;
 		let followedViewportEnd = 0, followedProseEnd = 0, followedFloorContext = null;
 		let presentedTailError = null, tailErrorOffsetPx = 0, tailQueueSlotPx = 0, handoffSlotPx = 0;
 		let handoffPainted = false, heldBlankPx = 0, handoffHold = 0;
