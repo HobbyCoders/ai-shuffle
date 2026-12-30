@@ -504,7 +504,7 @@ From `frontend/package-lock.json`, all locked packages (the build bundles from t
 | is-reference | 3.0.3 | MIT | https://www.npmjs.com/package/is-reference/v/3.0.3 |
 | jiti | 2.7.0 | MIT | https://www.npmjs.com/package/jiti/v/2.7.0 |
 | js-tokens | 4.0.0 | MIT | https://www.npmjs.com/package/js-tokens/v/4.0.0 |
-| js-yaml | 4.3.2 | MIT | https://www.npmjs.com/package/js-yaml/v/4.3.2 |
+| js-yaml | 4.3.3 | MIT | https://www.npmjs.com/package/js-yaml/v/4.3.3 |
 | jsdom | 27.4.0 | MIT | https://www.npmjs.com/package/jsdom/v/27.4.0 |
 | json-schema-to-typescript | 15.0.4 | MIT | https://www.npmjs.com/package/json-schema-to-typescript/v/15.0.4 |
 | lightningcss | 1.32.0 | MPL-2.0 | https://www.npmjs.com/package/lightningcss/v/1.32.0 |
@@ -631,7 +631,7 @@ From `frontend/package-lock.json`, all locked packages (the build bundles from t
 | whatwg-mimetype | 4.0.0 | MIT | https://www.npmjs.com/package/whatwg-mimetype/v/4.0.0 |
 | whatwg-url | 15.1.0 | MIT | https://www.npmjs.com/package/whatwg-url/v/15.1.0 |
 | why-is-node-running | 2.3.0 | MIT | https://www.npmjs.com/package/why-is-node-running/v/2.3.0 |
-| ws | 8.23.1 | MIT | https://www.npmjs.com/package/ws/v/8.23.1 |
+| ws | 8.23.2 | MIT | https://www.npmjs.com/package/ws/v/8.23.2 |
 | xml-name-validator | 5.0.0 | Apache-2.0 | https://www.npmjs.com/package/xml-name-validator/v/5.0.0 |
 | xmlchars | 2.2.0 | MIT | https://www.npmjs.com/package/xmlchars/v/2.2.0 |
 | zimmerframe | 1.1.4 | MIT | https://www.npmjs.com/package/zimmerframe/v/1.1.4 |

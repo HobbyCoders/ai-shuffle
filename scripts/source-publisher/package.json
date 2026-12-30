@@ -5,5 +5,10 @@
   "description": "Pinned Wrangler CLI for app source and installer publication; cloud services live separately.",
   "devDependencies": {
     "wrangler": "4.131.1"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.2"
+    }
   }
 }
