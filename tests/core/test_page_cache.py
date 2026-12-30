@@ -338,6 +338,21 @@ def test_what_goes_away_while_a_pass_still_looks_does_not_count(world: World) ->
     assert sum(name.startswith("busy") for name in given) * 32 <= 64
 
 
+def test_a_budget_window_that_ends_during_the_measurement_is_over(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _known_in_use(world)
+    world.bound._cost, world.bound._cost_since = 0, world.now + 1  # 14 seconds old at the next pass
+    measured = world.bound._still_there
+
+    def slowly(*args) -> int:
+        world.now += 2
+        return measured(*args)
+
+    monkeypatch.setattr(world.bound, "_still_there", slowly)
+    assert len(world.step()) * 32 == 64
+
+
 def test_a_look_that_always_takes_several_parts_still_holds_the_bound(
     world: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

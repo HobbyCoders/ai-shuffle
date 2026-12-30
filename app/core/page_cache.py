@@ -267,7 +267,8 @@ class FileCacheCeiling:
             piece, now = pieces[key], self._clock()  # it may be a later part of this pass
             if total > self._ceiling and now - looked > PASS_SECONDS:
                 # The look may have taken many parts, and some of what it found be gone.
-                total, looked = freed + self._still_there(seen), self._clock()
+                total = freed + self._still_there(seen)
+                now = looked = self._clock()
             wanted = min(total - self._ceiling + step, PASS_BYTES) if total > self._ceiling else 0
             if now - self._cost_since >= INTERVAL_SECONDS:
                 self._cost, self._cost_since = 0, now
