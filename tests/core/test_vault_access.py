@@ -215,8 +215,8 @@ async def test_grant_rechecked_after_bypass_decision(broker, ssh_target, tmp_pat
     grant = await broker.create("chat", spec)
     real_bypasses = vault_access.session_bypasses_confirmation
 
-    async def invalidate_after_decision(session_id):
-        bypasses = await real_bypasses(session_id)
+    async def invalidate_after_decision(session_id, **asked):
+        bypasses = await real_bypasses(session_id, **asked)
         assert bypasses
         if invalidated == "expired":
             broker.grants[grant["id"]].expires_at = 0

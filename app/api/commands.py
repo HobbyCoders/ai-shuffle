@@ -22,6 +22,8 @@ from app.db import database
 from app.db.async_database import run_maintenance, run_sync
 from app.api.auth import require_auth
 from app.api.sessions import check_transcript_access
+from app.api.sessions_helpers import check_session_access
+from app.api.sessions_permissions import request_sender
 from app.api.common import resolve_project_path
 from app.api.command_context import command_context, command_provider_kind, command_setting_sources
 from app.core.slash_commands import (
@@ -291,7 +293,7 @@ async def get_rewind_checkpoints(session_id: str, http_request: Request = None):
 
     Uses JSONL rewind service to parse checkpoints directly from JSONL file.
     """
-    session = await _load_session_for_rewind(session_id, http_request)
+    session = await _load_session_for_rewind(session_id, http_request, changes=False)
     from app.api.rewind_owner import forward_rewind
     remote = await forward_rewind(session, "checkpoints")
     if remote is not None:
@@ -749,7 +751,8 @@ async def execute_rewind(session_id: str, request: RewindRequestV2, http_request
         # refused here, before it can be forwarded.
         return RewindResponseV2(success=False, message="Rewind refused", error=_NAMELESS_REWIND)
     from app.api.rewind_owner import forward_rewind
-    remote = await forward_rewind(session, "execute", request.model_dump())
+    remote = await forward_rewind(session, "execute", request.model_dump(),
+                                  sender=request_sender(http_request) if http_request else None)
     if remote is not None:
         return RewindResponseV2.model_validate(remote)
 
@@ -772,13 +775,16 @@ async def execute_rewind(session_id: str, request: RewindRequestV2, http_request
     return await session_admission.finish_unattended(rewind())
 
 
-async def _load_session_for_rewind(session_id: str, http_request: Optional[Request]) -> dict:
-    """The chat, if this caller may read it: the rule every rewind route follows."""
+async def _load_session_for_rewind(session_id: str, http_request: Optional[Request], *, changes: bool = True) -> dict:
+    """The chat, if this caller may read it, and rewind it unless it only reads
+    (``changes``): the rule every rewind route follows."""
     session = await run_sync(database.get_session, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     if http_request is not None:
         await check_transcript_access(http_request, session)
+        if changes:
+            await run_sync(check_session_access, http_request, session, changes=True)
     return session
 
 

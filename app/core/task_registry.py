@@ -596,6 +596,11 @@ class TaskRegistry:
         if insert_order:
             self._turn_orders[session_id] = max(int(insert_order), self._turn_orders.get(session_id, 0))
 
+    def owner_asked(self, session_id: str, task_id: str) -> Optional[bool]:
+        """Whether the owner asked for this work, as recorded when it started;
+        None when there is no record of that here."""
+        return self._tasks.get(session_id, {}).get(task_id, {}).get("owner_asked")
+
     def task_turn_order(self, session_id: str, task_id: str) -> Optional[int]:
         """The ``insert_order`` of the turn this run started under, when it is known.
 
@@ -993,8 +998,12 @@ class TaskRegistry:
         worker_name: Optional[str] = None,
         receipt_only: bool = False,
         assignment_owner: bool = True,
+        owner_asked: bool = False,
     ) -> None:
         """Register a new task (idempotent — if it already exists, update it).
+
+        ``owner_asked``: whether the owner asked for the work, in an API key's
+        chat. Stored with it, and what its report reads (:meth:`owner_asked`).
 
         ``name`` is the roster name a Task-tool worker is addressed by (see
         ``to_wire``); ``agent`` stays the agent type's display name.
@@ -1063,6 +1072,7 @@ class TaskRegistry:
                     now = (datetime.fromisoformat(previous_start) + timedelta(microseconds=1)).isoformat()
                 existing["started_at"] = now
                 existing["turn_order"] = self._turn_orders.get(session_id)
+                existing["owner_asked"] = owner_asked
                 existing.pop("turn_order_upper_bound", None)
                 existing.pop("notification_delivered", None)
                 retained = self._recent_terminal.get(session_id)
@@ -1102,6 +1112,7 @@ class TaskRegistry:
             "started_at": now,
             "updated_at": now,
             "turn_order": self._turn_orders.get(session_id),
+            "owner_asked": owner_asked,
         }
         if remote_device_id:
             bucket[task_id]["remote_device_id"] = remote_device_id
@@ -1257,6 +1268,7 @@ class TaskRegistry:
                     "started_at": record.get("started_at"),
                     "updated_at": record.get("updated_at"),
                     "turn_order": record.get("turn_order"),
+                    "owner_asked": record.get("owner_asked"),
                     "turn_order_upper_bound": record.get("turn_order_upper_bound"),
                     "summary": record.get("summary"),
                     "reason": record.get("reason"),
@@ -1344,6 +1356,7 @@ class TaskRegistry:
                 "report_path": row.get("report_path"),
                 "report_chars": row.get("report_chars"),
                 "started_at": _iso(row.get("started_at")),
+                "owner_asked": row.get("owner_asked"),
                 # Old installs omit these columns when reusing a task id. An
                 # unchanged order must not become authority over that NEW run.
                 # Timestamps are equality tokens here, never ordering evidence.
@@ -1649,8 +1662,10 @@ class TaskRegistry:
                 owners.append(session_id)
         return owners
 
-    def resume_task(self, session_id: str, task_id: str, *, assignment_owner: bool = True) -> None:
+    def resume_task(self, session_id: str, task_id: str, *, assignment_owner: bool = True,
+                    owner_asked: bool = False) -> None:
         """Resume reporting; a peer resumer is not a dispatch/assignment owner.
+        ``owner_asked``: as in :meth:`start_task`, for what resumed it.
 
         Non-owner continuations persist for their report lifecycle but never
         become assignment-authority edges, including after hydration.
@@ -1670,7 +1685,8 @@ class TaskRegistry:
         self.start_task(session_id, task_id, "agent", row.get("subject") or "Worker continuation",
                         tool_use_id=task_id, agent=row.get("agent"), name=row.get("name"),
                         model=row.get("model"),
-                        assignment_owner=assignment_owner and row.get("assignmentOwner", True))
+                        assignment_owner=assignment_owner and row.get("assignmentOwner", True),
+                        owner_asked=owner_asked)
 
     def get_task(
         self, session_id: str, task_id: str, *, durable: bool = False

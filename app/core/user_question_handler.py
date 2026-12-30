@@ -10,9 +10,10 @@ Handles AskUserQuestion tool calls by:
 import asyncio
 import logging
 import uuid
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Mapping, Optional
 from weakref import WeakValueDictionary
 
+from app.core import api_user_scope
 from app.core.config import settings
 from app.core.interaction_wait import Cards
 from app.db.async_database import run_sync
@@ -433,6 +434,9 @@ class UserQuestionHandler:
         }
         if nonblocking:
             payload["nonblocking"] = True
+        asker = await run_sync(api_user_scope.card_asked_by, session_id, payload)
+        if asker:
+            payload[api_user_scope.ASKED_BY_KEY] = asker
         ttl = None if nonblocking else _question_ttl_seconds()
         if ttl is not None and ttl_seconds:
             ttl = max(1, min(ttl, int(ttl_seconds)))
@@ -498,8 +502,8 @@ class UserQuestionHandler:
 
         # A toggle can land between the preflight check and this insert.
         # Recheck with the row visible so the global/local sweep cannot miss it.
-        from app.core.away_mode import answers_questions_async, release_pending_questions
-        if await answers_questions_async(session_id):
+        from app.core.away_mode import answers_questions_async, card_owner, release_pending_questions
+        if await answers_questions_async(session_id, owner=card_owner(payload)):
             await release_pending_questions(session_id)
 
         if nonblocking:
@@ -638,7 +642,7 @@ class UserQuestionHandler:
     async def _answer_nonblocking(
         self, row: Dict[str, Any], envelope: Dict[str, Any],
         answered_by_device: Optional[str], *, human_input: bool,
-        person_entered: Any = False,
+        person_entered: Any = False, sender: Optional[Mapping[str, Any]] = None,
     ) -> bool:
         from app.core import interaction_events, interaction_wait, turn_claim, turn_manager
         from app.core import turn_scheduler
@@ -670,10 +674,19 @@ class UserQuestionHandler:
         handoff_context = await run_sync(_confirmed_handoff_context, session_id, row["payload"])
         if handoff_context:
             prompt = handoff_context + "\n\n" + prompt
-        # Inherit the latest runnable context, not settings from when a days-old
+        # A person's answer is theirs; Away's is for whoever's turn asked.
+        stamp = sender if human_input else await run_sync(
+            api_user_scope.card_stamp, session_id, row["payload"])
+        # Inherit their latest runnable context, not settings from when a days-old
         # question was posted. Keep only transport attribution from its payload.
-        context = await run_sync(turn_scheduler._latest_context_turn, session_id) or {}
-        context = {**context, "payload": turn_scheduler._context_payload(context)}
+        context, _ = await run_sync(
+            turn_scheduler.requester_context, session_id, api_user_scope.owner_asked(stamp or {}, "user"))
+        payload = turn_scheduler._context_payload(context)
+        if stamp is not None:
+            for key in ("user_id", "api_user_id"):
+                payload.pop(key, None)
+            payload.update({key: value for key, value in stamp.items() if value})
+        context = {**context, "payload": payload}
         accepted = await run_sync(
             interactions.answer_question_and_enqueue, row, envelope,
             answered_by_device, prompt, context, human_input=human_input,
@@ -694,6 +707,7 @@ class UserQuestionHandler:
             await run_sync(
                 wakeup_service.cancel_session_wakeups, session_id,
                 exclude_source=wakeup_service.HELD_PEER_SOURCE,
+                asked=api_user_scope.owner_asked(stamp or {}, "user"),
             )
             task_registry.clear_user_stop(session_id)
         except Exception:
@@ -726,6 +740,7 @@ class UserQuestionHandler:
         skipped: Optional[List[str]] = None,
         *, human_input: bool = True,
         person_entered: Any = False,
+        sender: Optional[Mapping[str, Any]] = None,
     ) -> bool:
         from app.core import interaction_wait
         from app.db import interactions
@@ -742,9 +757,15 @@ class UserQuestionHandler:
             logger.warning(f"Question request not found: {request_id}")
             return False
         envelope = build_answer_envelope(answers, dismissed=dismissed, skipped=skipped)
-        if (row.get("payload") or {}).get("nonblocking"):
+        nonblocking = (row.get("payload") or {}).get("nonblocking")
+        # An answer a person gives to a nonblocking question is their own message.
+        if (sender is not None and not (nonblocking and human_input) and await run_sync(
+                api_user_scope.answer_refusal, sender, session_id, row.get("payload") or {})):
+            logger.info("Question %s was not answered: it is the owner's to answer", request_id)
+            return False
+        if nonblocking:
             return await self._answer_nonblocking(row, envelope, answered_by_device, human_input=human_input,
-                                                  person_entered=person_entered)
+                                                  person_entered=person_entered, sender=sender)
         answered = await run_sync(
             interactions.answer_interaction, row["id"], envelope, answered_by_device
         )
@@ -775,6 +796,7 @@ class UserQuestionHandler:
         skipped: Optional[List[str]] = None,
         *, human_input: bool = True,
         person_entered: Any = False,
+        sender: Optional[Mapping[str, Any]] = None,
     ) -> bool:
         """
         Respond to a user question request.
@@ -798,6 +820,9 @@ class UserQuestionHandler:
                 host authenticated, and the peer channel passes what the
                 answering worker stated. Omitted, the answer is not
                 person-entered (``turns.PERSON_ENTERED_KEY``).
+            sender: Who answered: the ``user_id`` and ``api_user_id`` the host
+                authenticated. The answer's turn runs for them; empty, it runs
+                as the key the chat belongs to, else as the owner.
 
         Returns:
             True if response was processed, False if request not found
@@ -811,6 +836,7 @@ class UserQuestionHandler:
             skipped=skipped,
             human_input=human_input,
             person_entered=person_entered,
+            sender=sender,
         )
 
     def get_pending_questions(self, session_id: str) -> List[Dict[str, Any]]:

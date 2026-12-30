@@ -72,7 +72,8 @@ def chat(desktop, monkeypatch):
                         "client": ("127.0.0.1", 1234), "headers": [(b"host", b"localhost"), (b"origin", b"http://localhost")]},
                        AsyncMock(), AsyncMock())
     socket.state.mobile_tool_principal = {"kind": "admin", "principal_id": "install"}
-    handler = SimpleNamespace(websocket=socket, api_user_id=None, device_id="desktop", send_json=AsyncMock(),
+    handler = SimpleNamespace(websocket=socket, api_user_id=None, device_id="desktop",
+                              _sender={"user_id": "admin", "api_user_id": None}, send_json=AsyncMock(),
                               _may_act_on_session=AsyncMock(return_value=True), _network_owner=AsyncMock(return_value=None))
     token = talk_control.bind(runtime)
     try:

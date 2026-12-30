@@ -156,6 +156,8 @@ A call can attach to a chat another device runs. The call runs on this device; r
 
 On a Realtime call the voice agent gets the app configuration tools only when the owner attaches the call to one of the owner's sessions; a call attached with an API key, or on a session an API key started, never gets them.
 
+While the owner is on a call in a session, attaching one with an API key returns `409`; attach again when the owner's call has ended.
+
 ### POST /api/v1/voice/sessions/{session_id}/secret
 
 Get a fresh client secret for an existing voice session. Without a body it refreshes the running call, which keeps the engine, voice and provider it started with. Send `{"new_call": true}` when you start a new call on the session: if no call is running, the call uses the current voice settings (engine, voice, provider and options), with the same fallbacks as a new session.
@@ -197,7 +199,7 @@ curl -X POST http://localhost:8000/api/v1/voice/sessions/0f6c2d1e-7a4b-4c1d-9e2f
 
 End the call and mark the session inactive. Agents the call started keep running. Safe to repeat, and it works even if voice mode was turned off during the call. Returns `{"ok": true}`.
 
-The body is optional. `{"reason": "user"}` names what ended the call, such as `user`, `replaced`, `playback-backlog` or `provider-closed`. The reason is only written to the server log; a value that is not a short lowercase label is logged as `unrecognized` and never fails the request.
+The body is optional. `{"reason": "user"}` names what ended the call, such as `user`, `replaced`, `playback-backlog` or `provider-closed`. The reason is only written to the server log; a value that is not a short lowercase label is logged as `unrecognized` and never fails the request. `{"call_ids": ["rtc_abc123"]}` lists the calls your client attached: the hangup then ends the session's call only if it is one of them. Without it, the session's current call ends, so send no hangup for a call you never attached. A hangup made with an API key leaves the owner's call up.
 
 **Auth:** Required. An API key can use it only on its own voice sessions (`403` otherwise).
 

@@ -70,6 +70,7 @@ import { markQuestionSent, sentQuestions } from './sent-questions';
 import { get } from 'svelte/store';
 import { rateLimit, resolveBucket } from '../rate-limit';
 import { sessionEphemeralCache } from '../session-cache';
+import { fixedAgentChats } from '../subagent-chats';
 import { noteSentEffortPin } from './sent-effort-pin';
 import { __resetWatchChats, chatAnswer, watchChats } from '../watch-chats';
 import { thoughtChoices } from './thought-choices';
@@ -1738,8 +1739,8 @@ describe('ws-message-handlers', () => {
 			});
 			handlers = createMessageHandlers(deps);
 			return {
-				announce(sessionId: string, profile_id: string) {
-					handlers.handleMessage({ event_type: 'session_updated', session_id: sessionId, data: { updates: { profile_id } } });
+				announce(sessionId: string, profile_id: string, more: Record<string, unknown> = {}) {
+					handlers.handleMessage({ event_type: 'session_updated', session_id: sessionId, data: { updates: { profile_id, ...more } } });
 				},
 				get state() { return state; },
 			};
@@ -1769,6 +1770,20 @@ describe('ws-message-handlers', () => {
 			expect(sessionEphemeralCache.restore('elsewhere')?.profile).toBe('overseer');
 			expect(sessionEphemeralCache.restore('picked')?.profile).toBe('reviewer');
 			expect(b.state.profile).toBe('engineer');
+		});
+
+		it('locks a subagent on the agent a send fixed there, over an unsent pick', () => {
+			const b = openOnEngineer({ profile: 'reviewer', bindingPicks: { profile: true, fast: true } });
+			sessionEphemeralCache.save('elsewhere', { ...b.state, sessionId: 'elsewhere' } as never);
+			expect(get(fixedAgentChats).has('session-1')).toBe(false);
+			b.announce('session-1', 'overseer', { agent_fixed: true });
+			b.announce('elsewhere', 'overseer', { agent_fixed: true });
+			expect(b.state.profile).toBe('overseer');
+			expect(b.state.bindingPicks).toEqual({ fast: true });
+			expect(sessionEphemeralCache.restore('elsewhere')?.profile).toBe('overseer');
+			expect([...get(fixedAgentChats)]).toEqual(expect.arrayContaining(['session-1', 'elsewhere']));
+			b.announce('session-1', 'overseer');
+			expect(get(fixedAgentChats).has('session-1')).toBe(true);
 		});
 	});
 

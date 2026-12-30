@@ -4855,6 +4855,7 @@ class HarnessAdapter:
         (the app session id fallback and the agent's rules are DB reads) and
         raises when the lookup fails.
         """
+        from app.core.api_user_scope import asking_key_once
         from app.core.permission_handler import permission_handler
         from app.core.provider.delegated_saved_rules import saved_rule_decision
         from app.core.provider_agent_approvals import lineage
@@ -4868,12 +4869,13 @@ class HarnessAdapter:
         def _lookup() -> Optional[str]:
             sid = self._resolve_app_session_id(strict=True)
             profile = self._rules_profile or extra.get("profile_id")
-            found = [saved_rule_decision(sid, profile, n, tool_input or {}) for n in names]
+            asking = asking_key_once(sid or "")
+            found = [saved_rule_decision(sid, profile, n, tool_input or {}, asking) for n in names]
             if "deny" in found:
                 return "deny"
             # Only a Deny counts from the chats above, and they are looked up
             # only when some other chat holds one for this call.
-            denying = {s for n in names for s in permission_handler.sessions_denying(n, tool_input or {})}
+            denying = {s for n in names for s in permission_handler.sessions_denying(n, tool_input or {}, asking)}
             if sid and denying and denying.intersection(lineage(sid)):
                 return "deny"
             return next((d for d in found if d), None)

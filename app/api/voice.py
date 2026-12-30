@@ -305,8 +305,10 @@ class VoicePreviewRequest(BaseModel):
 
 
 class VoiceHangupRequest(BaseModel):
-    """Why the client ended the call, for the hangup log line only (#1671)."""
+    """Why the client ended the call, for the hangup log line only (#1671), and
+    the ``call_id`` of each connection it attached during the call."""
     reason: Optional[str] = None
+    call_ids: List[str] = Field(default_factory=list, max_length=64)
 
 
 # Short kebab-case labels only: the reason reaches the log, never free text.
@@ -1505,6 +1507,11 @@ async def attach_voice_call(
     provider_row = await run_sync(_resolve_provider_row, config["provider_id"], None, api_user, config["model"])
     api_key = await _provider_api_key(provider_row, api_user=api_user)
     caller = await run_sync(_request_caller, http_request)
+    principal = None
+    if api_user is not None:
+        # The key itself, not only whose it is: a rotated key ends its call.
+        from app.api.chat_query import _request_query_principal
+        principal = await run_sync(_request_query_principal, http_request)
 
     from app.core import talk_control
 
@@ -1528,6 +1535,7 @@ async def attach_voice_call(
             conversation_surface=session_row.get("mode") != "voice",
             greet=greet,
             api_user_id=(api_user or {}).get("id"),
+            principal=principal,
             caller=caller,
             lease=lease,
         )
@@ -1536,6 +1544,8 @@ async def attach_voice_call(
             bridge.local_desktop_owner = True
     except HTTPException:
         raise
+    except voice_bridge.OwnerOnCall as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         logger.warning(
             "Voice: sideband attach failed for session %s: %s", session_id, exc,
@@ -1592,7 +1602,9 @@ async def hangup_voice_call(
 
     The optional ``reason`` names what ended the call on the client (the End
     button, a dropped connection, a playback backlog...). It is only logged,
-    and an unexpected value never fails the hangup.
+    and an unexpected value never fails the hangup. ``call_ids`` limits the
+    hangup to the calls it names, so a page whose call was replaced leaves the
+    new one alone; without it, whatever call the session has ends.
 
     Tears down ONLY the bridge and the realtime session — dispatched workers
     deliberately survive the call ending. No flag gate: ending a
@@ -1601,10 +1613,21 @@ async def hangup_voice_call(
     from app.core import voice_bridge
 
     row = await _require_voice_session(http_request, session_id)
-    _forget_client_secret(session_id)
     from app.core import voice_stream
-    stream_stopped = await voice_stream.stop(session_id)
-    stopped = await voice_bridge.registry.detach(session_id) or stream_stopped
+    by_key = get_api_user_from_request(http_request) is not None
+    call_ids = body.call_ids if body else []
+    secret = _SESSION_CLIENT_SECRETS.get(session_id)
+    # Only a connection without a sideband has no call id, so a page naming
+    # calls never ends a streamed one.
+    stopped = None if call_ids and session_id in voice_stream.calls else (
+        await voice_bridge.registry.detach(session_id, call_ids, by_key=by_key))
+    if stopped is None:
+        logger.info("Voice: hangup for session %s ignored, its call is another page's or the owner's", session_id)
+        return VoiceOkResponse()
+    if _SESSION_CLIENT_SECRETS.get(session_id) is secret:
+        _forget_client_secret(session_id)
+    if not (by_key and voice_bridge.owner_on_call(session_id)):  # Nothing awaited since: still true in stop.
+        stopped = await voice_stream.stop(session_id) or stopped
 
     # Creation stamps ``is_active`` True and, until this, nothing in the voice
     # lane ever wrote it back — so every finished call left a session card that
@@ -1673,6 +1696,7 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
     from app.api.ws_auth import authenticate_websocket
     from app.api.ws_key_watch import watch_api_key
     from app.core import preview_access, voice_stream
+    from app.core.voice_bridge import OwnerOnCall, owner_on_call, registry
 
     try:
         # Apply the cookie ceiling before even an independent owner can join,
@@ -1717,10 +1741,14 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
             # A PC-control call keeps the plain socket, without video.
             from app.core.voice_live_rtc import stream_class
             live_12 = await stream_class(config)
-        if resume == "1":
-            # The caller already has access to this session, which is all the
-            # hangup endpoint asks to end the same call.
+        if resume == "1" and not (api_user and owner_on_call(session_id)):
+            # The caller may hang this call up, so it may replace it too.
             await voice_stream.take_over(session_id)
+        if api_user:
+            await registry.settled()
+            if owner_on_call(session_id):
+                raise HTTPException(409, str(OwnerOnCall()))
+        # No await from here to the reservation.
         if session_id in voice_stream.calls:
             raise HTTPException(409, "This voice session already has an audio connection.")
         if len(voice_stream.calls) >= voice_stream.MAX_CONNECTIONS:
@@ -1775,9 +1803,15 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
             lease.direct = direct
             call.lease = lease
         await websocket.accept()
-        # A revoked API key loses the call and the provider connection it
-        # pays for (app.api.ws_key_watch).
-        async with watch_api_key(websocket, on_revoke=lambda: call.close()):
+        # A revoked API key, or one that lost this conversation, loses the call
+        # and the provider connection it pays for (app.api.ws_key_watch).
+        from app.core import api_user_scope
+
+        def lost_conversation():
+            return api_user_scope.attached_refusal(
+                (api_user or {}).get("id"), database.get_session(session_id))
+
+        async with watch_api_key(websocket, on_revoke=lambda: call.close(), refusal=lost_conversation):
             await call.run()
     finally:
         if lease is not None:

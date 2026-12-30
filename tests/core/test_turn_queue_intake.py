@@ -66,7 +66,10 @@ def _stub_outcome(monkeypatch, usage=None, text="hello there",
                   error=None, interrupted=False):
     """Stub the durable-log readers the intakes derive their reply from."""
     from app.core import turn_outcome
+    from app.db import turns as turns_db
 
+    monkeypatch.setattr(turns_db, "get_answering_turn",
+                        lambda turn_id: {"id": turn_id, "started_at": "2026-01-01T00:00:00+00:00"})
     monkeypatch.setattr(
         turn_outcome, "final_turn_outcome",
         lambda sid, turn_id=None: {"usage": usage or {}, "error": error,
@@ -269,7 +272,7 @@ def _wire_connector(monkeypatch, manager, instance, session_row,
     )
     monkeypatch.setattr(
         db, "get_api_user",
-        lambda uid: api_user or {"id": uid, "profile_ids": ["default"], "project_id": None},
+        lambda uid, **_: api_user or {"id": uid, "profile_ids": ["default"], "project_id": None, "is_active": True},
     )
     monkeypatch.setattr(db, "get_all_profiles", lambda: [{"id": "default"}])
     monkeypatch.setattr(

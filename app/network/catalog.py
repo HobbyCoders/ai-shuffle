@@ -527,7 +527,8 @@ def hydrate(session_id: str) -> int:
 #: its account label (#1849, #1873) and its permission binding (#1887). A
 #: device that does not run the chat changes the binding through the owner's
 #: control channel (``permission-mode``, ``run-settings``), never its copy.
-OWNER_ONLY_SESSION_FIELDS = ("provenance_owner", "permission_mode", "permission_ceiling")
+OWNER_ONLY_SESSION_FIELDS = ("provenance_owner", "permission_mode", "permission_ceiling",
+                             "owner_permission_mode", "owner_away_mode", "owner_worker", "worker_launch")
 
 
 def _provenance_from(cursor, record: Dict[str, Any], origin_device_id: Optional[str],
@@ -585,7 +586,7 @@ def prepare_session_mirror(cursor, record: Dict[str, Any], *, origin_device_id: 
     if not record.get("api_user_id") and record.get("id"):
         # A copy that names no API key never erases the key this worker holds
         # for the session (a hub placing a key's session on a runner that did
-        # not keep it). Deleting the key clears the column locally (SET NULL).
+        # not keep it, or a worker that deletes a key's row).
         cursor.execute("SELECT api_user_id FROM sessions WHERE id = %s", (record["id"],))
         local = cursor.fetchone()
         if local is not None and local["api_user_id"]:
@@ -597,6 +598,9 @@ def prepare_session_mirror(cursor, record: Dict[str, Any], *, origin_device_id: 
         # build omits the label, with the same effect.
         for field in OWNER_ONLY_SESSION_FIELDS:
             record.pop(field, None)
+    elif "owner_permission_mode" not in record and record.get("id"):
+        from app.db.sessions import owner_mode_from_older
+        record["owner_permission_mode"] = owner_mode_from_older(cursor, record)
     from app.db.session_archive_migration import canonical_session
     record = canonical_session(record)
     # A later owner catalog update must not undo an offline sidebar edit.

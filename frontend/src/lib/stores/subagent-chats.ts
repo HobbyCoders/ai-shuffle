@@ -9,18 +9,29 @@ import { writable } from 'svelte/store';
  * on switch-in (covers reloads and deep links), and the Task and Swarm cards'
  * "open transcript" links.
  */
-const store = writable<ReadonlySet<string>>(new Set());
+export const subagentChats = chatSet();
 
-export const subagentChats = {
-	subscribe: store.subscribe,
-	/** Record whether `sessionId` is a subagent's chat. No-op when nothing changes. */
-	mark(sessionId: string, subagent: boolean) {
-		store.update((ids) => {
-			if (ids.has(sessionId) === subagent) return ids;
-			const next = new Set(ids);
-			if (subagent) next.add(sessionId);
-			else next.delete(sessionId);
-			return next;
-		});
-	},
-};
+/**
+ * Subagent chats an API key's chat started (the server's `agent_fixed`). What
+ * the owner sends there runs with the subagent's own agent and model, so the
+ * composer shows both and offers neither to pick.
+ */
+export const fixedAgentChats = chatSet();
+export const FIXED_AGENT_NOTE = 'An API key’s chat started this subagent, so it keeps its own agent and model.';
+
+function chatSet() {
+	const store = writable<ReadonlySet<string>>(new Set());
+	return {
+		subscribe: store.subscribe,
+		/** Record whether `sessionId` is such a chat. No-op when nothing changes. */
+		mark(sessionId: string, included: boolean) {
+			store.update((ids) => {
+				if (ids.has(sessionId) === included) return ids;
+				const next = new Set(ids);
+				if (included) next.add(sessionId);
+				else next.delete(sessionId);
+				return next;
+			});
+		},
+	};
+}

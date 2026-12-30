@@ -88,6 +88,11 @@ export function markBindingPicked(state: ComposerBindingState & { sessionId: str
 	};
 }
 
+/** State patch: an unsent pick of `field` no longer counts. */
+export function dropBindingPick(state: Pick<ComposerBindingState, 'bindingPicks'>, field: ComposerBindingField): Pick<ComposerBindingState, 'bindingPicks'> {
+	return { bindingPicks: withFlag(state.bindingPicks, field, false) };
+}
+
 /** The cache record for these fields: values plus which of them are real. */
 export function cacheComposerBinding(state: ComposerBindingState): CachedComposerBinding {
 	const hydrated: ComposerBindingFlags = {};
@@ -168,6 +173,8 @@ export function restoreComposerBinding(
 /** The `/live` binding fields; `undefined` means an older worker that does not send them. */
 export interface LiveComposerBinding {
 	profile_id?: string | null;
+	/** A subagent that keeps this agent (`fixedAgentChats`): no pick counts there. */
+	agent_fixed?: boolean;
 	permission_mode?: string | null;
 	fast?: boolean | null;
 	/** Absent from an older worker: its `fast` alone decides (Fast). */
@@ -176,9 +183,10 @@ export interface LiveComposerBinding {
 
 /**
  * The part of a `/live` answer the composer may apply. Server truth replaces
- * everything except an unsent pick and a value changed while the request was
- * in flight (`initial` is the state when it was sent). A field the server did
- * not report stays as it is, unhydrated if it was.
+ * everything except an unsent pick (an agent one counts only where an agent can
+ * be picked) and a value changed while the request was in flight (`initial` is
+ * the state when it was sent). A field the server did not report stays as it
+ * is, unhydrated if it was.
  */
 export function liveComposerBindingPatch(
 	meta: LiveComposerBinding,
@@ -192,7 +200,9 @@ export function liveComposerBindingPatch(
 
 	// `null` is real too: the session's agent was deleted (ON DELETE SET NULL),
 	// so the composer shows "pick an agent" rather than loading forever.
-	if (meta.profile_id !== undefined && !picks.profile && current.profile === initial.profile) {
+	const fixed = !!meta.agent_fixed && !!meta.profile_id;
+	if (fixed) Object.assign(patch, dropBindingPick(current, 'profile'));
+	if (meta.profile_id !== undefined && (fixed || (!picks.profile && current.profile === initial.profile))) {
 		patch.profile = meta.profile_id ?? '';
 		unhydrated = withFlag(unhydrated, 'profile', false);
 	}

@@ -390,6 +390,19 @@ def get_api_user_from_request(request: Request) -> Optional[dict]:
     return getattr(request.state, "api_user", None)
 
 
+def request_client_principal(request: Request) -> Optional[dict]:
+    """The paired device or API key an authenticated REST request acts as, in the
+    shape a socket has it (``mobile_tool_identity.principal``). None for the
+    owner login and a preview. Blocking."""
+    from app.core import mobile_tool_identity as identity
+
+    value = identity.request_principal(request)
+    user = getattr(getattr(request, "state", None), "api_user", None)
+    if not value and user:
+        value = identity.principal("api_user", user["id"], get_api_key(request))
+    return value
+
+
 def require_api_key(request: Request) -> dict:
     """
     Dependency that requires API key authentication only.

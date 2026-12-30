@@ -819,6 +819,13 @@ def materialize(
             from app.db.connectors import delete_connector_row
             delete_connector_row(cursor, *keys)
             return None
+        if coll.name == "api_users":
+            # Only an older peer deletes the row. Here the key is removed as a
+            # local delete removes it, and the scan publishes that over the
+            # tombstone, so a worker without the row gets it too.
+            from app.db.api_users import remove_key_row
+            remove_key_row(cursor, record_id)
+            return None
         if coll.name == "session_events":
             session_event_store.make_writable(cursor, keys[0], low=int(keys[1]), high=int(keys[1]))
         cursor.execute(f"DELETE FROM {coll.table} WHERE {where}", keys)
@@ -833,6 +840,13 @@ def materialize(
             record_deleted_chat(cursor, record_id)
         return None
     record = dict(record)
+    if coll.name == "api_users":
+        from app.db.api_users import delete_key_owned_rows, removed_key_fields
+        existing = _read_row(cursor, coll, record_id, lock=True) or {}
+        removed_at = record.get("removed_at") or existing.get("removed_at")
+        if removed_at:  # Deleted for good: an edit made elsewhere does not undo it.
+            record.update(removed_key_fields(record_id, removed_at))
+            delete_key_owned_rows(cursor, record_id)
     if coll.name == "sessions":
         _refuse_deleted_session(cursor, record_id)
     elif coll.name in _SESSION_CHILD_COLLECTIONS:
@@ -2061,14 +2075,17 @@ def _apply_next(cursor, ctx: NetworkContext, env: Envelope, member: Member, resu
     return outcome
 
 
-def _provider_credentials_kept(coll: policy.Collection, incoming: Mapping[str, Any],
-                               row: Mapping[str, Any]) -> bool:
-    """Republish credentials retained from an omitted field or newer generation.
+def _local_values_kept(coll: policy.Collection, incoming: Mapping[str, Any],
+                       row: Mapping[str, Any]) -> bool:
+    """Republish what this worker kept over a peer's record: an API key's
+    deletion, or credentials retained from an omitted field or newer generation.
 
     Compare the returned timestamp as an instant. A naive incoming timestamp
     was interpreted in the database session's zone; the returned offset gives
     its interpretation when it represents the same local wall time.
     """
+    if coll.name == "api_users":  # A key deleted here stays deleted.
+        return bool(row.get("removed_at") and not incoming.get("removed_at"))
     if coll.name != "model_providers":
         return False
     # A winning old/just-upgraded peer can omit billing fields that this
@@ -2302,7 +2319,7 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
                     local_hash = _row_hash(coll, reserialized)
             except ApplyError:
                 pass
-        if row is not None and _provider_credentials_kept(coll, plaintext, row):
+        if row is not None and _local_values_kept(coll, plaintext, row):
             # Only an actual merge needs a new signed op, including when the
             # local rotation had not yet reached the outbox. Never compare a
             # wire hash to a database row's timezone-dependent spelling.
@@ -4537,7 +4554,7 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
                         local_hash = _row_hash(coll, reserialized)
                 except ApplyError:
                     pass
-            if row is not None and _provider_credentials_kept(coll, prepared, row):
+            if row is not None and _local_values_kept(coll, prepared, row):
                 local_hash = ""  # scan publishes only a genuinely merged bundle
         # An observation rejected by materialize did not win this record and
         # must not create another misleading conflict on every snapshot round.

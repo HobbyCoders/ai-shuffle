@@ -43,7 +43,7 @@ def call(monkeypatch):
     state.current = lambda sid: state.lease if sid == "test" else None
     monkeypatch.setattr(app.core, "talk_control", state, raising=False)
     monkeypatch.setattr(delegated_saved_rules, "saved_rule_decision",
-                        lambda sid, profile, name, data: "deny" if name == state.denied else None)
+                        lambda sid, profile, name, data, *_asked: "deny" if name == state.denied else None)
     return state
 
 

@@ -247,7 +247,7 @@ async def test_a_paired_device_rewinds_only_a_chat_it_may_read(pair, monkeypatch
 async def test_a_rewind_forwarded_to_its_owner_holds_nothing_here(pair, monkeypatch):
     owner, mirror, sdk, served = pair
     held = []
-    async def forward(session, operation, params=None):
+    async def forward(session, operation, params=None, *, sender=None):
         held.append(("s-rewind" in session_admission._rewinds, "s-rewind" in session_admission._holders))
         return commands.RewindResponseV2(success=True, message="done by the owner").model_dump()
     monkeypatch.setattr(rewind_owner, "forward_rewind", forward)

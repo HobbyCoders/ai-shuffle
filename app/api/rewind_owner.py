@@ -7,13 +7,15 @@ from app.db.async_database import run_sync
 from app.network import control
 
 
-async def forward_rewind(session: dict, operation: str, params: Optional[dict] = None):
+async def forward_rewind(session: dict, operation: str, params: Optional[dict] = None, *,
+                         sender: Optional[dict] = None):
     owner = await run_sync(control.owner_of, session)
     if owner is None:
         return None
     try:
         result = await control.call(owner, "rewind", {
             "session_id": session["id"], "operation": operation, "params": params or {},
+            **({"sender": sender} if sender else {}),
         }, timeout=120.0 if operation == "execute" else 20.0)
     except control.RunnerUnreachable as exc:
         if operation == "execute" and control.may_have_applied(exc):
@@ -69,10 +71,11 @@ async def handle_rewind(body: dict, from_device: str) -> dict:
     # ownership again here; a peer must not turn this worker into a relay or
     # cause it to truncate a read-only mirror (even one with a stale local id).
     from app.api.commands import RewindRequestV2, execute_rewind, get_rewind_checkpoints
+    from app.api.sessions_permissions import refuse_owners_worker
     from app.network import catalog
 
     session_id = str(body.get("session_id") or "")
-    await run_sync(control._require_owned, session_id)
+    session = await run_sync(control._require_owned, session_id)
     operation = body.get("operation")
     if operation == "checkpoints":
         result = await get_rewind_checkpoints(session_id)
@@ -80,6 +83,7 @@ async def handle_rewind(body: dict, from_device: str) -> dict:
         params = body.get("params")
         if not isinstance(params, dict):
             raise ValueError("Rewind params must be an object")
+        await run_sync(refuse_owners_worker, control._sender(body), session)
         result = await execute_rewind(session_id, RewindRequestV2.model_validate(params))
         if result.chat_rewound or result.unsent_restored:
             # Publish the real owner's rewind through the signed event stream;

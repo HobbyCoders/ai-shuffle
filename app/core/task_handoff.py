@@ -272,7 +272,7 @@ def _start(action: dict[str, Any]) -> dict[str, Any]:
         with so._UnusedCheckout(checkout) as unused, transaction() as conn:
             target, overrides = so._create_started_chat(
                 conn, sender, new_id=sid, title=title, run=run, overrides=overrides,
-                started_mode=ASK, checkout=checkout, principal=so._principal(sender["id"]),
+                started_mode=ASK, for_owner=False, checkout=checkout, principal=so._principal(sender["id"]),
                 workspace={"project_v2_id": project["id"]}, mode=None,
                 note=so._checkout_note(checkout) if checkout is not None else None)
             turn = turns.enqueue_turn(

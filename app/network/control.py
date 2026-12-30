@@ -532,7 +532,7 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
 # made here, and pushing the older pair would undo it (and the next send would
 # save it back over the newer one).
 # An agent change is: a composer keeps its own unsent pick over a pushed one.
-_OWNER_SETTING_KEYS = ("effort", "context_window", "profile_id")
+_OWNER_SETTING_KEYS = ("effort", "context_window", "profile_id", "agent_fixed")
 
 
 async def announce_owner_settings(session_id: str, submitted: Any) -> None:
@@ -591,30 +591,34 @@ async def interrupt(device_id: str, session_id: str, mode: str, *, stop_backgrou
 
 async def answer_permission(device_id: str, *, request_id: str, session_id: str, decision: str,
                             remember: Optional[str], pattern: Optional[str], answered_by_device: Optional[str],
-                            shown_scope: Optional[str] = None, owner_card: bool = False) -> Dict[str, Any]:
+                            shown_scope: Optional[str] = None, owner_card: bool = False,
+                            sender: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     # ``shown_scope``: what the answering surface showed of a watch confirmation
     # (permission_handler.scope_was_shown); the owner refuses an Allow without it.
     # ``owner_card``: this worker's chat socket authenticated the install owner.
+    # ``sender``: who answered, as this worker authenticated them (:func:`_sender`).
     return await call(device_id, "permission", {
         "request_id": request_id, "session_id": session_id, "decision": decision, "remember": remember,
         "pattern": pattern, "answered_by_device": answered_by_device, "shown_scope": shown_scope,
-        "owner_card": owner_card is True})
+        "owner_card": owner_card is True, "sender": sender})
 
 
 async def answer_question(device_id: str, *, request_id: str, session_id: str, answers: Dict[str, Any],
                           answered_by_device: Optional[str], dismissed: bool, skipped: Optional[List[str]],
-                          person_entered: Any = False) -> Dict[str, Any]:
+                          person_entered: Any = False,
+                          sender: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Forward a question-card answer to the session's owner device.
 
     ``person_entered`` is whether the owner entered the answer here
     (``session_modes.person_entry`` of this worker's chat socket). Always
     sent, as :func:`submit_turn` sends it, so the owner can tell "no" from a
-    worker too old to say.
+    worker too old to say. ``sender`` is who answered, as this worker
+    authenticated them (:func:`_sender`).
     """
     return await call(device_id, "question", {
         "request_id": request_id, "session_id": session_id, "answers": answers,
         "answered_by_device": answered_by_device, "dismissed": dismissed, "skipped": skipped,
-        "person_entered": person_entered is True})
+        "person_entered": person_entered is True, "sender": sender})
 
 
 async def hydrate(device_id: str, session_id: str) -> Dict[str, Any]:
@@ -1263,7 +1267,7 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     profile_id = fields.pop("profile_id", None) or "default"
     # The session keeps the API key that started it on the member (api_users
     # replicate), so this row, which is the one every device mirrors, says the
-    # same. A key this worker does not know is dropped: the session is the owner's.
+    # same. A key that has not reached this worker is refused.
     requested_api_user = session.get("api_user_id")
     requested_api_user = requested_api_user if isinstance(requested_api_user, str) and requested_api_user else None
     if "hidden" in fields:
@@ -1282,8 +1286,9 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
             return existing
         if database.get_profile(profile_id) is None:
             raise ValueError(f"Unknown profile: {profile_id}")
-        api_user_id = requested_api_user if (
-            requested_api_user and database.get_api_user(requested_api_user) is not None) else None
+        api_user_id = requested_api_user
+        if api_user_id and database.get_api_user(api_user_id, include_removed=True) is None:
+            raise ValueError("The API key this session is for is not known on this worker yet")
         create_fields = dict(fields)
         if create_fields.get("context_window"):
             # A window the model does not offer is ignored, never stamped as
@@ -1373,6 +1378,15 @@ async def _terminal_task_stop(body: Dict[str, Any], from_device: str) -> Dict[st
     return {"ok": False, "kind": "agent", "task_id": child_id, "detail": "stop target changed"}
 
 
+def _sender(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Who gave a forwarded answer, as the sending worker authenticated them.
+    Empty when it names nobody: the answer is then the chat's key's, if it has
+    one (``api_user_scope.turn_api_user_id``)."""
+    stated = body.get("sender")
+    return {key: stated[key] for key in ("user_id", "api_user_id")
+            if isinstance(stated.get(key), str)} if isinstance(stated, dict) else {}
+
+
 async def _permission(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     from app.core.permission_handler import permission_handler
     session_id = str(body.get("session_id") or "")
@@ -1382,7 +1396,7 @@ async def _permission(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         remember=body.get("remember"), pattern=body.get("pattern"),
         answered_by_device=from_device,
         shown_scope=body.get("shown_scope") if isinstance(body.get("shown_scope"), str) else None,
-        owner_card=body.get("owner_card") is True)
+        owner_card=body.get("owner_card") is True, sender=_sender(body))
     return {"result": result}
 
 
@@ -1399,7 +1413,8 @@ async def _question(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         request_id=str(body.get("request_id") or ""), session_id=session_id, answers=body.get("answers") or {},
         answered_by_device=from_device, dismissed=bool(body.get("dismissed")),
         skipped=body.get("skipped"),
-        person_entered=stated_entry if isinstance(stated_entry, bool) else ENTRY_UNSTATED)
+        person_entered=stated_entry if isinstance(stated_entry, bool) else ENTRY_UNSTATED,
+        sender=_sender(body))
     return {"success": bool(result)}
 
 
@@ -1432,9 +1447,10 @@ async def _queue_view(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
 async def _queue_remove(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     """Same owner authority as queue-view; never adjudicate on a mirror."""
     from app.api.chat_ws_handler import ChatWebSocketHandler, _valid_client_message_id
+    from app.api.sessions_permissions import refuse_owners_worker
 
     session_id = str(body.get("session_id") or "")
-    await run_sync(_require_owned, session_id)
+    await run_sync(refuse_owners_worker, _sender(body), await run_sync(_require_owned, session_id))
     command_id = body.get("client_message_id")
     if command_id is not None and not _valid_client_message_id(command_id):
         raise ValueError("Invalid client message id")
@@ -1484,9 +1500,11 @@ def fork_here(session_id: str, *, title: Optional[str] = None, api_user_id: Opti
     from app.db.base import get_cursor, transaction
     from app.network import catalog
     from app.core.model_speed import stored_pair
+    from app.core.api_user_scope import fork_settings
     original = database.get_session(session_id)
     if original is None:
         raise LookupError("Unknown session")
+    original = fork_settings(original, api_user_id)
     from app.api.sessions_fork import _discard_fork_checkout
     context_text = catalog.transcript_text(session_id)
     new_id = str(uuid.uuid4())
@@ -1501,6 +1519,7 @@ def fork_here(session_id: str, *, title: Optional[str] = None, api_user_id: Opti
                 title=title or f"{original.get('title') or 'Session'} (forked)", api_user_id=api_user_id,
                 parent_session_id=session_id, is_active=True, model=original.get("model"),
                 effort=original.get("effort"), permission_mode=original.get("permission_mode"),
+                owner_permission_mode=original.get("owner_permission_mode"),
                 context_window=original.get("context_window"), **stored_pair(prior=original),
                 mode=original.get("mode"), **bound,
                 _conn=txn)

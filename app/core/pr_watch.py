@@ -759,7 +759,8 @@ STOPPED = "stopped"
 
 async def _wake(watch: Dict[str, Any], events: List[Dict[str, Any]], mode: str, seq: int) -> Tuple[Optional[str], str]:
     """Queue one turn in the PR's chat. Returns ``(turn_id, "")`` or ``(None, reason)``."""
-    from app.core import turn_manager
+    from app.core import turn_manager, turn_scheduler
+    from app.core.api_user_scope import OWNER_ASKED_KEY
     from app.core.limit_resume import is_local
     from app.core.wakeup_service import _session_api_user_id
     from app.db import database, pr_watches
@@ -779,10 +780,12 @@ async def _wake(watch: Dict[str, Any], events: List[Dict[str, Any]], mode: str, 
         watch["session_id"],
         "wakeup",
         prompt=build_prompt(watch, events, mode),
-        profile_id=session.get("profile_id"),
+        **await run_sync(turn_scheduler.follow_up_run, session, True),
         project_id=session.get("project_id"),
         command_id=f"{COMMAND_PREFIX}{watch['id']}-{seq}",
-        payload={"pr_watch_id": watch["id"], **({"api_user_id": api_user_id} if api_user_id else {})},
+        payload={"pr_watch_id": watch["id"],
+                 # Only the owner can have a chat watch a pull request.
+                 **({"api_user_id": api_user_id, OWNER_ASKED_KEY: True} if api_user_id else {})},
     )
     return (tid, "") if tid else (None, GONE)
 

@@ -151,6 +151,12 @@ class Lease:
     engine_finished: asyncio.Event = field(default_factory=asyncio.Event)
     work: TurnWork = field(default_factory=TurnWork)
     closing: bool = False
+    # Whether the owner asked for this run, in an API key's chat. A run past the
+    # turn queue comes from the key; the runtime says so for a queued turn.
+    owner_asked: bool = False
+    # The settings a run past the turn queue was asked with; None for a queued
+    # turn, whose row has them.
+    overrides: Optional[dict] = None
 
     @property
     def stopped(self) -> bool:
@@ -317,6 +323,25 @@ def take_for_rewind(lease: Lease) -> Optional[Lease]:
         previous.taken_by = lease
     _holders[lease.session_id] = lease
     return previous
+
+
+def owner_asked(session_id: str) -> bool:
+    """Whether the run holding this chat now is one the owner asked for, in an API
+    key's chat; False when nothing holds it. What the run launches keeps this."""
+    holder = _holders.get(session_id)
+    return holder is not None and holder.owner_asked
+
+
+def run_overrides(session_id: str) -> Optional[dict]:
+    """The settings of the run past the turn queue that holds this chat now."""
+    holder = _holders.get(session_id)
+    return holder.overrides if holder is not None else None
+
+
+def keys_run(session_id: str) -> bool:
+    """Whether a run its API key asked for holds this key's chat now."""
+    holder = _holders.get(session_id)
+    return holder is not None and not holder.owner_asked
 
 
 def turn_ended(lease: Lease) -> None:

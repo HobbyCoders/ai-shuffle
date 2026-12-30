@@ -321,9 +321,10 @@ async def test_context_pick_is_announced_to_open_clients(mock_db, monkeypatch):
     monkeypatch.setattr(api, "require_session", AsyncMock(return_value={"id": "announce"}))
     monkeypatch.setattr(api.control, "owner_of", lambda row: None)
     broadcast = AsyncMock()
+    request = SimpleNamespace(state=SimpleNamespace())
     monkeypatch.setattr(sync_engine, "broadcast_session_updated", broadcast)
 
-    await api.update_run_settings(None, "announce", api.RunSettingsUpdate(context_window=200_000))
+    await api.update_run_settings(request, "announce", api.RunSettingsUpdate(context_window=200_000))
     broadcast.assert_awaited_once_with(
         session_id="announce", updates={"context_window": 200_000}, source_device_id=None)
 
@@ -335,7 +336,7 @@ async def test_context_pick_is_announced_to_open_clients(mock_db, monkeypatch):
     broadcast.reset_mock()
     monkeypatch.setattr(api.control, "owner_of", lambda row: "remote")
     monkeypatch.setattr(api.control, "call", AsyncMock(return_value={"context_window": 200_000}))
-    await api.update_run_settings(None, "announce", api.RunSettingsUpdate(context_window=200_000))
+    await api.update_run_settings(request, "announce", api.RunSettingsUpdate(context_window=200_000))
     broadcast.assert_awaited_once_with(
         session_id="announce", updates={"context_window": 200_000}, source_device_id=None)
 
@@ -343,7 +344,7 @@ async def test_context_pick_is_announced_to_open_clients(mock_db, monkeypatch):
     # (an owner older than ``speed`` answers without it: Fast).
     broadcast.reset_mock()
     monkeypatch.setattr(api.control, "call", AsyncMock(return_value={"effort": "low", "fast": True}))
-    await api.update_run_settings(None, "announce", api.RunSettingsUpdate(fast=True))
+    await api.update_run_settings(request, "announce", api.RunSettingsUpdate(fast=True))
     broadcast.assert_awaited_once_with(
         session_id="announce", updates={"fast": True, "speed": "fast"}, source_device_id=None)
 

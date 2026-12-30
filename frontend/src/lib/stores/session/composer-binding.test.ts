@@ -407,6 +407,25 @@ describe('genuine local edits survive hydration (#418)', () => {
 		expect(getState().bindingPicks).toEqual({ profile: true });
 		switcher.destroy();
 	});
+
+	it('a subagent that keeps its own agent shows that one, and keeps the text and the other picks', async () => {
+		vi.mocked(api.get).mockResolvedValue({ session_meta: WORKER_META } as never);
+		const { switcher, update, getState, sender, lastQuery } = harness(parentState());
+		await switcher.switchSession('worker');
+		await flush();
+		update(s => ({ ...s, profile: 'reviewer', fastMode: false, draft: 'unsent', bindingPicks: { profile: true, fast: true } }));
+		await switcher.switchSession('parent');
+		await flush();
+		vi.mocked(api.get).mockResolvedValue({ session_meta: { ...WORKER_META, agent_fixed: true } } as never);
+		await switcher.switchSession('worker');
+		await flush();
+
+		expect(getState()).toMatchObject({ profile: 'investigator', fastMode: false, draft: 'unsent' });
+		expect(getState().bindingPicks).toEqual({ fast: true });
+		await sender.sendMessage('go');
+		expect(lastQuery().profile).toBe('investigator');
+		switcher.destroy();
+	});
 });
 
 // ─── Deleted agent ──────────────────────────────────────────────────────────

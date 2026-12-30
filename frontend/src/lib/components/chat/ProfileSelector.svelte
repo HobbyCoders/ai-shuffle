@@ -9,8 +9,10 @@
 	 * on desktop, in the controls sheet on the phone) is that door.
 	 */
 	import { onMount } from 'svelte';
+	import { Lock } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { profiles } from '$lib/stores/app-data.svelte';
+	import { FIXED_AGENT_NOTE, fixedAgentChats } from '$lib/stores/subagent-chats';
 	import GroupedSelector from '$lib/components/GroupedSelector.svelte';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { layout } from '$lib/stores/layout.svelte';
@@ -56,6 +58,7 @@
 			: $profiles.find(p => p.id === $activeSession.profile)?.name
 				|| (hasNoAgents ? 'No agents' : 'Agent')
 	);
+	const agentFixed = $derived($fixedAgentChats.has($activeSession.sessionId ?? ''));
 	const profileUnset = $derived(!$activeSession.profile && !profilePending);
 
 	function createAgent() {
@@ -132,11 +135,13 @@
 	<button
 		type="button"
 		class="ctx-chip context-selector-btn {profileUnset ? 'unset' : ''}"
+		class:readonly={agentFixed}
 		class:open={showProfileDropdown}
 		class:pending={profilePending}
 		aria-busy={profilePending || undefined}
 		onclick={handleProfileClick}
-		title="Change agent"
+		disabled={agentFixed}
+		title={agentFixed ? FIXED_AGENT_NOTE : 'Change agent'}
 		aria-label="Agent: {selectedProfileName}"
 		aria-haspopup="menu"
 		aria-expanded={showProfileDropdown}
@@ -145,9 +150,13 @@
 			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
 		</svg>
 		<span class="ctx-chip-label selector-text">{selectedProfileName}</span>
-		<svg class="ctx-chip-chev" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
-			<path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
-		</svg>
+		{#if agentFixed}
+			<Lock size={14} strokeWidth={1.6} aria-hidden="true" />
+		{:else}
+			<svg class="ctx-chip-chev" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
+				<path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
+			</svg>
+		{/if}
 	</button>
 	{/if}
 

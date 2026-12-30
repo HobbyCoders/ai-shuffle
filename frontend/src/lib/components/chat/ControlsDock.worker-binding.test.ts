@@ -112,4 +112,18 @@ describe('desktop composer on a hidden Task worker (#418)', () => {
 		expect(chip.classList.contains('pending')).toBe(false);
 		expect(chip.hasAttribute('aria-busy')).toBe(false);
 	});
+
+	it.each([[true, 'keeps its agent and model'], [false, 'offers both']])(
+		'a worker with agent_fixed %s %s', async (agent_fixed) => {
+			renderComposer();
+			void activeSession.switchSession('worker');
+			await screen.findByRole('button', { name: 'Agent: Loading agent…' });
+			releaseLive!({ session_meta: { ...WORKER_META, agent_fixed } });
+			const agent = await screen.findByRole('button', { name: 'Agent: Investigator' }) as HTMLButtonElement;
+			expect(agent.disabled).toBe(agent_fixed);
+			expect(agent.title.includes('keeps its own agent and model')).toBe(agent_fixed);
+			await fireEvent.click(screen.getByRole('button', { name: /^Model:/ }));
+			const note = () => screen.queryByTestId('model-locked-note')?.textContent ?? '';
+			await waitFor(() => expect(note().includes('keeps its own agent and model')).toBe(agent_fixed));
+		});
 });

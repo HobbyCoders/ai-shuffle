@@ -81,6 +81,11 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Signing out of such a browser, or revoking it, ends its access at once, open chats and terminals included. Removing a paired phone now closes its open chats and terminals at once too.
 - A browser that cannot sign in where it is now offers **Connect with a code** and says where it can sign in.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
+- Deleting, disabling or rotating an API key ends its voice calls and live chat feeds. Work it already has running goes on, and requests and their follow-ups stay with whoever made them, with their agent, instructions and permission mode.
+- In a chat an API key started, you and the key each have your own permission mode and Away mode. After the update, a mode saved there that asks, or is stricter than the agent's own, still applies to you too.
+- A Task worker in such a chat works for whoever it was started for. Only you can write to or change the ones you started. One of the key's keeps the agent, instructions and tools it was started with, whoever writes to it. To use another agent, start a new chat.
+- A voice call you take over on another device stays up when the first device hangs up, and so does a call there when you cancel one here before it connects.
+- A chat where you never picked a permission mode shows the one it runs in: the agent's own.
 
 ### Updates
 

@@ -592,7 +592,8 @@ class TestSubmitPersistsTheAgent:
         db.create_session("s-parent", profile_id="engineer", api_user_id="key-user")
         db.create_session("s-worker", profile_id="engineer", parent_session_id="s-parent", is_worker=True)
         assert db.get_session("s-worker")["api_user_id"] is None
-        self._send("s-worker")
+        with pytest.raises(ValueError, match="keeps the agent"):
+            self._send("s-worker")
         assert db.get_session("s-worker")["profile_id"] == "engineer"
 
     def test_a_running_turn_keeps_its_own_agent_when_another_is_queued(self):

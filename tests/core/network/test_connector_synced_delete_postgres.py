@@ -29,7 +29,9 @@ from app.db import watches as watch_store
 from app.network import engine, envelope, peer_snapshot
 from tests.core.network.harness import converge, exchange, join
 from tests.core.network.test_pending_apply_budget import pg_workers, private_cluster  # noqa: F401
-from tests.core.network.test_unscanned_local_edit import _own_ops, _second_connection, _settle, _stream_rounds
+from tests.core.network.test_unscanned_local_edit import (
+    _delete_key_row, _own_ops, _second_connection, _settle, _stream_rounds,
+)
 from tests.db.schema_lifecycle_helpers import pg_connect
 
 BOT = "bot-1399-lock-order"
@@ -200,7 +202,7 @@ def test_peer_copy_deleting_a_key_then_its_connector_takes_the_connector_lock_fi
     a, b = _pair(pg_workers, api_user_id=KEY)
     # Worker A deletes the key and then its connector, as connector_service does.
     with a.active():
-        assert database.delete_api_user(KEY)
+        _delete_key_row(KEY)
         assert database.delete_connector(BOT)
         engine.scan_all()
         manifest = peer_snapshot.capture(b.device_id)
@@ -228,8 +230,7 @@ def test_peer_copy_deleting_a_key_then_its_connector_takes_the_connector_lock_fi
 @pytest.mark.parametrize("then", ["delete", "rename"])
 def test_chunk_deleting_a_key_then_its_connector_signs_nothing_here(pg_workers, then):
     """No local write at all: A deletes C's key and then deletes or renames C.
-    The key's tombstone clears C's reference on B; that is the apply's own
-    write, so A's next version of C applies in the same pass."""
+    A's next version of C applies in the same pass."""
     a, b = _pair(pg_workers, api_user_id=KEY)
     with a.active():
         assert database.delete_api_user(KEY)
@@ -261,7 +262,7 @@ def test_chunk_editing_a_connector_then_deleting_its_key_and_it_takes_the_lock_f
     with a.active():
         database.update_connector(BOT, name="Renamed bot")
         assert engine.scan_collection("connectors") == 1
-        assert database.delete_api_user(KEY)
+        _delete_key_row(KEY)
         assert engine.scan_collection("api_users") == 1
         assert database.delete_connector(BOT)
         assert engine.scan_collection("connectors") == 1

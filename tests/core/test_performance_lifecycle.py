@@ -16,7 +16,8 @@ async def test_access_request_lifecycle_broadcasts_scoped_refresh(monkeypatch):
     monkeypatch.setattr(sync_engine, "_broadcast_user_message", send)
     broker = vault_access.Broker()
     task = asyncio.create_task(broker.request("session-7", "machine", "Verify an isolated test target"))
-    await asyncio.sleep(0)
+    while not broker.requests:
+        await asyncio.sleep(0.001)
     await asyncio.gather(*broker._notifications)
     # The bare waiting count lets the sidebar mark a session that is not open (#1807).
     send.assert_awaited_with("user-7", {"type": "vault_changed", "session_id": "session-7", "pending": 1})

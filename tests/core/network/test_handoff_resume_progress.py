@@ -48,7 +48,7 @@ async def test_target_commit_arms_resume_without_source_and_human_cannot_drop_it
     # This is the cancellation path a held human turn takes on admission.
     from app.core.turn_manager import _supersede_wakeups
 
-    _supersede_wakeups("resume-chat")
+    _supersede_wakeups("resume-chat", True)
     assert wakeups.get_session_wakeups("resume-chat")[0]["id"] == wake["id"]
     submit = AsyncMock(return_value="turn-resume")
     monkeypatch.setattr(wakeup_service, "_session_user_stopped", lambda _: False)

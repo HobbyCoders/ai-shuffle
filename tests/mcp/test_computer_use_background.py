@@ -645,7 +645,7 @@ async def test_unchanged_keys_continue_and_include_final_view(desktop):
 @pytest.mark.parametrize("deny", ["ui_tree", "click_element"])
 async def test_optional_deny_uses_real_click(monkeypatch, desktop, deny):
     from app.core.provider import delegated_saved_rules as rules
-    monkeypatch.setattr(rules, "saved_rule_decision", lambda sid, profile, name, args:
+    monkeypatch.setattr(rules, "saved_rule_decision", lambda sid, profile, name, args, *_asked:
                         "deny" if name.endswith("__" + deny) else None)
     await call(desktop, "screenshot", window_id=101)
     result = await call(desktop, "left_click", coordinate=[30, 15], view=False)

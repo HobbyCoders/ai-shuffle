@@ -105,7 +105,7 @@ async def test_action_uses_child_mode_and_child_approval(approved, monkeypatch, 
     grant = broker.grants[handle["id"]]
     grant.writable = True
     monkeypatch.setattr(vault_access, "session_bypasses_confirmation", AsyncMock(
-        side_effect=lambda sid: sid == "main" or (decision == "child-bypass" and sid == "child")))
+        side_effect=lambda sid, **_: sid == "main" or (decision == "child-bypass" and sid == "child")))
     running = asyncio.create_task(broker.run("child", grant.id, "write", {"path": "new", "content": "yes"}))
     if decision == "child-bypass":
         assert await running == {"written": True}

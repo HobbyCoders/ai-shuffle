@@ -14,7 +14,7 @@ from app.db import network as store
 from app.network import engine
 from tests.core.network.harness import converge, exchange, join
 from tests.core.network.test_unscanned_local_edit import own_data_keys  # noqa: F401 - fixture
-from tests.core.network.test_unscanned_local_edit import _busy, _cascade_case, _nested_pair, _pair
+from tests.core.network.test_unscanned_local_edit import _busy, _cascade_case, _delete_key_row, _nested_pair, _pair
 
 
 def _heads_reached(a, b):
@@ -234,7 +234,7 @@ def test_a_cleared_key_after_quorum_drift_is_not_a_local_edit(workers, own_data_
     if delivery == "presence first":
         assert not exchange(a, b).retry
     with a.active():
-        api_users.delete_api_user("u1")
+        _delete_key_row("u1")
         if scans == "between":
             engine.scan_all()
         edit(rid, "renamed on a")
@@ -269,7 +269,7 @@ def test_a_real_edit_across_a_cleared_key_after_quorum_drift_is_kept(workers, ow
     engine._QUORUM_FREE.clear()
     with a.active():
         engine.publish_presence(version="9.9.9")
-        api_users.delete_api_user("u1")
+        _delete_key_row("u1")
         edit(rid, "renamed on a")
         engine.scan_all()
     with b.active():

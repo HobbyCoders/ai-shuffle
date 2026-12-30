@@ -405,6 +405,7 @@ async def talk_denial(
     """Check the call at both the permission callback and dispatch (even in Bypass)."""
     from app.api.computer_use import get_computer_use_enabled
     from app.core import talk_control
+    from app.core.api_user_scope import asking_key_once
     from app.core.provider.delegated_saved_rules import (
         SAVED_RULE_DENIAL,
         saved_rule_decision,
@@ -458,8 +459,9 @@ async def talk_denial(
                 ])
             if _direct_call(lease) and not notice and _batch_needs_shot(actions):
                 calls.append(("screenshot", {"action": "screenshot"}))
+        asking = asking_key_once(session_id or "")
         for name, data in calls:
-            decision = saved_rule_decision(session_id, profile_id, f"mcp__computer-use__{name}", data)
+            decision = saved_rule_decision(session_id, profile_id, f"mcp__computer-use__{name}", data, asking)
             if decision == "deny":
                 return SAVED_RULE_DENIAL
         return None
@@ -2350,6 +2352,7 @@ def create_computer_use_server(
                               detail=f"{what} call cancelled (tool timeout or turn interrupt)")
 
     def _check_saved(action, params):
+        from app.core.api_user_scope import asking_key_once
         from app.core.permission_handler import permission_handler
         from app.core.provider.delegated_saved_rules import saved_rule_decision
         from app.core.provider_agent_approvals import lineage
@@ -2358,9 +2361,10 @@ def create_computer_use_server(
         if step and step.permitted and not step.permitted(name):
             raise ActionError("PERMISSION_REQUIRED", f"{action} isn't available in this session.")
         try:
-            decision = saved_rule_decision(session_id, profile_id, name, params)
+            asking = asking_key_once(session_id or "")
+            decision = saved_rule_decision(session_id, profile_id, name, params, asking)
             # Match the harness gate: a parent chat's saved Deny follows its tasks.
-            denying = permission_handler.sessions_denying(name, params)
+            denying = permission_handler.sessions_denying(name, params, asking)
             if session_id and denying and denying.intersection(lineage(session_id)):
                 decision = "deny"
         except Exception as exc:

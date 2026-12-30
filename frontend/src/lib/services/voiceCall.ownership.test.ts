@@ -169,7 +169,7 @@ describe('voice owner lifecycle', () => {
 		await start();
 		vi.spyOn(window, 'confirm').mockReturnValue(true);
 		expect(await confirmCallReplacement('other')).toBe(true);
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'replaced');
+		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'replaced', ['test-call']);
 		expect(track.stop).toHaveBeenCalledTimes(1);
 	});
 	it('reconciles a remotely ended call without minting or restarting it', async () => {
@@ -257,7 +257,44 @@ describe('voice owner lifecycle', () => {
 		await starting;
 		expect(capture).not.toHaveBeenCalled();
 		expect(get(voiceCallState).status).toBe('ended');
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'connection-dropped');
+		expect(api.hangupVoiceCall).not.toHaveBeenCalled();
+	});
+	// Another device may be on a call in the same conversation.
+	describe('an attempt that never reached the server ends only itself', () => {
+		it.each(['test-model', 'gpt-live-1'])('when ended at the microphone prompt (%s)', async model => {
+			let allow!: (mic: unknown) => void;
+			capture.mockReturnValueOnce(new Promise(resolve => { allow = resolve; }));
+			const starting = startCall('owner', { client_secret: 'test', model });
+			await vi.waitFor(() => expect(capture).toHaveBeenCalled());
+			await hangup();
+			allow({ getTracks: () => [track], getAudioTracks: () => [track] });
+			await starting;
+			expect(get(voiceCallState).status).toBe('ended');
+			expect(track.stop).toHaveBeenCalled();
+			expect(api.hangupVoiceCall).not.toHaveBeenCalled();
+		});
+		it.each(['test-model', 'gpt-live-1'])('when a control call is denied the microphone (%s)', async model => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			capture.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'));
+			await startCall('owner', { client_secret: 'test', model }, true);
+			expect(get(voiceCallState).status).toBe('error');
+			expect(api.hangupVoiceCall).not.toHaveBeenCalled();
+		});
+		it('when the server refuses its audio connection', async () => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { openVoiceAudioStream } = await import('./voiceAudioStream');
+			vi.mocked(openVoiceAudioStream).mockRejectedValueOnce(new Error('This voice session already has an audio connection.'));
+			await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' }, true);
+			expect(get(voiceCallState).status).toBe('error');
+			expect(api.hangupVoiceCall).not.toHaveBeenCalled();
+		});
+		it('while a streamed call that did open still ends on the server, also mid-reconnect', async () => {
+			vi.spyOn(console, 'info').mockImplementation(() => {});
+			await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
+			streamHandlers.current!.closed('The voice connection dropped.', 'connection-dropped');
+			await hangup();
+			expect(api.hangupVoiceCall).toHaveBeenCalledExactlyOnceWith('owner', 'user');
+		});
 	});
 	it('reopens a dropped audio connection on the same call', async () => {
 		vi.spyOn(console, 'info').mockImplementation(() => {});

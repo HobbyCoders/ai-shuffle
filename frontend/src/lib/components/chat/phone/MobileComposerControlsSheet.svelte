@@ -62,6 +62,7 @@
 	let {
 		open, floating = false, sheet = null, onTasksChange, onUsageChange, onClose, onOpenSheet, panelId = 'mobile-composer-panel',
 		modelOptions, modelGroups, modelValue, modelLabel, modelNotice, onModelSelect, modelLocked = false,
+		modelLockedNote = 'The model is locked for this chat.',
 		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange,
 		showCodeControls = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
 		onUsageOpenChange
@@ -638,7 +639,7 @@
 				<div class="mcp-scroll phone-sheet-body" bind:this={modelBody}>
 					{#if mounted('model') && modelLocked}
 						<p class="phone-menu-lead" data-row="model-locked">{modelLabel}</p>
-						<p class="phone-menu-note" data-testid="model-locked-note">The model is locked for this chat.</p>
+						<p class="phone-menu-note" data-testid="model-locked-note">{modelLockedNote}</p>
 					{:else if mounted('model')}
 						<div class="mcp-model">
 							<ModelPickerPanel

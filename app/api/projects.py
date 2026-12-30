@@ -25,7 +25,7 @@ from app.db import database
 from app.db.async_database import run_sync
 from app.api.auth import require_auth, require_admin, get_api_user_from_request
 from app.api.common import check_project_access, format_file_size, get_file_extension, api_error_handler, is_path_safe, refuse_indirect_name, require_origin_access
-from app.api.sessions_helpers import check_session_access_for_api_user
+from app.api.sessions_helpers import check_session_access_for_api_user, refuse_owners_worker
 from app.api import session_files
 from app.network import control
 from app.core.project_links import is_link_locked
@@ -1035,6 +1035,8 @@ async def upload_file(
         # The destination may come from session_id / worktree_id; both must
         # belong to this project, or the file lands in another project's checkout.
         session = _get_project_session(session_id, project_id, api_user) if session_id else None
+        if session:
+            refuse_owners_worker(api_user, session)
         # Same refusal as the session upload route: a Chat session cannot read staged files.
         if session and not session.get("project_id") and session.get("mode") == "chat":
             raise HTTPException(

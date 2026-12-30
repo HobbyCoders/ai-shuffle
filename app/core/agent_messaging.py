@@ -327,6 +327,9 @@ def make_message(supplier):
             error = await resume_unavailable(target, row)
             if error:
                 return ToolOutcome(text=f"Could not resume {row['name']}: {error}", is_error=True)
+        refused = await asyncio.to_thread(_key_refusal, target, session_id)
+        if refused:
+            return ToolOutcome(text=f"Could not message {row['name']}: {refused}", is_error=True)
         if await user_stop_holds(target):
             return ToolOutcome(
                 text=f"Could not deliver to {row['name']}: receiver was stopped",
@@ -367,13 +370,14 @@ async def deliver_message(target: str, sender: str, text: str, *,
     ``(DELIVERED, None)`` when its live engine took it (read at the next tool
     result), ``(QUEUED, turn id)`` when it waits on the session's queue (a
     running receiver still takes it at its next tool boundary, and a parked
-    receiver wakes immediately), ``(HELD, None)`` for a ``progress`` note to a
+    receiver wakes immediately; in a turn someone else asked for it never
+    joins, and runs as its own), ``(HELD, None)`` for a ``progress`` note to a
     receiver with no live turn (it rides the next wake), ``(STOPPED, None)``
     when stopped. A missing ``kind`` is ``alert``. Used for
     local receivers and for messages another worker sent here
     (``app.core.remote_task``).
     """
-    from app.core import session_runtime, turn_scheduler
+    from app.core import api_user_scope, session_runtime, turn_scheduler
     from app.core.session_pool import get_session_pool
     from app.db import turns
 
@@ -385,21 +389,27 @@ async def deliver_message(target: str, sender: str, text: str, *,
     # An idle engine is not offered the message: the scheduler owns its wake,
     # including while parked on background work. Engines that do not report
     # (None) are offered it as before and refuse when idle.
+    runtime = session_runtime.get_live_runtime(target)
     if (getattr(adapter, "provider_kind", None) != "delegated"
-            and engine is not None and session_runtime.get_live_runtime(target) is not None
+            and engine is not None and runtime is not None
             and getattr(engine, "turn_running", None) is not False):
-        try:
-            # Only the app queue may start a turn. The atomic no-wake op
-            # also covers a runtime still starting or an engine just done.
-            await engine.submit(AgentMessage(
-                text=text, sender=sender, wake=False, urgent=urgent, kind=kind or "alert",
-                provenance=await message_provenance_async(target, sender),
-            ))
-        except RuntimeError:
-            # Refusal means not accepted; keep it on the durable queue.
-            pass
-        else:
-            return DELIVERED, None
+        provenance = await message_provenance_async(target, sender)
+        asked = await asyncio.to_thread(api_user_scope.message_asked, target, sender)
+        joins = await asyncio.to_thread(session_runtime.joins_live_turn, target, asked)
+        # The turn asked about, not one that started since.
+        if joins and session_runtime.get_live_runtime(target) is runtime:
+            try:
+                # Only the app queue may start a turn. The atomic no-wake op
+                # also covers a runtime still starting or an engine just done.
+                await engine.submit(AgentMessage(
+                    text=text, sender=sender, wake=False, urgent=urgent, kind=kind or "alert",
+                    provenance=provenance,
+                ))
+            except RuntimeError:
+                # Refusal means not accepted; keep it on the durable queue.
+                pass
+            else:
+                return DELIVERED, None
     turn_id = await turn_scheduler.on_agent_message(
         target, sender, text, **({"urgent": True} if urgent else {}), kind=kind,
     )
@@ -430,6 +440,15 @@ def held_receipt(name: str) -> str:
     from fluid.context.peer import held_text
 
     return held_text(name)
+
+
+def _key_refusal(target, sender):
+    """Why ``target`` takes no message the key asked ``sender`` to send, on the
+    agent it would go on with (``api_user_scope.message_refusal``). Blocking."""
+    from app.core import api_user_scope, turn_scheduler
+
+    return api_user_scope.message_refusal(
+        target, sender, lambda: turn_scheduler.requester_context(target, False)[0].get("profile_id"))
 
 
 async def resume_unavailable(target, row):

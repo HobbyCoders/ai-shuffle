@@ -513,6 +513,10 @@ def create_session(
     voice_config: Optional[Dict[str, Any]] = None,
     work_session: Optional[Mapping[str, str]] = None,
     away_mode: Optional[bool] = None,
+    owner_permission_mode: Optional[str] = None,
+    owner_away_mode: Optional[bool] = None,
+    owner_worker: bool = False,
+    worker_launch: Optional[Mapping[str, Any]] = None,
     _conn=None,
     _self_device_id: Any = _LOOKUP,
 ) -> SessionRow:
@@ -612,7 +616,7 @@ def create_session(
         # the key's project, exactly as the REST create routes do. Every
         # create path — chat WebSocket, REST, workers — goes through here.
         from app.db.api_users import get_api_user
-        _api_user = get_api_user(api_user_id, _conn=_conn)
+        _api_user = get_api_user(api_user_id, _conn=_conn, include_removed=True)
         if _api_user and _api_user.get("project_id"):
             project_id = _api_user["project_id"]
     instance_id = target_instance_id or settings.effective_instance_id
@@ -692,6 +696,17 @@ def create_session(
     if away_mode is not None:
         columns.append("away_mode")
         params.append(bool(away_mode))
+    if api_user_id:
+        for column, value in (("owner_permission_mode", owner_permission_mode), ("owner_away_mode", owner_away_mode)):
+            if value is not None:
+                columns.append(column)
+                params.append(value)
+        if owner_worker and is_worker:
+            columns.append("owner_worker")
+            params.append(True)
+        elif worker_launch and is_worker:
+            columns.append("worker_launch")
+            params.append(json.dumps(worker_launch))
     if voice_config is not None:
         columns.append("voice_config")
         params.append(json.dumps(voice_config))
@@ -973,6 +988,72 @@ def _provider_for_model_pick(
     return None, True
 
 
+#: Who sets a chat's permission mode or Away mode, for :func:`settings_for`.
+SET_BY_OWNER = "owner"  # for the whole chat
+SENT_BY_OWNER = "owner_message"  # with a message, for the owner's own requests
+
+
+def settings_for(row: Optional[Mapping[str, Any]], *, owner: bool) -> Optional[Mapping[str, Any]]:
+    """``row`` with the permission mode and Away mode of whoever asked.
+
+    In an API key's chat ``permission_mode`` and ``away_mode`` are for the key's
+    requests; the owner's use what the owner set there, else the defaults. Every
+    other chat has one of each, and so does a worker, which has one requester."""
+    if not owner or not row or not row.get("api_user_id") or row.get("is_worker"):
+        return row
+    return {**row, "permission_mode": row.get("owner_permission_mode"),
+            "away_mode": row.get("owner_away_mode")}
+
+
+_AGENT_MODE = "(SELECT a.config->>'permission_mode' FROM agents a WHERE a.id = sessions.profile_id)"
+
+
+def keep_owner_permission_mode(cursor: Any) -> None:
+    """Upgrade: a mode stored in a key's chat before each had their own is the
+    key's, and the owner's too where it asks or the agent's own mode is looser."""
+    from app.core.session_modes import PERMISSION_MODE_STRICTNESS
+
+    whens = " ".join(f"WHEN '{mode}' THEN {i}" for i, mode in enumerate(PERMISSION_MODE_STRICTNESS))
+    cursor.execute(
+        "UPDATE sessions SET owner_permission_mode = permission_mode "
+        "WHERE api_user_id IS NOT NULL AND COALESCE(permission_mode, '') <> '' AND NOT COALESCE(is_worker, FALSE) "
+        f"AND (CASE permission_mode {whens} ELSE 0 END = 0 "
+        f"OR CASE permission_mode {whens} ELSE 0 END < CASE {_AGENT_MODE} {whens} ELSE 0 END)")
+
+
+def owner_mode_from_older(cursor: Any, record: Mapping[str, Any]) -> Optional[str]:
+    """The owner's mode in a key's chat for a ``record`` from a worker that
+    keeps one mode per chat: as here, unless the record's asks or is stricter."""
+    from app.core.session_modes import strictest_permission_mode
+
+    cursor.execute("SELECT owner_permission_mode AS mode FROM sessions WHERE id = %s", (record["id"],))
+    row = cursor.fetchone()
+    held = row["mode"] if row else None
+    stored = record.get("permission_mode")
+    if not stored or not record.get("api_user_id") or record.get("is_worker"):
+        return held
+    if strictest_permission_mode(stored) == "default":
+        return stored
+    runs = held
+    if not runs:
+        cursor.execute("SELECT config->>'permission_mode' AS mode FROM agents WHERE id = %s", (record.get("profile_id"),))
+        row = cursor.fetchone()
+        runs = (row["mode"] if row else None) or "default"
+    return stored if strictest_permission_mode(stored, runs) != strictest_permission_mode(runs) else held
+
+
+def _set_for(column: str, value: Any, set_by: Optional[str]) -> tuple:
+    """``(assignments, values)`` that store ``column`` for whoever set it. A
+    setting that does not say is the key's, in a key's chat. A worker's is its
+    own (:func:`settings_for`)."""
+    if set_by is None:
+        return [f"{column} = %s"], [value]
+    owners = f"owner_{column} = CASE WHEN api_user_id IS NULL OR is_worker THEN NULL ELSE %s END"
+    if set_by == SENT_BY_OWNER:
+        return [f"{column} = CASE WHEN api_user_id IS NULL OR is_worker THEN %s ELSE {column} END", owners], [value, value]
+    return [f"{column} = %s", owners], [value, value]
+
+
 def set_session_run_binding(
     session_id: str,
     *,
@@ -987,6 +1068,7 @@ def set_session_run_binding(
     away_mode: Optional[bool] = None,
     fast_pinned: Optional[bool] = None,
     speed: Optional[str] = None,
+    set_by: Optional[str] = None,
 ) -> None:
     """Persist the run binding a turn actually used onto its session.
 
@@ -1013,6 +1095,8 @@ def set_session_run_binding(
     effort binding (the live settings endpoint's model-default choice).
     ``fast_pinned`` marks a delegated worker whose fast mode the owner set in
     the worker's own chat, so a parent's later toggle leaves it alone.
+    ``set_by`` (:data:`SET_BY_OWNER`, :data:`SENT_BY_OWNER`) is who chose the
+    permission mode and Away mode; None is the key, in a key's chat.
     """
     updates: List[str] = []
     values: List[Any] = []
@@ -1032,8 +1116,9 @@ def set_session_run_binding(
         values.append(clean_effort or None)
     clean_permission = (permission_mode or "").strip()
     if clean_permission:
-        updates.append("permission_mode = %s")
-        values.append(clean_permission)
+        columns, stored = _set_for("permission_mode", clean_permission, set_by)
+        updates += columns
+        values += stored
     try:
         clean_context_window = int(context_window) if context_window else None
     except (TypeError, ValueError):
@@ -1064,8 +1149,9 @@ def set_session_run_binding(
         values += [False, "standard"]
     # Away mode is boolean the same way: False is "the owner is back".
     if away_mode is not None:
-        updates.append("away_mode = %s")
-        values.append(bool(away_mode))
+        columns, stored = _set_for("away_mode", bool(away_mode), set_by)
+        updates += columns
+        values += stored
     if fast_pinned is not None:
         updates.append("fast_pinned = %s")
         values.append(bool(fast_pinned))
@@ -1087,15 +1173,18 @@ def set_session_run_binding(
         )
 
 
-def set_session_agent(session_id: str, agent_id: str) -> bool:
+def set_session_agent(session_id: str, agent_id: str, *, by_key: bool = False) -> bool:
     """Make ``agent_id`` the chat's agent; True when that changed the row.
 
-    An agent that no longer exists changes nothing.
+    An agent that no longer exists changes nothing. ``by_key``: an API key
+    picked it, so the owner's requests keep the permission mode they had.
     """
+    keep = (", owner_permission_mode = CASE WHEN api_user_id IS NULL OR is_worker THEN owner_permission_mode "
+            f"ELSE COALESCE(owner_permission_mode, {_AGENT_MODE}, 'default') END" if by_key else "")
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "UPDATE sessions SET profile_id = %s WHERE id = %s "
+            f"UPDATE sessions SET profile_id = %s{keep} WHERE id = %s "
             "AND (profile_id IS NULL OR profile_id <> %s) "
             "AND EXISTS (SELECT 1 FROM agents WHERE id = %s)",
             (agent_id, session_id, agent_id, agent_id),
@@ -1113,11 +1202,12 @@ def set_session_voice_binding(session_id: str, config: Dict[str, Any]) -> None:
         )
 
 
-def patch_voice_session_context(session_id: str, changes: Dict[str, Any]) -> None:
+def patch_voice_session_context(session_id: str, changes: Dict[str, Any], *, set_by: Optional[str] = None) -> None:
     """Apply a validated sparse voice PATCH: missing is unchanged, null clears.
 
     The Realtime funding provider is deliberately outside this allowlist. Turn
-    binding retains its separate None-means-inherit contract.
+    binding retains its separate None-means-inherit contract. ``set_by`` is as
+    in :func:`set_session_run_binding`.
     """
     allowed = {"model", "effort", "permission_mode", "context_window", "fast"}
     if changes.keys() - allowed:
@@ -1134,12 +1224,16 @@ def patch_voice_session_context(session_id: str, changes: Dict[str, Any]) -> Non
         from app.core.model_speed import stored_pair
 
         changes = {**changes, **stored_pair(changes["fast"])}
-    assignments = ", ".join([f"{field} = %s" for field in changes] + kept)
+    assignments, values = list(kept), []
+    for field, value in changes.items():
+        columns, stored = _set_for(field, value, set_by if field == "permission_mode" else None)
+        assignments += columns
+        values += stored
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET {assignments} WHERE id = %s",
-            [*changes.values(), session_id],
+            f"UPDATE sessions SET {', '.join(assignments)} WHERE id = %s",
+            [*values, session_id],
         )
 
 
@@ -1421,7 +1515,9 @@ def attach_session_project(
             raise AttachBusy(session_id, background_only=states == {"parked"})
         cursor.execute(
             "UPDATE sessions SET project_id = %s, project_v2_id = %s, mode = NULL, "
-            "permission_mode = 'default', updated_at = %s WHERE id = %s AND mode = 'chat' "
+            "permission_mode = 'default', "
+            "owner_permission_mode = CASE WHEN api_user_id IS NULL THEN NULL ELSE 'default' END, "
+            "updated_at = %s WHERE id = %s AND mode = 'chat' "
             "AND project_id IS NULL AND project_v2_id IS NULL RETURNING *",
             (project_id, project_v2_id, now, session_id),
         )

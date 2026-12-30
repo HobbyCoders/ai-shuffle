@@ -269,7 +269,7 @@ async def test_the_pass_lives_only_for_its_turn_and_only_replaces_the_ask(
     # Away mode defers the call before the pass is looked at.
     from app.core import away_mode as away
 
-    async def away_now(session_id: str, what: str) -> str:
+    async def away_now(session_id: str, what: str, **_: object) -> str:
         return "Owner away"
 
     present = away.defer_if_away

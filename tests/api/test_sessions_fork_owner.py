@@ -10,6 +10,7 @@ mirror keeps a stamped copy so the UI can open it at once.
 
 import pytest
 
+from app.db import database
 from app.db import sessions as sessions_db
 from tests.api.helpers import fork_client as fork_client  # noqa: F401  (fixture)
 
@@ -186,8 +187,14 @@ def test_owner_forks_its_chat_under_the_mirrors_id(mock_db, monkeypatch):
     labels = []
     monkeypatch.setattr(control, "stamp_provenance", lambda sid, label: labels.append((sid, label)) or True)
 
+    # The fork keeps the key that made it, also one deleted while the request travelled.
+    database.create_api_user("key-1", "Key", "hash-1")
+    database.delete_api_user("key-1")
     body = {"session_id": OWNED_SID, "new_session_id": "ses-0123456789abcdef", "message_index": None,
-            "api_user_id": "unknown-key", "provenance_owner": "account:acct-1"}
+            "api_user_id": "key-1", "provenance_owner": "account:acct-1"}
+    with pytest.raises(ValueError, match="not known on this worker yet"):
+        asyncio.run(sessions_fork.handle_fork({**body, "api_user_id": "unknown-key"}, "dev-mirror"))
+    assert sessions_db.get_session("ses-0123456789abcdef") is None
     result = asyncio.run(sessions_fork.handle_fork(body, "dev-mirror"))
 
     assert result["session_id"] == "ses-0123456789abcdef"
@@ -195,8 +202,7 @@ def test_owner_forks_its_chat_under_the_mirrors_id(mock_db, monkeypatch):
     row = sessions_db.get_session("ses-0123456789abcdef")
     assert row["parent_session_id"] == OWNED_SID
     assert row["worktree_id"] == "wt-1" and row["branch"] == "wt/fix-thing"
-    # A key this worker does not know is dropped: the fork is the owner's.
-    assert row["api_user_id"] is None
+    assert row["api_user_id"] == "key-1"
     assert labels == [("ses-0123456789abcdef", "account:acct-1")]
     assert published == [{"session_ids": ["ses-0123456789abcdef"]}]
     from app.core.provider.fluid_transcript import fluid_live_messages

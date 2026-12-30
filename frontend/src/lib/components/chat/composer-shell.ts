@@ -172,6 +172,8 @@ export interface ComposerSheetProps {
 	modelValue: string;
 	modelLabel: string;
 	modelLocked?: boolean;
+	/** Why, in one sentence, where the model would be picked. */
+	modelLockedNote?: string;
 	modelNotice?: string;
 	onModelSelect: (value: string) => void;
 	contextChoice: ContextWindowChoice;

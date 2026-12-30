@@ -40,12 +40,13 @@ from app.api.auth import require_auth
 from app.api.common import api_error_handler
 from app.api.sessions_helpers import (
     check_session_access_for_api_user,
+    refuse_owners_worker,
     require_session,
 )
 from app.api.ws_auth import authenticate_websocket
 from app.api.ws_key_watch import watch_api_key
 from app.api.ws_utils import safe_ws_send
-from app.core import browser_control, browser_stream
+from app.core import api_user_scope, browser_control, browser_stream
 from app.core import browser_panel_registry as registry
 from app.db import database
 from app.db.async_database import run_sync
@@ -307,6 +308,8 @@ async def browser_panel_websocket(
 
     try:
         check_session_access_for_api_user(api_user, session)
+        # The panel takes input as well as showing the page.
+        await run_sync(refuse_owners_worker, api_user, session)
     except HTTPException:
         await websocket.close(code=4003, reason="Access denied")
         return
@@ -315,7 +318,8 @@ async def browser_panel_websocket(
     async with watch_api_key(websocket):
         owner = control.owner_of(session)
         if owner:
-            await remote_panel.forward_websocket(websocket, owner, session_id)
+            await remote_panel.forward_websocket(
+                websocket, owner, session_id, sender=api_user_scope.call_sender((api_user or {}).get("id")))
             return
         await serve_browser_panel(websocket, session_id)
 
