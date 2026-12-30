@@ -1,7 +1,9 @@
 """Focused real-PostgreSQL regressions for bounded event pruning and online vacuum."""
+import contextlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import threading
+import time
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -184,14 +186,29 @@ def test_statistics_of_a_locked_table_are_waited_for_and_never_cost_the_others_t
         f"SET LOCAL lock_timeout = '{30 if released else 1}s'"))
     holder = open_connection()
     holder.cursor().execute("LOCK TABLE locked IN SHARE UPDATE EXCLUSIVE MODE")
-    release = threading.Timer(1.0, holder.rollback)
+    blocked = []
+
+    def release_when_analyze_waits() -> None:
+        probe, deadline = open_connection(), time.monotonic() + 25
+        probe.autocommit = True
+        with contextlib.closing(probe), probe.cursor() as cur:
+            while not blocked and time.monotonic() < deadline:
+                cur.execute("SELECT query FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                            (holder.info.backend_pid,))
+                blocked.extend(row["query"] for row in cur.fetchall())
+                time.sleep(0.02)
+        holder.rollback()
+
+    release = threading.Thread(target=release_when_analyze_waits)
     if released:
         release.start()
     try:
         result = database.run_database_maintenance()
     finally:
-        release.cancel()
+        if released:
+            release.join(30)
         holder.close()
+    assert blocked == (["ANALYZE"] if released else [])
     assert result["vacuum"] == "ok" and (result["analyze"] == "ok") is released
     with connect() as conn:
         cur = conn.cursor()
@@ -203,6 +220,14 @@ def test_statistics_of_a_locked_table_are_waited_for_and_never_cost_the_others_t
 def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, streaming):
     connect, open_connection = pg
     seed(connect, "a")
+
+    def samplings():
+        with connect() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT analyze_count FROM pg_stat_user_tables WHERE relid='fluid_session_events'::regclass")
+            return cur.fetchone()["analyze_count"]
+
+    sampled = samplings()
     queries, returned = [], []
 
     class Cursor(RealDictCursor):
@@ -239,7 +264,7 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
         assert returned == [False]
         vacuum = next(q for q in queries if q.startswith("VACUUM"))
         assert "TRUNCATE FALSE" in vacuum and "SKIP_LOCKED" in vacuum and "PARALLEL 0" in vacuum
-        assert "ANALYZE" not in vacuum  # that ran before it
+        assert samplings() == sampled + 1  # reading the tables twice for it costs about 1 GB
         assert "FULL" not in vacuum
         writer.commit()
     finally:
