@@ -441,6 +441,9 @@ export const HTML_PREVIEW_PROBE_STEP = 96;
 /** Generous: browsers throttle offscreen cross-origin frames, which answer late. */
 export const HTML_PREVIEW_PROBE_MS = 600;
 const SUSPICION_STREAK = 3;
+/** This many changes of direction within this long is a page and its frame chasing each other. */
+const LOOP_REVERSALS = 6;
+const LOOP_MS = 3000;
 /** Sub-pixel layout can put innerHeight a pixel or two off the frame height. */
 const STALE_TOLERANCE = 2;
 
@@ -462,7 +465,8 @@ const clampHeight = (height: number) => Math.min(HTML_PREVIEW_MAX_HEIGHT, Math.m
  * than their frame. A page that follows the probe is pinned at FALLBACK_HEIGHT
  * and scrolls inside, for good: moving a pinned frame again could move the page
  * and start over. One that does not follow (an animation, a chart drawing in)
- * goes on fitting, and needs a longer streak to be probed again.
+ * goes on fitting, and needs a longer streak to be probed again. A page that
+ * answers every fit with a size on the other side of it is pinned too.
  */
 export class HtmlPreviewSizer {
 	height: number;
@@ -474,6 +478,9 @@ export class HtmlPreviewSizer {
 	private threshold = SUSPICION_STREAK;
 	/** Started from a remembered pin: the first mismatch is probed at once. */
 	private suspect = false;
+	/** The last fitted height, whether it was a move up, and when fits last changed direction. Probes are the sizer's own moves and do not count. */
+	private fitted: { height: number; up?: boolean };
+	private reversals: number[] = [];
 
 	/**
 	 * `height` reserves a remembered size and starts fitting from it. A
@@ -493,6 +500,7 @@ export class HtmlPreviewSizer {
 			this.mode = 'measuring';
 			this.height = clampHeight(initial.reserve ?? HTML_PREVIEW_INITIAL_HEIGHT);
 		}
+		this.fitted = { height: this.height };
 	}
 
 	/** True once the frame should be shown (it has a height worth showing). */
@@ -507,8 +515,9 @@ export class HtmlPreviewSizer {
 	/**
 	 * Apply a size report. `viewport` is the frame height the page measured
 	 * against (it can lag behind resizes); without it, the current height.
+	 * `now` is in milliseconds.
 	 */
-	report(raw: number, viewport?: number): HtmlPreviewSizerAction {
+	report(raw: number, viewport?: number, now = performance.now()): HtmlPreviewSizerAction {
 		// Zero (height or viewport) is a document that has not laid out in its
 		// frame yet, not a real measurement.
 		if (this.mode === 'fixed' || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
@@ -526,12 +535,12 @@ export class HtmlPreviewSizer {
 			this.threshold *= 2;
 			this.mode = 'fit';
 			this.streak = 0;
-			return this.fit(height);
+			return this.fit(height, now);
 		}
 		if (this.mode === 'measuring' || this.mode === 'holding') {
 			if (Math.abs(height - measured) <= 1 || (this.suspect && height !== measured) || this.tallerThan(height, measured)) return this.probe(height, measured);
 			this.mode = 'fit';
-			return this.fit(height);
+			return this.fit(height, now);
 		}
 		// Two signatures of a page that follows its frame (or of content still
 		// growing): it is taller than the frame it was measured in, or it moved
@@ -552,7 +561,7 @@ export class HtmlPreviewSizer {
 		if (this.streak >= this.threshold || (this.tallerThan(height, measured) && height > measured * 1.5)) {
 			return this.probe(height, measured);
 		}
-		return this.fit(height);
+		return this.fit(height, now);
 	}
 
 	/**
@@ -581,11 +590,19 @@ export class HtmlPreviewSizer {
 		return height > HTML_PREVIEW_TALL_HEIGHT && height > measured + 1;
 	}
 
-	private fit(height: number): HtmlPreviewSizerAction {
+	private fit(height: number, now: number): HtmlPreviewSizerAction {
 		// Past the ceiling a fitted frame would cut the page off with no way
 		// to reach the rest: scroll it inside instead.
 		if (height > HTML_PREVIEW_MAX_HEIGHT) return this.pin();
 		const next = clampHeight(height);
+		if (next !== this.fitted.height) {
+			const up = next > this.fitted.height;
+			if (this.fitted.up === !up) {
+				this.reversals = [...this.reversals.filter((at) => now - at < LOOP_MS), now];
+				if (this.reversals.length >= LOOP_REVERSALS) return this.pin();
+			}
+			this.fitted = { height: next, up };
+		}
 		if (next === this.height) return 'none';
 		this.height = next;
 		return 'resize';

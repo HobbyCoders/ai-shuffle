@@ -227,20 +227,25 @@ def read_page_file(raw: str, files: PageFiles, *, cwd: Optional[str],
 
 # ── What the sandbox will not load ──────────────────────────────────────────
 
+# These run over whole pages an agent may have copied from anywhere: none may
+# try the same characters twice (``\s*\(?\s*``) or scan on past the next match.
 _CSS_REFERENCE = re.compile(
-    r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
+    r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^()"'\s]+))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
 _SCRIPT_REFERENCE = re.compile(
-    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\bimportScripts\s*\(\s*|\bfetch\s*\(\s*|"""
+    r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\bimportScripts\s*\(\s*|\bfetch\s*\(\s*|"""
     r"""\bnew\s+(?:WebSocket|EventSource|Worker)\s*\(\s*)["'`]([^"'`\s]+)["'`]""")
 # Lengths that follow the frame's height, outside comments and strings.
 _CSS_NOT_VALUES = re.compile(r"""/\*.*?(?:\*/|\Z)|"[^"]*"|'[^']*'""", re.S)
-_VIEWPORT_HEIGHT = re.compile(r"(?<![\w.#-])[-+]?(?:\d+\.?\d*|\.\d+)[sdl]?v(?:h|b|max)\b", re.I)
+_VIEWPORT_HEIGHT = re.compile(r"(?<![\w.#-])[-+]?(?:\d+(?:\.\d*)?|\.\d+)[sdl]?v(?:h|b|max)\b", re.I)
 _LOADING_ATTRIBUTES = {
     "script": ("src",), "img": ("src", "srcset"), "source": ("src", "srcset"),
     "video": ("src", "poster"), "audio": ("src",), "track": ("src",), "iframe": ("src",),
     "embed": ("src",), "object": ("data",), "input": ("src",),
     "image": ("href", "xlink:href"), "use": ("href", "xlink:href"),
 }
+# Tags and text runs read before the check stops looking: far more than a real
+# page has, and a fraction of a second of parsing.
+_MAX_PIECES = 50_000
 _LOADING_LINKS = frozenset({"stylesheet", "preload", "modulepreload"})
 
 
@@ -250,8 +255,15 @@ class _References(HTMLParser):
         self.found: list[str] = []
         self.viewport_height = False
         self._inside = ""
+        self._pieces = 0
+
+    def _count(self) -> None:
+        self._pieces += 1
+        if self._pieces > _MAX_PIECES:
+            raise OverflowError
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        self._count()
         values = {name: value or "" for name, value in attrs}
         names = _LOADING_ATTRIBUTES.get(tag, ())
         if tag == "link" and _LOADING_LINKS & set(values.get("rel", "").lower().split()):
@@ -273,6 +285,7 @@ class _References(HTMLParser):
         self._inside = ""
 
     def handle_data(self, data: str) -> None:
+        self._count()
         if self._inside == "style":
             self._css(data)
         elif self._inside == "script":
@@ -295,7 +308,7 @@ def page_problems(html: str) -> tuple[list[str], bool]:
     try:
         parser.feed(html)
         parser.close()
-    except Exception:  # noqa: BLE001 - a page the parser rejects may still render
+    except Exception:  # noqa: BLE001 - a page the parser rejects, or gives up on, may still render
         pass
     kept = dict.fromkeys(
         ref[:_MAX_BLOCKED_CHARS] for ref in (found.strip() for found in parser.found)

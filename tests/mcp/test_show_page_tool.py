@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import time
 
 import pytest
 from fastapi import FastAPI, Request
@@ -257,6 +258,19 @@ def test_viewport_height_units_are_named_and_the_page_is_still_shown(chat, html,
     failed, body = show(chat, html=html)
     assert not failed and body["page_id"] and "will_not_load" not in body
     assert ("px heights" in body.get("viewport_units", "")) is told
+
+
+@pytest.mark.parametrize("before", ["<style>p{a:%s}", "<style>%s}", "<script>%s</script><style>"])
+@pytest.mark.parametrize("run", ["1" * 100_000, "url(" * 25_000, "import" + " " * 100_000, "/*" * 50_000 + "*/", "url(" + " " * 100_000])
+def test_a_long_run_that_matches_nothing_does_not_hold_up_the_check(before, run):
+    started = time.monotonic()
+    assert page_problems(before % run + "q{height:50vh}</style>")[1]
+    assert time.monotonic() - started < 5  # Milliseconds; a pattern that rescans takes far longer.
+
+
+def test_a_page_of_endless_tags_is_checked_only_so_far():
+    head = '<img src="a.png"><style>p{height:50vh}</style>'
+    assert page_problems(head + "<b></b>" * 300_000 + '<img src="b.png">') == (["a.png"], True)
 
 
 def test_only_readers_of_the_chat_get_the_page_and_never_as_a_page(chat):

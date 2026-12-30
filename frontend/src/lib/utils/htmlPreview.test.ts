@@ -519,6 +519,41 @@ describe('HTML preview fit to content', () => {
 		expect(s.report(8000, 540)).toBe('none');
 	});
 
+	/** A page whose layout answers its frame's shape: 260px tall in portrait, 440px in landscape, 360px wide. */
+	const orientation = (viewport: number) => (viewport >= 360 ? 260 : 440);
+	it.each([['on time', false], ['late', true]])('pins a page that flips layout with its frame (%s)', (_when, late) => {
+		const s = sizer();
+		const frames: number[] = [];
+		if (late) s.giveUp();
+		for (let now = 0; now < 3000; now += 50) {
+			if (s.report(orientation(s.height), s.height, now) !== 'none') frames.push(s.height);
+		}
+		expect(frames).toEqual(late ? [260, 440, 260, 440, 260, 440, 540] : [440, 260, 440, 260, 440, 260, 540]);
+		expect(state(s)).toEqual(pinned);
+	});
+
+	it('never pins a page that animates one way', () => {
+		for (const step of [10, -10, 35]) {
+			const s = sizer(), from = step < 0 ? 900 : 200;
+			// Each report is in a frame one step behind, so the sizer keeps probing.
+			let probes = 0;
+			for (let i = 0; i <= 60; i++) if (s.report(from + step * i, s.height, i * 16) === 'probe') probes++;
+			s.report(from + step * 60, s.height, 1000);
+			expect(probes, `step ${step}`).toBeGreaterThan(step > 0 ? 2 : 0);
+			expect(state(s), `step ${step}`).toEqual(['fit', from + step * 60, false]);
+		}
+	});
+
+	it('never pins a page whose reader opens and closes a section', () => {
+		const s = sizer();
+		for (let second = 0; second < 30; second++) {
+			const height = second % 2 ? 620 : 300;
+			s.report(height, s.height, second * 1000);
+			s.report(height, s.height, second * 1000 + 20);
+			expect(state(s)).toEqual(['fit', height, false]);
+		}
+	});
+
 	it('ends every page at its own height or a pin, whenever its reports arrive', () => {
 		// Seeded, so a failure repeats: the seed is in the message.
 		const random = (seed: number) => () => {
@@ -527,7 +562,7 @@ describe('HTML preview fit to content', () => {
 			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
 			return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
 		};
-		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned'; mayPin?: boolean };
+		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned'; mayPin?: boolean; slowLoop?: boolean };
 		const kinds: Record<string, (r: () => number) => Page> = {
 			fixed: (r) => { const h = 20 + Math.floor(r() * (r() < 0.1 ? 40_000 : 3000)); return { at: () => h, ends: h }; },
 			'100vh': () => ({ at: (viewport) => viewport, ends: 'pinned' }),
@@ -535,6 +570,10 @@ describe('HTML preview fit to content', () => {
 			'100vh minimum plus content': (r) => {
 				const floor = Math.floor(r() * 4000), more = 20 + Math.floor(r() * 6000);
 				return { at: (viewport) => Math.max(viewport, floor) + more, ends: 'pinned' };
+			},
+			'flips with its frame': (r) => {
+				const width = 330 + Math.floor(r() * 700), low = 40 + Math.floor(r() * (width - 41)), high = width + Math.floor(r() * 1500);
+				return { at: (viewport) => (viewport >= width ? low : high), ends: 'pinned', slowLoop: true };
 			},
 			growing: (r) => {
 				const from = 40 + Math.floor(r() * 400);
@@ -554,7 +593,7 @@ describe('HTML preview fit to content', () => {
 				const viewport = frame, height = page.at(viewport, now);
 				if (height <= 0 || reported === `${height}/${viewport}`) return;
 				reported = `${height}/${viewport}`;
-				later(r() * 30, () => apply(s.report(height, viewport)));
+				later(r() * 30, () => apply(s.report(height, viewport, now)));
 			});
 			const apply = (action: string) => {
 				if (s.height !== frame) { frame = s.height; moves++; measure(); }
@@ -570,7 +609,9 @@ describe('HTML preview fit to content', () => {
 				now = next.when;
 				next.run();
 			}
-			expect(moves, `${kind}, seed ${seed}: frame moves`).toBeLessThanOrEqual(8);
+			// A flip answered seconds late is no faster than a reader's click, so a
+			// loop can outlast a few slow answers before it is caught.
+			expect(moves, `${kind}, seed ${seed}: frame moves`).toBeLessThanOrEqual(page.slowLoop ? 60 : 8);
 			// Content that grows while its probe is unanswered looks like a page that
 			// follows its frame: it may end in the scrollable pin, never cut short.
 			if (page.mayPin && s.mode === 'fixed') continue;
