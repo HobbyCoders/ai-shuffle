@@ -3,11 +3,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.db import session_recall, sessions
+from app.db import history_indexing, session_recall, sessions
 
 
 def _statements(search, *, deferred: bool, indexed: bool) -> list[tuple[str, object]]:
-    """The statements ``search`` sends, without the look at the schema and the JIT switch."""
+    """The statements ``search`` sends before ``search_index`` has built anything, without
+    the look at the schema and the JIT switch."""
     cursor = MagicMock()
     # The search of messages always answers with a row: this one says that it saw all chats.
     cursor.fetchall.side_effect = lambda: [{"id": None, "ended_early": False}] if "ended_early" in captured[-1][0] else []
@@ -23,6 +24,7 @@ def _statements(search, *, deferred: bool, indexed: bool) -> list[tuple[str, obj
     with patch.object(sessions, "get_db"), \
          patch.object(session_recall, "native_search_ready", return_value=indexed), \
          patch.object(session_recall, "stored_forms", return_value=({}, True)), \
+         patch.object(history_indexing, "_valid", return_value=False), \
          patch.object(sessions, "get_cursor", return_value=cursor), \
          patch.object(sessions, "_instance_filter",
                       side_effect=lambda placeholder, _prefix: (f" AND s.instance_id = {placeholder}", ["install"])):

@@ -205,13 +205,22 @@ def _check(query, limit, offset, exact_quotes=(), before=None, **filters):
     return len(before[offset:offset + limit + 1])
 
 
-@pytest.fixture(autouse=True)
-def tail_index(clean):
-    """The last thing a start builds before the search table is used."""
-    from app.db import recall_index_retirement
+@pytest.fixture(autouse=True, params=["before the search indexes", "with the search indexes"])
+def search_indexes(clean, request):
+    """The table's last own index, and the two of ``search_index``, which search does without until they are built."""
+    from app.db import base, recall_index_retirement, search_index
 
+    def drop():
+        with base.get_db() as conn:
+            conn.cursor().execute(f"DROP INDEX IF EXISTS {', '.join(search_index._INDEXES)}")
+
+    drop()
     _backfill_all()
     assert recall_index_retirement.run_pass(seconds=10)
+    if request.param.startswith("with "):
+        assert search_index.run_pass() and search_index.ready()
+    yield
+    drop()
 
 
 @pytest.fixture
@@ -544,7 +553,9 @@ def test_a_search_stops_between_two_batches(between_batches, query):
 
 
 def test_a_search_stops_while_it_looks_for_joined_prompts(between_batches):
-    """Several words: the messages of each chat are read once more, also in batches."""
+    """Several words: each chat is looked at once more, also in batches."""
+    from app.db import search_index
+
     _row_of_chats(range(9))
     batches = []
 
@@ -554,14 +565,15 @@ def test_a_search_stops_while_it_looks_for_joined_prompts(between_batches):
             between_batches.stop._stopped = True  # what stop() does first
 
     last = None
-    # The indexes find nothing in one statement, so every batch here is one of this lookup.
+    # The words are looked up in one statement, or in batches too with the search indexes.
+    before = 9 if search_index.ready() else 0
     assert between_batches("zebra qx", leave) == []
-    assert batches == [*range(1, 10)]
+    assert batches == [*range(1, before + 10)]
     batches.clear()
-    between_batches.stop.batch, last = -1, 4
+    between_batches.stop.batch, last = -1, before + 4
     with pytest.raises(InterruptedError):
         between_batches("zebra qx", leave)
-    assert batches == [1, 2, 3, 4]
+    assert batches == [*range(1, before + 5)]
 
 
 def test_a_slow_batch_is_followed_by_a_smaller_one(monkeypatch):

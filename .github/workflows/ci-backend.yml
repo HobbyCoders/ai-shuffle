@@ -680,6 +680,7 @@ jobs:
             tests/db/test_agent_tasks_postgres.py
             tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
             tests/db/test_session_search_oracle_postgres.py tests/db/test_chat_search_oracle_postgres.py
+            tests/db/test_search_index_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py
@@ -690,6 +691,7 @@ jobs:
             tests/db/test_handoff_bulk_postgres.py tests/db/test_table_rebuild_postgres.py)
           sessions=(tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
             tests/db/test_session_search_oracle_postgres.py tests/db/test_chat_search_oracle_postgres.py
+            tests/db/test_search_index_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py
