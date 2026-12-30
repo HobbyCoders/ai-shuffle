@@ -460,14 +460,14 @@ const clampHeight = (height: number) => Math.min(HTML_PREVIEW_MAX_HEIGHT, Math.m
  * on the first report when that equals the frame height, when a report moved by
  * as much as the frame had just moved, and when the last few were each taller
  * than their frame. A page that follows the probe is pinned at FALLBACK_HEIGHT
- * and scrolls inside, unless its next report shows it did not follow the pin;
- * one that does not follow (an animation, a chart drawing in) goes on fitting,
- * and needs a longer streak to be probed again.
+ * and scrolls inside, for good: moving a pinned frame again could move the page
+ * and start over. One that does not follow (an animation, a chart drawing in)
+ * goes on fitting, and needs a longer streak to be probed again.
  */
 export class HtmlPreviewSizer {
 	height: number;
 	mode: HtmlPreviewSizerMode;
-	/** What the page reported before a probe or a pin moved its frame, until it reports in the new one. */
+	/** What the page reported before a probe moved its frame, until it reports in the new one. */
 	private probeBase: { height: number; viewport: number } | null = null;
 	private previous: { height: number; viewport: number } | null = null;
 	private streak = 0;
@@ -511,7 +511,7 @@ export class HtmlPreviewSizer {
 	report(raw: number, viewport?: number): HtmlPreviewSizerAction {
 		// Zero (height or viewport) is a document that has not laid out in its
 		// frame yet, not a real measurement.
-		if ((this.mode === 'fixed' && !this.probeBase) || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
+		if (this.mode === 'fixed' || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
 		const height = Math.ceil(raw);
 		const measured = viewport !== undefined && Number.isFinite(viewport) && viewport > 0 ? Math.round(viewport) : this.height;
 		// Measured in a frame size that has since changed: the page measures
@@ -521,10 +521,8 @@ export class HtmlPreviewSizer {
 		this.previous = { height, viewport: measured };
 		if (probeBase) {
 			this.probeBase = null;
-			// A page can also just have grown while its answer was on its way. The
-			// pin moves the frame again, so the next answer confirms or undoes it.
-			const follows = (height - probeBase.height) / (measured - probeBase.viewport) >= 0.9;
-			if (follows) return this.mode === 'fixed' ? 'none' : this.pin();
+			const moved = measured - probeBase.viewport;
+			if (moved > 0 && height - probeBase.height >= moved * 0.9) return this.pin();
 			this.threshold *= 2;
 			this.mode = 'fit';
 			this.streak = 0;
@@ -611,8 +609,6 @@ export class HtmlPreviewSizer {
 	private pin(): HtmlPreviewSizerAction {
 		this.mode = 'fixed';
 		this.height = HTML_PREVIEW_FALLBACK_HEIGHT;
-		const last = this.previous;
-		this.probeBase = last && Math.abs(last.viewport - this.height) > STALE_TOLERANCE ? last : null;
 		return 'fixed';
 	}
 }

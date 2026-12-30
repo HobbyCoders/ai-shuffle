@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.core import artifact_store, show_page
-from app.core.show_page import MAX_PAGE_BYTES, REGISTERED_NAME, PageFiles, blocked_references
+from app.core.show_page import MAX_PAGE_BYTES, REGISTERED_NAME, PageFiles, page_problems
 from tests.mcp.tool_helpers import builtin_tools_by_name
 
 PAGE = "<h1>Weekly signups</h1><script>document.title = 'x'</script>"
@@ -240,7 +240,23 @@ def test_blocked_references_are_named_and_the_page_is_still_shown(chat):
         "https://esm.example/x", "/api/data",
     }
     assert "inline them" in body["fix"]
-    assert blocked_references("<p>1 < 2</p><![broken") == []
+    assert page_problems("<p>1 < 2</p><![broken") == ([], False)
+
+
+@pytest.mark.parametrize("html, told", [
+    *((f"<style>main{{height:{value}}}</style>", True) for value in (
+        "100vh", "calc(100VH - 200px)", "50.5svh", ".5dvh", "100lvh", "min(90vb,400px)", "80vmax", "10svb", "1dvmax")),
+    ('<div style="min-height:100vh">x</div>', True),
+    ("<svg><style>/* it's */ g{y:-5vh}</style></svg>", True),
+    ("<p>Set height:100vh; <code>50dvh</code></p><!-- <style>p{height:100vh}</style> -->", False),
+    ("<script>const css = 'height:100vh'</script><p title='100vh' class='h-100vh'>x</p>", False),
+    ("<style>/* not 100vh */ .h-100vh,#a1vh{width:50vw;height:300px;margin:2vmin} p::after{content:'100vh'}</style>", False),
+    ("<style>p{height:100vh", True),
+])
+def test_viewport_height_units_are_named_and_the_page_is_still_shown(chat, html, told):
+    failed, body = show(chat, html=html)
+    assert not failed and body["page_id"] and "will_not_load" not in body
+    assert ("px heights" in body.get("viewport_units", "")) is told
 
 
 def test_only_readers_of_the_chat_get_the_page_and_never_as_a_page(chat):

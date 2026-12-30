@@ -232,6 +232,9 @@ _CSS_REFERENCE = re.compile(
 _SCRIPT_REFERENCE = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\bimportScripts\s*\(\s*|\bfetch\s*\(\s*|"""
     r"""\bnew\s+(?:WebSocket|EventSource|Worker)\s*\(\s*)["'`]([^"'`\s]+)["'`]""")
+# Lengths that follow the frame's height, outside comments and strings.
+_CSS_NOT_VALUES = re.compile(r"""/\*.*?(?:\*/|\Z)|"[^"]*"|'[^']*'""", re.S)
+_VIEWPORT_HEIGHT = re.compile(r"(?<![\w.#-])[-+]?(?:\d+\.?\d*|\.\d+)[sdl]?v(?:h|b|max)\b", re.I)
 _LOADING_ATTRIBUTES = {
     "script": ("src",), "img": ("src", "srcset"), "source": ("src", "srcset"),
     "video": ("src", "poster"), "audio": ("src",), "track": ("src",), "iframe": ("src",),
@@ -245,6 +248,7 @@ class _References(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.found: list[str] = []
+        self.viewport_height = False
         self._inside = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
@@ -277,12 +281,16 @@ class _References(HTMLParser):
     def _css(self, text: str) -> None:
         for match in _CSS_REFERENCE.findall(text):
             self.found.extend(part for part in match if part)
+        if _VIEWPORT_HEIGHT.search(_CSS_NOT_VALUES.sub(" ", text)):
+            self.viewport_height = True
 
 
-def blocked_references(html: str) -> list[str]:
-    """The scripts, styles, images, fonts and requests ``html`` names that the
-    sandbox will not load: everything but inline ``data:``/``blob:`` content
-    and references inside the page. Best effort; it never fails a page."""
+def page_problems(html: str) -> tuple[list[str], bool]:
+    """What will not work in the chat's frame. First the scripts, styles, images,
+    fonts and requests ``html`` names that the sandbox will not load: everything
+    but inline ``data:``/``blob:`` content and references inside the page. Then
+    whether its CSS uses viewport-height units, which chase a frame that fits
+    the page. Best effort; it never fails a page."""
     parser = _References()
     try:
         parser.feed(html)
@@ -293,7 +301,7 @@ def blocked_references(html: str) -> list[str]:
         ref[:_MAX_BLOCKED_CHARS] for ref in (found.strip() for found in parser.found)
         if ref and not ref.startswith("#") and not ref.lower().startswith(("data:", "blob:", "about:"))
     )
-    return list(kept)
+    return list(kept), parser.viewport_height
 
 
 # ── Storing ─────────────────────────────────────────────────────────────────
@@ -400,11 +408,14 @@ def show_page(args: dict, files: PageFiles, *, cwd: Optional[str], session_id: s
         "note": "The reader sees the page here, in the chat. Do not link it. Call ShowPage again to show "
                 "a revised version; earlier versions stay in the chat.",
     }
-    blocked = blocked_references(data.decode("utf-8", errors="replace"))
+    blocked, viewport_height = page_problems(data.decode("utf-8", errors="replace"))
     if blocked:
         result["will_not_load"] = blocked[:_MAX_BLOCKED]
         if len(blocked) > _MAX_BLOCKED:
             result["will_not_load_more"] = len(blocked) - _MAX_BLOCKED
         result["fix"] = ("The page has no network or sibling files. If these matter, inline them "
                          "(CSS, JavaScript, SVG, data: images) and show the page again.")
+    if viewport_height:
+        result["viewport_units"] = ("The frame fits the page's content, so vh and similar units do not work "
+                                    "here. Use px heights and show the page again.")
     return result

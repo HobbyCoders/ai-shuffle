@@ -507,13 +507,16 @@ describe('HTML preview fit to content', () => {
 		expect(state(s)).toEqual(['fit', 300, false]);
 	});
 
-	it('undoes a pin when the page had only grown while its probe was out', () => {
+	it('pins a page that is a viewport minimum plus more content, and never moves it again', () => {
 		const s = sizer();
-		expect(s.report(320, 320)).toBe('probe');
-		s.probeExpired();
-		expect(s.report(760, 416)).toBe('fixed');
-		expect(s.report(760, 540)).toBe('resize');
-		expect(state(s)).toEqual(['fit', 760, false]);
+		const page = (viewport: number) => Math.max(viewport, 3000) + 5000;
+		const frames: number[] = [];
+		for (let turn = 0; turn < 30; turn++) {
+			if (s.report(page(s.height), s.height) !== 'none') frames.push(s.height);
+		}
+		expect(frames).toEqual([8000, 13096, HTML_PREVIEW_FALLBACK_HEIGHT]);
+		expect(state(s)).toEqual(pinned);
+		expect(s.report(8000, 540)).toBe('none');
 	});
 
 	it('ends every page at its own height or a pin, whenever its reports arrive', () => {
@@ -524,22 +527,26 @@ describe('HTML preview fit to content', () => {
 			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
 			return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
 		};
-		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned' };
+		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned'; mayPin?: boolean };
 		const kinds: Record<string, (r: () => number) => Page> = {
 			fixed: (r) => { const h = 20 + Math.floor(r() * (r() < 0.1 ? 40_000 : 3000)); return { at: () => h, ends: h }; },
 			'100vh': () => ({ at: (viewport) => viewport, ends: 'pinned' }),
 			'calc(100vh - N)': (r) => { const n = 10 + Math.floor(r() * 150); return { at: (viewport) => viewport - n, ends: 'pinned' }; },
+			'100vh minimum plus content': (r) => {
+				const floor = Math.floor(r() * 4000), more = 20 + Math.floor(r() * 6000);
+				return { at: (viewport) => Math.max(viewport, floor) + more, ends: 'pinned' };
+			},
 			growing: (r) => {
 				const from = 40 + Math.floor(r() * 400);
 				const steps = Array.from({ length: 1 + Math.floor(r() * 5) }, () => ({ when: r() * 4000, by: 20 + Math.floor(r() * 500) }));
 				const at = (_viewport: number, now: number) => steps.reduce((h, step) => h + (step.when <= now ? step.by : 0), from);
-				return { at, grows: steps.map((step) => step.when), ends: at(0, Infinity) };
+				return { at, grows: steps.map((step) => step.when), ends: at(0, Infinity), mayPin: true };
 			}
 		};
 		for (let seed = 1; seed <= 1000; seed++) for (const [kind, make] of Object.entries(kinds)) {
 			const r = random(seed), page = make(r), s = sizer(seed % 5 ? {} : { fixed: true });
 			const queue: { when: number; run: () => void }[] = [];
-			let now = 0, frame = s.height, reported = '';
+			let now = 0, frame = s.height, reported = '', moves = 0;
 			const later = (wait: number, run: () => void) => queue.push({ when: now + wait, run });
 			// As the bootstrap does: measure when the frame or the content changed (at
 			// once, or late in a throttled frame), and report only what is new.
@@ -550,7 +557,7 @@ describe('HTML preview fit to content', () => {
 				later(r() * 30, () => apply(s.report(height, viewport)));
 			});
 			const apply = (action: string) => {
-				if (s.height !== frame) { frame = s.height; measure(); }
+				if (s.height !== frame) { frame = s.height; moves++; measure(); }
 				if (action === 'probe') { const probe = s.height; later(HTML_PREVIEW_PROBE_MS, () => { if (s.height === probe) apply(s.probeExpired()); }); }
 			};
 			measure();
@@ -563,6 +570,10 @@ describe('HTML preview fit to content', () => {
 				now = next.when;
 				next.run();
 			}
+			expect(moves, `${kind}, seed ${seed}: frame moves`).toBeLessThanOrEqual(8);
+			// Content that grows while its probe is unanswered looks like a page that
+			// follows its frame: it may end in the scrollable pin, never cut short.
+			if (page.mayPin && s.mode === 'fixed') continue;
 			expect(state(s), `${kind}, seed ${seed}`).toEqual(page.ends === 'pinned' ? pinned : ['fit', Math.max(HTML_PREVIEW_MIN_HEIGHT, page.ends), false]);
 		}
 	});
