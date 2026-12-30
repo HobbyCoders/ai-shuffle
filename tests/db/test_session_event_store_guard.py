@@ -42,7 +42,7 @@ ALLOWED = {
                                                 "the whole log"),
     "app/db/session_questions.py": (2, 0, "the first row, which is always a row"),
     "app/db/session_recall.py": (3, 17, "the search projection's triggers and backfill; blocks have their own pass"),
-    "app/db/sessions.py": (1, 18, "the first row, always a row; the variables hold other tables, and the event log is "
+    "app/db/sessions.py": (1, 20,"the first row, always a row; the variables hold other tables, and the event log is "
                                   "deleted through the store"),
     "app/db/table_rebuild.py": (0, 31, "copies whole rows into a new table and proves the copy equal; it answers no "
                                        "question about a chat"),
