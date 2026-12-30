@@ -1,0 +1,253 @@
+"""ShowPage: a page kept by the app and shown inline in the chat."""
+import asyncio
+import json
+import os
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from app.core import artifact_store, show_page
+from app.core.show_page import MAX_PAGE_BYTES, REGISTERED_NAME, PageFiles, blocked_references
+from tests.mcp.tool_helpers import builtin_tools_by_name
+
+PAGE = "<h1>Weekly signups</h1><script>document.title = 'x'</script>"
+
+
+@pytest.fixture
+def chat(artifacts_dir, mock_db, tmp_path, monkeypatch):
+    """A project chat ``s`` working in ``tmp_path/project``."""
+    from app.db import api_users, sessions
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".git").mkdir()
+    api_users.create_api_user("user", "User", "hash")
+    sessions.create_session("s", "default", api_user_id="user")
+    return project
+
+
+def show(project, *, session_id="s", pages=None, **args):
+    tool = builtin_tools_by_name(session_id, cwd=str(project), pages=pages or PageFiles())["ShowPage"]
+    result = asyncio.run(tool.handler({"title": "Signups", **args}))
+    return bool(result.get("isError")), json.loads(result["content"][0]["text"])
+
+
+def stored(body):
+    return artifact_store.artifact_path(body["page_id"]).read_bytes()
+
+
+def test_offered_everywhere_as_a_safe_loaded_tool_that_no_mode_asks_about():
+    from app.core.background_permissions import TOOL_LEVELS, LOW
+    from app.core.provider import fluid_tool_bridge as bridge
+    from app.core.session_modes import (
+        CHAT_MODE_BASIC_TOOL_SURFACE, CHAT_MODE_TOOL_SURFACE, mode_approves_without_prompt,
+    )
+    from app.mcp.builtin_tools import get_builtin_tool_names
+
+    assert REGISTERED_NAME in get_builtin_tool_names()
+    assert bridge.BUILTINS_RISK_MAP["ShowPage"] == "safe" and TOOL_LEVELS["ShowPage"] == LOW
+    for tier in (bridge.NATIVE_EAGER_TOOLS, bridge.DELEGATED_LOADED_TOOLS, bridge.ACP_LOADED_TOOLS,
+                 CHAT_MODE_BASIC_TOOL_SURFACE, CHAT_MODE_TOOL_SURFACE):
+        assert REGISTERED_NAME in tier
+    for mode in (None, "default", "plan", "acceptEdits", "auto", "bypassPermissions"):
+        assert mode_approves_without_prompt(mode, REGISTERED_NAME, {"html": PAGE})
+    assert not mode_approves_without_prompt("default", "mcp__other__ShowPage", {})
+
+
+def test_a_task_worker_is_not_offered_it():
+    assert "ShowPage" in builtin_tools_by_name("s")
+    assert "ShowPage" not in builtin_tools_by_name("s", pages=None)
+
+
+def test_inline_html_is_stored_and_the_agent_told_what_to_do_next(chat):
+    failed, body = show(chat, html=PAGE, path="  ")
+    assert not failed and body["success"]
+    assert stored(body) == PAGE.encode()
+    assert "Do not link, repeat or describe" in body["note"] and "again" in body["note"]
+    assert "will_not_load" not in body
+    assert "/" not in body["page_id"]  # Not a URL the agent could embed as well.
+    assert [p for p in chat.iterdir() if p.name != ".git"] == []
+
+
+def test_a_page_from_a_file_outlives_the_file(chat):
+    file = chat / "chart.html"
+    file.write_text(PAGE, encoding="utf-8")
+    for path in ("chart.html", str(file)):
+        failed, body = show(chat, path=path, html="\n")
+        assert not failed, body
+    file.unlink()
+    assert stored(body) == PAGE.encode()
+
+
+@pytest.mark.parametrize("args, says", [
+    ({"title": " ", "html": PAGE}, "title is required"),
+    ({}, "Pass its markup as html"),
+    ({"html": "  \n"}, "Pass its markup as html"),
+    ({"html": PAGE, "path": "a.html"}, "not both"),
+    ({"html": "x" * (MAX_PAGE_BYTES + 1)}, "over 2 MiB"),
+    ({"html": 5}, "html must be text"),
+    ({"path": "missing.html"}, "No file at missing.html"),
+    ({"path": "notes.txt"}, ".html or .htm"),
+    ({"path": "empty.html"}, "That file is empty"),
+    ({"path": "big.html"}, "over 2 MiB"),
+    ({"path": "utf16.html"}, "UTF-8"),
+    ({"path": "folder.html"}, "regular .html file"),
+    ({"path": "linked.html"}, ".html or .htm"),
+    ({"path": "out.html"}, "inside this chat's working folder"),
+    ({"path": "../outside.html"}, "inside this chat's working folder"),
+    ({"path": ".credential-keys/page.html"}, "permission rule"),
+])
+def test_refusals_say_what_to_do_and_store_nothing(chat, artifacts_dir, args, says):
+    (chat / "notes.txt").write_text("secret")
+    (chat / "empty.html").write_text(" ")
+    (chat / "big.html").write_text("x" * (MAX_PAGE_BYTES + 1))
+    (chat / "utf16.html").write_text("<p>hi</p>", encoding="utf-16")
+    (chat / "folder.html").mkdir()
+    (chat / ".credential-keys").mkdir()
+    (chat / ".credential-keys" / "page.html").write_text(PAGE)
+    outside = chat.parent / "outside.html"
+    outside.write_text(PAGE)
+    os.symlink(chat / "notes.txt", chat / "linked.html")
+    os.symlink(outside, chat / "out.html")
+    failed, body = show(chat, **args)
+    assert failed and body["success"] is False
+    assert says in body["error"]
+    assert not artifacts_dir.exists()
+
+
+def test_a_path_may_also_come_from_folders_the_chat_was_given(chat, tmp_path):
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    (extra / "page.html").write_text(PAGE)
+    assert show(chat, path=str(extra / "page.html"))[0]
+    failed, _ = show(chat, path=str(extra / "page.html"), pages=PageFiles(folders=lambda: [str(extra)]))
+    assert not failed
+
+
+@pytest.mark.parametrize("folder, rule", [
+    (".fluid", "Read(private/**)"), (".claude", "Read(private/**)"), (".claude", "Read(/private/**)"),
+    (".claude", "Read"),
+])
+@pytest.mark.parametrize("decision", ["deny", "ask"])
+def test_a_settings_rule_on_read_covers_the_path(chat, folder, rule, decision):
+    (chat / "private").mkdir()
+    (chat / "private" / "page.html").write_text(PAGE)
+    assert not show(chat, path="private/page.html")[0]
+    (chat / folder).mkdir()
+    (chat / folder / "settings.json").write_text(json.dumps({"permissions": {decision: [rule]}}))
+    failed, body = show(chat, path="private/page.html")
+    assert failed and "permission rule" in body["error"]
+
+
+def test_a_saved_deny_on_read_covers_the_path(chat, monkeypatch):
+    from app.core.provider import delegated_saved_rules
+
+    (chat / "page.html").write_text(PAGE)
+    asked = []
+    monkeypatch.setattr(delegated_saved_rules, "saved_rule_decision",
+                        lambda *call: asked.append(call) or "deny")
+    failed, body = show(chat, path="page.html")
+    assert failed and "permission rule" in body["error"]
+    assert asked[0][0] == "s" and asked[0][2] == "Read"
+
+
+def test_a_chat_that_may_not_read_can_still_pass_html(chat):
+    (chat / "page.html").write_text(PAGE)
+    blind = PageFiles(readable=False)
+    failed, body = show(chat, path="page.html", pages=blind)
+    assert failed and "cannot read files" in body["error"]
+    assert not show(chat, html=PAGE, pages=blind)[0]
+
+
+def test_a_no_project_chat_reads_only_its_attachments(chat, tmp_path, monkeypatch):
+    from app.core import session_modes
+
+    uploads = tmp_path / "chat-uploads"
+    uploads.mkdir()
+    (uploads / "page.html").write_text(PAGE)
+    (chat / "page.html").write_text(PAGE)
+    monkeypatch.setattr(session_modes, "chat_uploads_dir", lambda: uploads)
+    lane = PageFiles(chat_lane=True)
+    assert not show(chat, path="page.html", pages=lane)[0]
+    failed, body = show(chat, path=str(chat / "page.html"), pages=lane)
+    assert failed and "attached to it" in body["error"]
+
+
+def test_blocked_references_are_named_and_the_page_is_still_shown(chat):
+    failed, body = show(chat, html=(
+        '<link rel="stylesheet" href="https://cdn.example/a.css"><script src="https://cdn.example/chart.js"></script>'
+        '<style>@import "b.css"; p{background:url(bg.png)}</style><img src="logo.png"><img src="data:image/png;base64,AA">'
+        '<svg><use href="#mark"/></svg><a href="https://example.com">a link still works</a>'
+        '<script type="module">import x from "https://esm.example/x"; fetch("/api/data")</script>'))
+    assert not failed
+    assert set(body["will_not_load"]) == {
+        "https://cdn.example/a.css", "https://cdn.example/chart.js", "b.css", "bg.png", "logo.png",
+        "https://esm.example/x", "/api/data",
+    }
+    assert "inline them" in body["fix"]
+    assert blocked_references("<p>1 < 2</p><![broken") == []
+
+
+def test_only_readers_of_the_chat_get_the_page_and_never_as_a_page(chat):
+    """Opened as a URL, stored HTML downloads; it must never run on our origin."""
+    from app.api.artifacts import _require_auth_or_signed, router
+    from app.db import api_users, sessions
+    from app.main import SecurityHeadersMiddleware
+
+    api_users.create_api_user("other", "Other", "other-hash")
+    sessions.create_session("theirs", "default", api_user_id="other")
+    app = FastAPI()
+    app.include_router(router)
+    app.add_middleware(SecurityHeadersMiddleware)
+
+    def authenticate(request: Request):
+        request.state.api_user = {"id": request.headers["x-user"]}
+        return "token"
+
+    app.dependency_overrides[_require_auth_or_signed] = authenticate
+    _, body = show(chat, html=PAGE)
+    url = f"/api/v1/artifacts/{body['page_id']}"
+    with TestClient(app) as client:
+        mine = client.get(f"{url}?session_id=s", headers={"x-user": "user"})
+        assert mine.status_code == 200 and mine.content == PAGE.encode()
+        assert mine.headers["content-disposition"].startswith("attachment")
+        assert mine.headers["x-content-type-options"] == "nosniff"
+        theirs = {"x-user": "other"}
+        for query in ("", "?session_id=s", "?session_id=theirs"):
+            assert client.get(url + query, headers=theirs).status_code == 404
+        assert client.get(f"{url}/video.mp4?session_id=s", headers={"x-user": "user"}).status_code == 404
+        # The same page shown in their own chat is theirs to read there.
+        assert not show(chat, session_id="theirs", html=PAGE)[0]
+        assert client.get(f"{url}?session_id=theirs", headers=theirs).status_code == 200
+        assert client.get(f"{url}?session_id=s", headers=theirs).status_code == 404
+
+
+def test_showing_a_page_twice_records_it_once(chat, mock_db):
+    show(chat, html=PAGE)
+    show(chat, html=PAGE)
+    rows = mock_db.execute("SELECT id FROM session_events WHERE session_id='s' "
+                           "AND event_type='artifact.created'").fetchall()
+    assert len(rows) == 1
+
+
+def test_the_transcript_keeps_the_start_of_an_inline_page_only():
+    from app.api.sessions_helpers import cap_tool_input
+    from app.core.turn_recorder import _translate_shared
+
+    html = "<p>" + "x" * 50_000
+    for name in ("mcp__builtins__ShowPage", "mcp__fluid_bundled__mcp__builtins__ShowPage"):
+        event, = _translate_shared({"type": "tool_use", "id": "t", "name": name,
+                                    "input": {"title": "T", "html": html}}, "s")
+        shown = event["payload"]["input"]
+        assert shown["title"] == "T" and len(shown["html"]) < 2100
+        # The history views' own cap leaves it alone rather than cutting twice.
+        assert cap_tool_input(shown) == (shown, False)
+    other, = _translate_shared({"type": "tool_use", "id": "t", "name": "Write",
+                                "input": {"html": html}}, "s")
+    assert other["payload"]["input"]["html"] == html
+    assert show_page.display_input("mcp__builtins__ShowPage", {"html": PAGE}) == {"html": PAGE}

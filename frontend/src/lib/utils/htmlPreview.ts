@@ -1,5 +1,5 @@
 import { Marked, type Token } from 'marked';
-import { withAuth } from '$lib/api/runtime';
+import { apiUrl, withAuth } from '$lib/api/runtime';
 import { chatFileUrl } from './chat-files';
 
 export interface HtmlPreviewLink {
@@ -16,8 +16,26 @@ const FILE_ROUTE = '/api/files/by-path';
 // Survives transcript re-renders/remounts, scoped to worker URL and session.
 const missingPreviews = new Set<string>();
 
+const STORED_PAGE = /^\/api\/v1\/artifacts\/[0-9a-f]{64}$/;
+/** Waits before asking again for a stored page this worker does not have yet. */
+const STORED_PAGE_RETRY_MS = [500, 1500, 4000, 10_000];
+
+/** Where the app serves a page an agent showed with ShowPage. */
+export function storedPageHref(id: string): string {
+	return `/api/v1/artifacts/${id}`;
+}
+
+/**
+ * The URL an artifact's bytes come from. A stored page is asked for as this
+ * chat, whose record of it is what lets its readers (a fork's included) have it.
+ */
+export function previewSourceUrl(href: string, sessionId?: string | null): string {
+	if (!STORED_PAGE.test(href)) return chatFileUrl(href, sessionId);
+	return apiUrl(sessionId ? `${href}?session_id=${encodeURIComponent(sessionId)}` : href);
+}
+
 export function retryHtmlPreview(href: string, sessionId?: string | null): void {
-	missingPreviews.delete(chatFileUrl(href, sessionId));
+	missingPreviews.delete(previewSourceUrl(href, sessionId));
 }
 
 const markdown = new Marked();
@@ -63,16 +81,27 @@ export function extractHtmlPreviews(content: string, settled = true): HtmlPrevie
 
 /** Fetch through the configured worker/auth policy, never directly into an iframe. */
 export async function loadHtmlPreview(href: string, signal: AbortSignal, sessionId?: string | null): Promise<string> {
-	const link = htmlPreviewLink(href);
-	if (!link) throw new Error('Only local HTML file links can be previewed.');
+	const stored = STORED_PAGE.test(href);
+	const target = stored ? href : htmlPreviewLink(href)?.href;
+	if (!target) throw new Error('Only local HTML file links can be previewed.');
 	signal.throwIfAborted();
-	const url = chatFileUrl(link.href, sessionId);
+	const url = previewSourceUrl(target, sessionId);
 	if (missingPreviews.has(url)) throw new Error('Could not load this HTML file (HTTP 404).');
-	const response = await fetch(url, withAuth({
+	const request = () => fetch(url, withAuth({
 		signal,
 		redirect: 'error',
 		cache: 'no-store'
 	}));
+	let response = await request();
+	// Through a worker that does not run the chat, the call's result can arrive
+	// a moment before the page's own record does.
+	for (const wait of stored ? STORED_PAGE_RETRY_MS : []) {
+		if (response.status !== 404) break;
+		await response.body?.cancel();
+		await new Promise((resolve) => setTimeout(resolve, wait));
+		signal.throwIfAborted();
+		response = await request();
+	}
 	if (!response.ok) {
 		if (response.status === 404 && !signal.aborted) {
 			if (missingPreviews.size >= 200) missingPreviews.delete(missingPreviews.values().next().value!);

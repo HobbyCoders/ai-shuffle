@@ -68,6 +68,22 @@ describe('HTML artifacts inline in the reply', () => {
 		expect(pending.textContent).toContain('demo.html');
 	});
 
+	it('holds the place of a page still being made, then shows it in the same preview', async () => {
+		load.mockResolvedValue('<h1>Stored</h1>');
+		const view = render(HtmlPreview, { href: null, filename: 'Signups.html', sessionId: 'chat-1' });
+		await tick();
+		const figure = view.container.querySelector('figure');
+		expect(view.container.querySelector('.skeleton')?.textContent).toContain('Signups.html');
+		expect(load).not.toHaveBeenCalled();
+		const page = `/api/v1/artifacts/${'d'.repeat(64)}`;
+		await view.rerender({ href: page, filename: 'Signups.html', sessionId: 'chat-1' });
+		await waitFor(() => expect(frameOf(view.container)).not.toBeNull());
+		expect(load).toHaveBeenCalledWith(page, expect.any(AbortSignal), 'chat-1');
+		expect(view.container.querySelector('figure')).toBe(figure);
+		expect(frameOf(view.container)!.getAttribute('sandbox')).toBe('allow-scripts');
+		expect(frameOf(view.container)!.hasAttribute('src')).toBe(false);
+	});
+
 	it('keeps the loaded frame when scrolling or composing updates the session store', async () => {
 		load.mockResolvedValue('<h1>Stable preview</h1>');
 		const session = writable({ sessionId: 'preview-chat', inputText: '', scrollTop: 0 });

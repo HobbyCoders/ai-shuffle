@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional
 # process dropped to an account that cannot read the application's own files.
 from app.core import restart_fence
 from app.core.monitor_spawn import MAX_WAIT_SECONDS, WAIT_SECONDS_PARAM
+from app.core.show_page import PageError, PageFiles, show_page
 from app.mcp.config_helpers import AUTOMATION_COST_WARNING, _json_default
 
 logger = logging.getLogger(__name__)
@@ -1823,6 +1824,56 @@ def _build_memory_bridge_tools(
 # Tool factory
 # ============================================================================
 
+def _build_show_page_tool(tool: Any, pages: PageFiles, *, session_id: Optional[str],
+                          profile_id: Optional[str], cwd: Optional[str]) -> Any:
+    """ShowPage: a page rendered inline in the chat (``app.core.show_page``).
+
+    Its description is the one place the page's layout and theme rules are
+    stated; the chat instructions say when to call it, and the result what to
+    do after.
+    """
+    @tool(
+        "ShowPage",
+        "Show the reader a page inline in the chat, right where you call this: a chart, "
+        "diagram, mockup, dashboard or small interactive demo. The app keeps its own copy, so "
+        "write no file for it. The page is as wide as the reply and as tall as its content: no "
+        "outer card, page background, vh or 100% heights, and wrap a wide table in "
+        "overflow-x:auto. Prefer theme CSS vars with fallbacks: var(--foreground, #111), "
+        "--background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. It is "
+        "sandboxed: inline CSS, JavaScript, SVG and data: images only, with system fonts; no "
+        "external resources, sibling files, network requests, forms, popups or storage.",
+        {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "A few words naming the page."},
+                "html": {"type": "string", "description": "The page: a fragment or a full document, under 2 MiB."},
+                "path": {"type": "string", "description": "Instead of html: an existing .html file in "
+                                                          "this chat's working or scratch folder."},
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        },
+    )
+    async def show_page_tool(args: dict) -> dict:
+        def failed(message: str) -> dict:
+            return {**_err(message), "isError": True}
+
+        if not session_id:
+            return failed("ShowPage needs a chat session")
+        try:
+            result = await asyncio.to_thread(
+                show_page, args, pages, cwd=cwd, session_id=session_id, profile_id=profile_id)
+        except PageError as exc:
+            return failed(str(exc))
+        except Exception:  # noqa: BLE001 - the agent gets a next step, the log the cause
+            logger.warning("ShowPage could not store a page for %s", session_id, exc_info=True)
+            return failed("The app could not store the page. Try again once; if it fails again, "
+                          "answer without it.")
+        return _ok(result)
+
+    return show_page_tool
+
+
 def create_builtin_tools_server(
     session_id: Optional[str] = None,
     profile_id: Optional[str] = None,
@@ -1839,6 +1890,7 @@ def create_builtin_tools_server(
     work_run: Optional[dict] = None,
     agent_task: bool = True,
     google_tools: bool = True,
+    pages: Optional[PageFiles] = PageFiles(),
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1884,6 +1936,8 @@ def create_builtin_tools_server(
         google_tools: False on an Antigravity model: the owner agent's
             conversation gets Google's sign-in status only, never its Gmail,
             Calendar or Drive tools (``google_workspace.tools.conversation_tools``).
+        pages: The files ShowPage's ``path`` may come from. ``None`` leaves
+            ShowPage out: a Task worker's reply is not shown in the chat.
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -3177,6 +3231,10 @@ def create_builtin_tools_server(
 
     all_tools.append(hand_off_session_tool)
 
+    if pages is not None:
+        all_tools.append(_build_show_page_tool(
+            tool, pages, session_id=session_id, profile_id=profile_id, cwd=cwd))
+
     from app.mcp.working_record_tools import build_tools as build_working_record_tools
     working_record_tools = build_working_record_tools(
         tool, is_admin=is_admin, session_id=session_id, owner_session=owner_session)
@@ -3318,6 +3376,7 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__ArchiveSession",
         "mcp__builtins__HandOffSession",
         "mcp__builtins__WorktreeReport",
+        "mcp__builtins__ShowPage",
         "mcp__builtins__WorkingRecord",
         "mcp__builtins__ListAgents",
         "mcp__builtins__SendMessage",

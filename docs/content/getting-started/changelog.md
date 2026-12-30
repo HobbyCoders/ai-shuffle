@@ -14,6 +14,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+- Agents show charts, diagrams and mockups right in the chat, and more often answer numbers with a chart. The chat keeps its own copy, so a page still shows after its file or worktree is gone, and no file is left in your project.
 - With Claude, a message sent just as the agent starts several steps at once reaches it unaltered. The agent could take such a message for a fake one and doubt it.
 - A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.

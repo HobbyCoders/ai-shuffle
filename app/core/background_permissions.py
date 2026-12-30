@@ -550,6 +550,9 @@ TOOL_LEVELS: Dict[str, Level] = {
     "UseUsageReset": LOW,
     "DeployStatus": LOW,
     "WorktreeReport": LOW,
+    # Shows a page in this conversation; the handler reads a file only from
+    # the chat's own folders (app.core.show_page).
+    "ShowPage": LOW,
     "GetAppErrors": LOW,
     "GetAppLogs": LOW,
     "NotifyDevices": LOW,
@@ -806,6 +809,8 @@ GOOGLE_FENCE_PRE_APPROVED: frozenset = frozenset({
     "HistoryExpand", "HistorySearch", "SessionSearch", "SessionView", "ListSessions",
     "ListAgents", "TaskGet", "TaskList", "TaskOutput", "Recall",
     "GetUsage", "GetAppErrors", "GetAppLogs", "WorktreeReport", "ListWatches", "CronList",
+    # Renders in this conversation, in a frame with no network.
+    "ShowPage",
     "mcp__chat-access__ChatResources",
     *(f"mcp__app-config__{name}" for name in (
         "getAutomation", "getAutomationRuns", "getConfigCapabilities", "getConnectorStatus", "getHook",

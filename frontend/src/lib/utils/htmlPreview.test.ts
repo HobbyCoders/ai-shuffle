@@ -12,6 +12,7 @@ import {
 	HTML_PREVIEW_SANDBOX,
 	HtmlPreviewSizer,
 	loadHtmlPreview,
+	storedPageHref,
 	placeHtmlPreviews,
 	previewHasUserIntent,
 	readHtmlPreviewMessage,
@@ -150,6 +151,32 @@ describe('HTML preview source loading', () => {
 		respond(new Response('restored'));
 		await expect(loadHtmlPreview(missing, new AbortController().signal, 'chat')).resolves.toBe('restored');
 		expect(fetchMock).toHaveBeenCalledTimes(3);
+	});
+
+	it('loads a stored page as the chat it is shown in, and only from that route', async () => {
+		const page = storedPageHref('b'.repeat(64));
+		respond(new Response('<h1>Kept</h1>', { headers: { 'content-type': 'text/html' } }));
+		await expect(loadHtmlPreview(page, new AbortController().signal, 'fork chat')).resolves.toBe('<h1>Kept</h1>');
+		expect(fetchMock.mock.calls[0][0]).toBe(`${page}?session_id=fork%20chat`);
+		for (const other of [`${page}/video.mp4`, `https://example.com${page}`, '/api/v1/artifacts/short']) {
+			await expect(loadHtmlPreview(other, new AbortController().signal)).rejects.toThrow('Only local');
+		}
+	});
+
+	it('asks again for a stored page whose record has not reached this worker', async () => {
+		vi.useFakeTimers();
+		try {
+			const page = storedPageHref('c'.repeat(64));
+			respond(new Response('no', { status: 404 }));
+			fetchMock.mockResolvedValueOnce(new Response('no', { status: 404 }));
+			fetchMock.mockResolvedValueOnce(new Response('<p>here</p>'));
+			const loading = loadHtmlPreview(page, new AbortController().signal, 'chat');
+			await vi.advanceTimersByTimeAsync(2000);
+			await expect(loading).resolves.toBe('<p>here</p>');
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('rejects a non-HTML response type', async () => {

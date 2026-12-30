@@ -5,12 +5,12 @@
 	 * small control cluster appears on hover, focus or touch.
 	 */
 	import { tick, untrack } from 'svelte';
-	import { chatFileUrl } from '$lib/utils/chat-files';
 	import {
 		HtmlPreviewSizer,
 		HTML_PREVIEW_PROBE_MS,
 		forgetPreviewSize,
 		previewDigest,
+		previewSourceUrl,
 		rememberedPreviewSize,
 		rememberPreviewSize,
 		type HtmlPreviewSizerAction
@@ -21,10 +21,15 @@
 	import HtmlArtifactViewer from './HtmlArtifactViewer.svelte';
 	import { HtmlArtifactSource } from './html-artifact-source.svelte';
 
-	let { href, filename, sessionId }: { href: string; filename: string; sessionId?: string | null } = $props();
+	let { href, filename, sessionId }: {
+		/** A linked .html file or a stored page; null while the page is being made. */
+		href: string | null;
+		filename: string;
+		sessionId?: string | null;
+	} = $props();
 
 	const file = new HtmlArtifactSource(() => ({ href, sessionId }));
-	const sizeKey = $derived(chatFileUrl(href, sessionId));
+	const sizeKey = $derived(previewSourceUrl(href ?? '', sessionId));
 	const digest = $derived(file.source ? previewDigest(file.source) : '');
 
 	// ── Fit to content ──
@@ -123,7 +128,7 @@
 	// The parent document does not always see hover over the frame, so the
 	// page reports pointer enter/leave too.
 	let pointerInside = $state(false);
-	const beside = $derived(htmlArtifactPanel.isShowing(sessionId, href));
+	const beside = $derived(!!href && htmlArtifactPanel.isShowing(sessionId, href));
 
 	async function expand(as: 'preview' | 'source' = 'preview') {
 		view = as;
@@ -135,7 +140,7 @@
 	function close() { dialog?.close(); expanded = false; }
 	function toggleBeside() {
 		if (beside) htmlArtifactPanel.close(sessionId);
-		else htmlArtifactPanel.open(sessionId, { href, filename });
+		else if (href) htmlArtifactPanel.open(sessionId, { href, filename });
 	}
 </script>
 

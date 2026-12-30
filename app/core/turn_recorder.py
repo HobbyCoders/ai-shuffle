@@ -39,6 +39,7 @@ from app.core.session_title import derive_session_title
 from app.core.transcript_replay import (
     compact_context_usage as compact_context_usage,
 )
+from app.core.show_page import display_input
 from app.core.transcript_replay import (
     slim_turn_usage_payload as slim_turn_usage_payload,
 )
@@ -476,7 +477,8 @@ def _translate_shared(
             contract.ToolUse, session_id,
             tool_use_id=event.get("id") or "",
             name=event.get("name") or "",
-            input=event.get("input") if isinstance(event.get("input"), dict) else {},
+            input=(display_input(event.get("name"), event["input"])
+                   if isinstance(event.get("input"), dict) else {}),
             **kw,
         )]
 

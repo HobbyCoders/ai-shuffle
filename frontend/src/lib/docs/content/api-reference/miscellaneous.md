@@ -1165,7 +1165,7 @@ Returns `{"success": true, "params": {"guidance_scale": 3.5}}` with the options 
 
 ### GET /api/v1/settings/chat-instructions
 
-The chat instructions: the text added to the system prompt of every chat. The built-in default tells agents what the chat renders and how to link files so they open. Settings shows it under **Agent instructions > Chat instructions**.
+The chat instructions: the text added to the system prompt of every chat. The built-in default tells agents what the chat renders, when to show a chart or other page with `ShowPage`, and how to link files so they open. Settings shows it under **Agent instructions > Chat instructions**.
 
 These routes were named `security-instructions` before; `/api/v1/settings/security-instructions` still answers `GET`, `PUT` and `DELETE` the same way.
 
@@ -1888,11 +1888,11 @@ Returns `filename`, `path` (relative to the workspace), `full_path`, `size` and 
 
 ### GET /api/v1/artifacts/{hash}
 
-Download a stored artifact, such as a screenshot an agent took, by its SHA-256 hash (64 lowercase hex characters). Chat events link to these as `/api/v1/artifacts/{hash}`.
+Download a stored artifact, such as a screenshot an agent took or a page it showed with `ShowPage`, by its SHA-256 hash (64 lowercase hex characters). Chat events link to these as `/api/v1/artifacts/{hash}`.
 
 **Auth:** Required, or a signed link. The caller must be able to open the session that created the artifact; pass `?session_id=` to open it through another session that references it.
 
-Returns the file with its content type. When another worker in your network holds the file, it is fetched from there or the response redirects (`307`) to a signed link. Unknown or malformed hashes return `404`.
+Returns the file with its content type. HTML is always sent as a download: the chat shows a page only in a sandboxed frame. When another worker in your network holds the file, it is fetched from there or the response redirects (`307`) to a signed link. Unknown or malformed hashes return `404`.
 
 ## Templates
 

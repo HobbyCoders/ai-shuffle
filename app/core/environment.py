@@ -65,8 +65,23 @@ Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `
 - Never copy or share secrets or credentials (`.env`, keys). Don't commit copies.
 
 ### HTML previews
-Answer numbers that show a trend, comparison, breakdown or progress with a chart, not a Markdown table or prose alone: even a few bars read faster. Show any mockup, diagram, dashboard or interactive demo asked for. Write one self-contained .html under 2 MiB and link it as above, outside code fences, once per file. It renders inline in your reply, so do not repeat it as a table, screenshot, code block or description. Plain answers, code changes, text comparisons and one or two numbers need no visual. To revise it, write the same path and relink. The inline frame fits its content: no outer cards, page backgrounds, vh or 100% heights. Prefer theme CSS vars with standalone fallbacks: var(--foreground, #111), --background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. It is sandboxed: inline CSS, JavaScript, SVG and data only, with system fonts; no external resources, sibling files, network requests, forms, popups or storage. If it needs a server, say so and give run steps.
+Answer numbers that show a trend, comparison, breakdown or progress with a chart, not a Markdown table or prose alone: even a few bars read faster. Show any mockup, diagram, dashboard or interactive demo asked for. Call ShowPage for each. Plain answers, code changes, text comparisons and one or two numbers need no visual. If it needs a server, say so and give run steps. Only when asked for an .html file, write it and link it as above; the link shows it inline too.
 """
+
+# The same section for a chat that is not offered ShowPage (its agent's tool
+# list leaves it out): a page is written to a file and linked, and with no tool
+# description to carry them, the layout rules are stated here.
+_SHOW_PAGE_SECTION = DEFAULT_SECURITY_INSTRUCTIONS[DEFAULT_SECURITY_INSTRUCTIONS.index("### HTML previews"):].strip()
+_LINKED_PAGE_SECTION = """
+### HTML previews
+Answer numbers that show a trend, comparison, breakdown or progress with a chart, not a Markdown table or prose alone: even a few bars read faster. Show any mockup, diagram, dashboard or interactive demo asked for. Write one self-contained .html under 2 MiB and link it as above, outside code fences, once per file. It renders inline in your reply, so do not repeat it as a table, screenshot, code block or description. Plain answers, code changes, text comparisons and one or two numbers need no visual. To revise it, write the same path and relink. The inline frame fits its content: no outer cards, page backgrounds, vh or 100% heights. Prefer theme CSS vars with standalone fallbacks: var(--foreground, #111), --background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. It is sandboxed: inline CSS, JavaScript, SVG and data only, with system fonts; no external resources, sibling files, network requests, forms, popups or storage. If it needs a server, say so and give run steps.
+""".strip()
+
+
+def without_show_page(instructions: str) -> str:
+    """``instructions`` for a chat with no ShowPage tool. The owner's own text
+    comes back as written unless it still holds the built-in section."""
+    return instructions.replace(_SHOW_PAGE_SECTION, _LINKED_PAGE_SECTION)
 
 
 def get_security_instructions() -> str:

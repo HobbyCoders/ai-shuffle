@@ -50,6 +50,7 @@ from app.core.agent_config import (  # noqa: F401
 from app.core.environment import (  # noqa: F401
     DEFAULT_SECURITY_INSTRUCTIONS,
     get_security_instructions,
+    without_show_page,
     _is_git_repo,
     _get_os_version,
     _get_decrypted_api_key,
@@ -60,6 +61,8 @@ from app.core.environment import (  # noqa: F401
     apply_context_window_override,
     apply_provider_env,
 )
+
+from app.core.show_page import REGISTERED_NAME as SHOW_PAGE_NAME, PageFiles
 
 logger = logging.getLogger(__name__)
 
@@ -1454,6 +1457,15 @@ def build_options_from_profile(
         WORKER_REPORT_INSTRUCTIONS if _is_worker_run(session_id)
         else get_security_instructions()
     )
+    # ShowPage puts a page in this chat: not for a worker, whose reply goes to
+    # another agent, nor where the agent's tool list or the lane leaves it out.
+    page_access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
+                                   proactive=overrides.get("_assistant_proactive"), session_id=session_id)
+    page_surface = turn_tool_surface(page_access.allowed, page_access.disallowed, overrides)
+    shows_pages = not _is_worker_run(session_id) and not work_turn and tool_permitted(
+        SHOW_PAGE_NAME, *page_surface)
+    if not shows_pages:
+        security_instructions = without_show_page(security_instructions)
 
     if system_prompt is None:
         # No preset - just security instructions as plain text
@@ -1987,6 +1999,7 @@ def build_options_from_profile(
         _drop_orphan_task_managers(
             [n for n in get_builtin_tool_names()
              if (_agent_settings_listed or n not in _conversation_only)
+             and (shows_pages or n != SHOW_PAGE_NAME)
              and (_agent_task_listed or n not in _agent_task_names)],
             access.allowed, access.disallowed,
         )
@@ -2233,6 +2246,13 @@ def build_options_from_profile(
             work_run=work_meta if work_turn else None,
             # The Google fence has no Antigravity lane: no Google tools there.
             google_tools=not is_antigravity_row(main_provider_row),
+            pages=PageFiles(
+                readable=any(tool_permitted(name, *page_surface) for name in ("Read", "mcp__attachments__Read")),
+                chat_lane=session_mode == "chat",
+                owner_coordinator=owner_coordinator,
+                # Set further down, and only ever read when a page is shown.
+                folders=lambda: getattr(options, "add_dirs", None) or (),
+            ) if shows_pages else None,
         )
         if builtins_srv:
             mcp_servers_dict["builtins"] = builtins_srv

@@ -57,8 +57,8 @@ async def _listing(tmp_path, options, call_through):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lane, core", [
-    ("code", ["mcp__builtins__Task", "mcp__builtins__Monitor"]),
-    ("chat", ["mcp__builtins__Task", "mcp__attachments__Read"]),
+    ("code", ["mcp__builtins__Task", "mcp__builtins__Monitor", "mcp__builtins__ShowPage"]),
+    ("chat", ["mcp__builtins__Task", "mcp__builtins__ShowPage", "mcp__attachments__Read"]),
 ])
 async def test_the_bridge_lists_the_core_and_announces_the_rest(tmp_path, lane, core):
     options = _options(tmp_path, lane)
@@ -164,7 +164,7 @@ async def test_external_servers_connect_host_side_and_run_through_call_tool(
         # The agent is not handed the server; its tools are announced instead.
         assert "weather" not in engine.mcp_servers
         assert engine.bridged_tools() == ["mcp__builtins__Task", "mcp__builtins__Monitor",
-                                          "LoadTools", "CallTool"]
+                                          "mcp__builtins__ShowPage", "LoadTools", "CallTool"]
         assert "mcp__weather__get_weather" in engine.deferred_tools()
         # Its own instructions still reach the agent, with the proxy note.
         assert "Weather server rules: cite the city." in engine.system_append

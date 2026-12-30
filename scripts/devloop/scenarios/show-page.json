@@ -1,0 +1,56 @@
+{
+  "description": "ShowPage: a page passed as markup and one read from a file in the project, whose file is then deleted; then a call for a file that is not there, which fails.",
+  "steps": [
+    {
+      "text": "The p95 jumped in 0.44.",
+      "tool_calls": [
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Latency by release",
+            "html": "<style>.row{display:flex;gap:8px;align-items:center;margin:6px 0;font:14px system-ui;color:var(--foreground,#111)}.bar{height:18px;border-radius:4px;background:var(--chart-1,#3b82f6)}</style><div class=\"row\">0.42 <div class=\"bar\" style=\"width:95px\"></div> 95 ms</div><div class=\"row\">0.43 <div class=\"bar\" style=\"width:97px\"></div> 97 ms</div><div class=\"row\">0.44 <div class=\"bar\" style=\"width:210px\"></div> 210 ms</div>"
+          }
+        },
+        {
+          "name": "Bash",
+          "input": {
+            "command": "echo '<h2 style=\"margin:0;color:var(--foreground,#111)\">Page from a file</h2><p>Its file is gone.</p>' > shown-page.html"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Page from a file",
+            "path": "shown-page.html"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll clean up.",
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "rm shown-page.html"
+          }
+        }
+      ]
+    },
+    {
+      "text": "One more.",
+      "tool_calls": [
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Missing page",
+            "path": "missing-page.html"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Release 0.44 is the one to look at."
+    }
+  ]
+}

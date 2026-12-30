@@ -967,6 +967,25 @@
 			]
 		},
 		{
+			"why": "a page an agent shows with ShowPage: stored, drawn in the reply, kept after a reload",
+			"journeys": ["show-page"],
+			"globs": [
+				"frontend/tests/journeys/show-page*",
+				"scripts/devloop/scenarios/show-page.json",
+				"app/core/show_page.py",
+				"app/core/artifact_access.py",
+				"app/api/artifacts.py",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/WorkLogGroup.svelte",
+				"frontend/src/lib/components/chat/HtmlPreview.svelte",
+				"frontend/src/lib/components/chat/HtmlArtifactFrame.svelte",
+				"frontend/src/lib/components/chat/html-artifact-source.svelte.ts",
+				"frontend/src/lib/utils/htmlPreview.ts",
+				"frontend/src/lib/utils/shown-page.ts",
+				"frontend/src/lib/utils/work-log.ts"
+			]
+		},
+		{
 			"why": "opening and closing transcript rows gives their room back",
 			"journeys": ["tool-close-scroll"],
 			"globs": [
