@@ -78,6 +78,28 @@ def test_real_holders_leave_renewal_and_reaper_available(lease_pool, monkeypatch
     assert not lease_pool._used
 
 
+def test_an_idle_pool_shrinks_on_the_server_and_keeps_its_leases(lease_pool, monkeypatch):
+    monkeypatch.setattr(base, "_IDLE_CLOSE_SECONDS", 0.0)
+    monkeypatch.setattr(base, "_IDLE_KEEP", 1)
+    run = runs.claim_run(uuid4().hex, "owner", 60)
+
+    def backends():
+        with base.get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE application_name LIKE 'ai-shuffle-pool-%'")
+            return cursor.fetchone()["n"]
+
+    for conn in [lease_pool.getconn() for _ in range(4)]:
+        lease_pool.putconn(conn)
+    assert backends() == 4
+    assert base.close_idle_connections() == 3
+    deadline = time.monotonic() + 5
+    while backends() != 1:  # a backend needs a moment to exit
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert runs.renew_run(run["id"], "owner", run["fence_token"], 60)
+
+
 def test_the_apps_own_start_opens_connections_without_jit(private_pg, data_dir):
     """Through init_pool and the endpoint file a real start reads; conftest blocks it in here."""
     script = (
