@@ -72,6 +72,26 @@ def agent_activity(worker_ids: Iterable[str]) -> dict[str, dict[str, str]]:
     return found
 
 
+def waiting_agents(worker_ids: Iterable[str]) -> set[str]:
+    """Those of these agents whose turn ended to wait for work of their own.
+
+    A command, an agent or a timer they started wakes them, so their silence
+    is expected. For an agent on this worker that work must still exist: the
+    parked marker alone can outlive a lost wake. For one on another worker the
+    state that worker last published counts. Blocking DB reads.
+    """
+    from app.db.background_tasks import sessions_with_live_work
+    from app.network import runners, session_runtime
+
+    ids = sorted({str(i) for i in worker_ids if i})
+    if not ids:
+        return set()
+    here = session_runtime.owned_states(runners.own_device_id(), session_ids=ids)
+    published = session_runtime.for_sessions([i for i in ids if i not in here])
+    return sessions_with_live_work([i for i in ids if here.get(i) == "parked"]) | {
+        i for i, row in published.items() if row["state"] == "parked"}
+
+
 def activity_answer(worker_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
     """:func:`agent_activity` for another worker: an age, as clocks differ."""
     now = datetime.now(timezone.utc).timestamp()
@@ -136,6 +156,8 @@ def describe_running(session_id: str, tasks: list[dict[str, Any]]) -> dict[str, 
         if t.get("id") and t.get("status") == "running" and t.get("kind") == "agent"
     }
     activity = agent_activity((agents | members) - set(swarms))
+    for worker_id in waiting_agents(activity):
+        activity[worker_id]["waiting_for"] = "background work of its own"
     found: dict[str, dict[str, Any]] = {i: dict(activity[i]) for i in ids if i in activity}
     for key in ids:
         if key in swarms:
@@ -147,12 +169,14 @@ def describe_running(session_id: str, tasks: list[dict[str, Any]]) -> dict[str, 
     return found
 
 
-def last_activity(session_id: str) -> dict[str, str]:
-    """Task id (an agent's, or a swarm's) -> ISO time of its newest activity.
+def last_activity(session_id: str) -> tuple[dict[str, str], set[str]]:
+    """Task id (an agent's, or a swarm's) -> ISO time of its newest activity,
+    and the ids of those that only wait for background work of their own.
 
     Commands have no transcript and are left out. So is an agent whose
     transcript this worker does not hold, and a swarm with such a member
-    running: its silence here would say nothing. Blocking DB reads.
+    running: its silence here would say nothing. A swarm waits when every
+    running member does. Blocking DB reads.
     """
     from app.core.swarm import TERMINAL_STATUSES
     from app.core.task_registry import task_registry
@@ -189,13 +213,16 @@ def last_activity(session_id: str) -> dict[str, str]:
         if i in _remote and _newer(newest.get(i), _remote[i]["last_active"])
     })
     result = dict(newest)
+    waiting = waiting_agents(newest)
     for key, workers in swarms.items():
         if any(worker not in newest for worker in workers):
             continue
         times = [newest[worker] for worker in workers] + ([stamps[key]] if stamps[key] else [])
         if times:
             result[key] = max(times, key=_instant)
-    return result
+        if workers and waiting.issuperset(workers):
+            waiting.add(key)
+    return result, waiting
 
 
 def _instant(stamp: str) -> float:

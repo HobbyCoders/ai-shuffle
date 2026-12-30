@@ -701,13 +701,14 @@ def _agent_evidence(
     if not worker_id:
         return None
     if remote:
-        from app.core.background_activity import remote_idle_beyond
+        from app.core.background_activity import remote_idle_beyond, waiting_agents
         from app.db.remote_tasks import running_contact_within
 
         # Its device answering says that it exists, not that it gets anywhere.
-        if (not running_contact_within(str(worker_id), window_seconds)
-                or remote_idle_beyond(str(worker_id), window_seconds)):
+        if not running_contact_within(str(worker_id), window_seconds):
             return None
+        if remote_idle_beyond(str(worker_id), window_seconds):
+            return "parked_on_own_work" if waiting_agents([worker_id]) else None
         return "running_on_another_device"
     from app.db.background_tasks import worker_progress_evidence
 
@@ -863,6 +864,8 @@ def _last_step(entry: Optional[dict]) -> str:
     if not entry or not entry.get("last_active"):
         return "no activity can be read from here"
     text = f"last active {idle_text(entry['last_active'])}"
+    if entry.get("waiting_for"):
+        text += f", waiting for {entry['waiting_for']}"
     return f"{text}; latest step: {entry['doing']}" if entry.get("doing") else text
 
 

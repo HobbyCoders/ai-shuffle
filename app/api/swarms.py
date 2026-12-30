@@ -27,12 +27,14 @@ async def list_swarms(session_id: str, request: Request, token: str = Depends(re
 
 @router.get("/{session_id}/background-activity")
 async def background_activity(session_id: str, request: Request, token: str = Depends(require_auth)):
-    """When each running agent or swarm of this chat last did something."""
+    """When each running agent or swarm of this chat last did something, and
+    which of them only wait for background work of their own."""
     # Which agents run and when they wrote: the transcript rule, as above.
     await check_transcript_access(request, await owned_session(request, session_id))
     from app.core.background_activity import last_activity
 
-    return {"activity": await asyncio.to_thread(last_activity, session_id)}
+    activity, waiting = await asyncio.to_thread(last_activity, session_id)
+    return {"activity": activity, "waiting": sorted(waiting)}
 
 @router.post("/{session_id}/swarms/{swarm_id}/cancel")
 async def cancel_swarm(session_id: str, swarm_id: str, request: Request, token: str = Depends(require_auth)):

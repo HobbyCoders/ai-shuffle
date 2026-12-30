@@ -567,6 +567,25 @@ def worker_progress_evidence(
     return None
 
 
+def sessions_with_live_work(session_ids: list[str]) -> set[str]:
+    """Those of these sessions with a running background task or an armed wakeup."""
+    from app.db.wakeups import armed_wake_sql
+
+    if not session_ids:
+        return set()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT s.id FROM sessions s
+                 WHERE s.id IN ({", ".join(["%s"] * len(session_ids))})
+                   AND (EXISTS (SELECT 1 FROM background_tasks b
+                                 WHERE b.session_id = s.id AND b.status = 'running')
+                        OR {armed_wake_sql("s.id")})""",
+            tuple(session_ids),
+        )
+        return {row["id"] for row in cursor.fetchall()}
+
+
 def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, Dict[str, Any]]]:
     """Each worker's newest tool call or message, as ``(event type, payload)``.
 

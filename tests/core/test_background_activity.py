@@ -3,9 +3,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core.background_activity import last_activity
+from app.core.background_activity import describe_running, last_activity
 from app.core.task_registry import task_registry
-from app.db import database, session_events
+from app.db import database, session_events, sessions, turns
+from app.db.background_tasks import upsert_background_task
 from app.db.base import get_db
 
 OLD = "2000-01-01T00:00:00+00:00"
@@ -53,11 +54,49 @@ def _day(stamp):
 def test_each_running_agent_and_swarm_reports_its_newest_activity(mock_db):
     _chat()
 
-    activity = last_activity("chat")
+    activity, waiting = last_activity("chat")
 
     # The finished member's later write is not the running swarm's activity.
     assert {key: _day(value) for key, value in activity.items()} == {
         "solo": "2026-01-02", "busy": "2026-01-03", "swarm_1": "2026-01-03"}
+    assert waiting == set()
+
+
+def _starts_work(session_id, status="running"):
+    upsert_background_task({
+        "task_id": f"{session_id}-tests", "session_id": session_id, "kind": "shell", "title": "npm test",
+        "status": status, "started_at": OLD, "updated_at": OLD})
+
+
+def test_an_agent_that_waits_for_its_own_work_is_told_from_a_silent_one(mock_db):
+    _chat()
+    _starts_work("solo")
+    assert last_activity("chat")[1] == {"solo"}
+    found = describe_running("chat", task_registry.get_active("chat"))
+    assert found["solo"]["waiting_for"] == "background work of its own"
+
+    # A swarm waits when all its running members do.
+    _starts_work("busy")
+    assert last_activity("chat")[1] == {"solo", "busy", "swarm_1"}
+
+    # A turn that runs is not waiting, whatever runs beside it.
+    turns.enqueue_turn("busy", "user", prompt="go on")
+    # The parked marker without any work left is a lost wake: still a warning.
+    _starts_work("solo", "completed")
+    sessions.set_session_parked_task_kind("solo", "shell")
+    assert last_activity("chat")[1] == set()
+
+
+def test_an_agent_on_another_worker_waits_when_that_worker_says_so(mock_db):
+    _chat()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE sessions SET owner_device_id='dev-b' WHERE id IN ('solo', 'busy')")
+        cursor.execute(
+            "INSERT INTO network_session_runtime (session_id, owner_device_id, state) "
+            "VALUES ('solo', 'dev-b', 'parked'), ('busy', 'dev-b', 'working')")
+
+    assert last_activity("chat")[1] == {"solo"}
 
 
 def test_the_endpoint_answers_for_the_chat_and_refuses_strangers(mock_db, monkeypatch):
@@ -72,6 +111,7 @@ def test_the_endpoint_answers_for_the_chat_and_refuses_strangers(mock_db, monkey
 
     body = client.get("/api/sessions/chat/background-activity").json()
     assert _day(body["activity"]["swarm_1"]) == "2026-01-03"
+    assert body["waiting"] == []
 
     monkeypatch.setattr(swarms, "get_api_user_from_request", lambda _request: {"id": "someone"})
     assert client.get("/api/sessions/chat/background-activity").status_code == 403
@@ -85,7 +125,7 @@ def test_a_mirrored_chats_agents_are_found_without_a_registry(mock_db):
             ("solo", "running", "agent"), ("cmd", "running", "shell"), ("done", "completed", "agent"))])
     task_registry.reset_all()
 
-    assert set(last_activity("chat")) == {"solo", "busy", "swarm_1"}
+    assert set(last_activity("chat")[0]) == {"solo", "busy", "swarm_1"}
 
 
 async def test_the_task_list_says_what_each_running_agent_is_doing(mock_db, monkeypatch):
@@ -116,7 +156,7 @@ async def test_the_task_list_says_what_each_running_agent_is_doing(mock_db, monk
     member, done = found["swarm_1"]["members"]
     assert (member["id"], _day(member["last_active"])) == ("m", "2026-01-03")
     assert done == {"id": "d", "status": "completed"}
-    assert "far" in last_activity("chat")
+    assert "far" in last_activity("chat")[0]
 
     background_activity.forget_remote([])
     assert background_activity._remote == {}
@@ -131,7 +171,7 @@ def test_a_swarm_with_a_member_it_cannot_see_reports_nothing(mock_db, unseen):
             {"id": "m", "worker_session_id": "busy", "status": "running"},
             {"id": "far", "worker_session_id": unseen, "status": "running"}]}}}])
 
-    assert "swarm_1" not in last_activity("chat")
+    assert "swarm_1" not in last_activity("chat")[0]
 
 
 def test_a_live_turns_text_is_the_latest_step(mock_db):
@@ -165,5 +205,5 @@ def test_the_newer_of_the_copied_transcript_and_the_answer_counts(mock_db, monke
         monkeypatch.setattr(background_activity, "_remote", {
             "solo": {"last_active": f"{answered}T00:00:00+00:00", "doing": "Read: a.py"}})
         entry = background_activity.agent_activity(["solo"])["solo"]
-        assert _day(entry["last_active"]) == _day(last_activity("chat")["solo"]) == expected
+        assert _day(entry["last_active"]) == _day(last_activity("chat")[0]["solo"]) == expected
         assert ("doing" in entry) == (answered == expected)
