@@ -97,6 +97,10 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Claude Code and Antigravity updates are part of the same button instead of a separate notice. One click updates AI Shuffle and the providers on every worker in scope, and the card shows what each worker still needs. The phone's Workers list works the same way.
 - The update button no longer says **Status unavailable** for a worker it is still asking, or flips back to **Download update** for a moment after you click it.
 
+### Memory
+
+- AI Shuffle on Docker now keeps its memory use down by itself: it gives database files and finished Claude Code transcripts that nobody is reading back to the system, and closes database connections it no longer needs. If you run with `AGENT_ISOLATION` turned on, pull the new image too; the in-app update alone does not limit the database files there.
+
 ### Files
 
 - You can select several folders in the folder list and delete them together, and the arrow beside an open folder closes it again.
