@@ -4082,7 +4082,6 @@ def _prune_notifications_cap(cap, *, stop=None):
     return total
 
 
-@background_database_work
 def _vacuum_tables(cursor: Any, options: str, stop: Optional[Event]) -> list[str]:
     """VACUUM one table after the other, small ones first; what failed.
 
@@ -4108,6 +4107,7 @@ def _vacuum_tables(cursor: Any, options: str, stop: Optional[Event]) -> list[str
     return failed
 
 
+@background_database_work
 def run_database_maintenance(
     skip_vacuum: bool = False, *, stop: Optional[Event] = None,
 ) -> dict[str, Any]:
