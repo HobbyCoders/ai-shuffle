@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from app.core.git_service import git_service
-from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd, resolve_project_v2
+from app.core.project_resolver import CWD_COLUMNS, refused_checkout_path, resolve_existing_cwd, resolve_project_v2
 from app.core.task_registry import task_registry
 from app.db import database
 from app.db.base import get_db
@@ -15,6 +15,9 @@ from app.network import control
 
 
 logger = logging.getLogger(__name__)
+
+# All busy_git_target_sessions reads of a session: whose it is, its folder and its branch.
+_CANDIDATE_COLUMNS = ("id", *control.OWNER_COLUMNS, *CWD_COLUMNS)
 
 
 class GitActivityUnavailable(RuntimeError):
@@ -45,7 +48,7 @@ def _project_candidates(project_id, working_dir=None):
     possible = live | set(task_registry.active_session_ids())
     if not possible:
         return []
-    return _active(list_sessions_for_cleanup(project_id, canonical, possible), live)
+    return _active(list_sessions_for_cleanup(project_id, canonical, possible, columns=_CANDIDATE_COLUMNS), live)
 
 
 def active_git_sessions(sessions):

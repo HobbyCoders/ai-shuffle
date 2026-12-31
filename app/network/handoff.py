@@ -814,7 +814,7 @@ def _session_cwd(row):
 
 
 # All a checkout scan reads of a session: whose it is and which folder it uses.
-_OWNER_COLUMNS = ("owner_device_id", "instance_id")
+_OWNER_COLUMNS = control.OWNER_COLUMNS
 _USER_COLUMNS = ("id", *_OWNER_COLUMNS, *project_resolver.CWD_COLUMNS)
 
 

@@ -105,6 +105,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 ### Git
 
 - Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.
+- Removing a chat's working copy or listing a project's working copies uses far less memory in a project with thousands of chats, so AI Shuffle no longer stays large afterwards.
 
 ### Search
 
