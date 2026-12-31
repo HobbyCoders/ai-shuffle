@@ -163,6 +163,9 @@ describe('capped initial load (W1)', () => {
 
 describe("API users' chats", () => {
 	const rows = (...ids: string[]) => ({ items: ids.map(id => ({ id, next_wake_at: null })), has_more: true });
+	const key = { api_user_id: 'key' };
+	const isPage = (url: string) => url.startsWith('/sessions/paginated');
+	beforeEach(() => appData.loadSessions(null));
 	afterEach(() => { mocks.openId = null; });
 
 	/** Opens `key-chat` from the first page, then refreshes to a page without it. */
@@ -178,15 +181,15 @@ describe("API users' chats", () => {
 
 	it('keeps the open chat current once newer chats push it off the page', async () => {
 		let wake = '2026-12-31T04:21:39+00:00';
-		await refreshPastOpenChat(async () => ({ id: 'key-chat', next_wake_at: wake, messages: [{}] }));
+		await refreshPastOpenChat(async () => ({ id: 'key-chat', ...key, next_wake_at: wake, messages: [{}] }));
 		expect(mocks.get).toHaveBeenLastCalledWith('/sessions/key-chat?message_limit=1');
 		expect(appData.current.apiUserSessions).toEqual([
-			{ id: 'newer', next_wake_at: null }, { id: 'key-chat', next_wake_at: wake },
+			{ id: 'newer', next_wake_at: null }, { id: 'key-chat', ...key, next_wake_at: wake },
 		]);
 		// Still off the page: the next refresh reads it again.
 		wake = '2026-12-31T04:26:40+00:00';
 		await appData.loadApiUserSessions();
-		expect(appData.current.apiUserSessions.at(-1)).toEqual({ id: 'key-chat', next_wake_at: wake });
+		expect(appData.current.apiUserSessions.at(-1)).toEqual({ id: 'key-chat', ...key, next_wake_at: wake });
 	});
 
 	it.each([['drops a deleted chat', 404, ['newer']], ['keeps the chat when its read fails', 503, ['newer', 'key-chat']]])('%s', async (_name, status, ids) => {
@@ -196,8 +199,9 @@ describe("API users' chats", () => {
 	});
 
 	it.each([
-		["lists an API user's open chat the page leaves out", 'older-key', { api_user_id: 'key' }, ['newer', 'older-key']],
+		["lists an API user's open chat the page leaves out", 'older-key', key, ['newer', 'older-key']],
 		["does not list the owner's own chat there", 'older-own', { api_user_id: null }, ['newer']],
+		["does not list an API user's subagent chat", 'worker', { ...key, hidden: true, is_worker: true }, ['newer']],
 	])('%s', async (_name, id, owner, ids) => {
 		mocks.get.mockImplementation(async (url: string) => url.startsWith('/sessions/paginated')
 			? rows('newer') : { id, ...owner, next_wake_at: '2026-12-31T04:21:39+00:00' });
@@ -208,6 +212,33 @@ describe("API users' chats", () => {
 		// A refresh keeps what was listed, and reads it again.
 		await appData.loadApiUserSessions();
 		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(ids);
+	});
+
+	it('keeps the chat gone back to when the read for the one left answers late', async () => {
+		let answer!: (row: unknown) => void;
+		mocks.get.mockImplementation(async (url: string) => isPage(url) ? rows('newer')
+			: url.includes('chat-b') ? new Promise(done => { answer = done; }) : { id: 'chat-a', ...key });
+		mocks.openId = 'chat-a';
+		await appData.listOpenApiUserSession();
+		mocks.openId = 'chat-b';
+		const late = appData.listOpenApiUserSession();
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		mocks.openId = 'chat-a';
+		answer({ id: 'chat-b', ...key });
+		await late;
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', 'chat-a']);
+	});
+
+	it('keeps the open chat when an ordinary refresh finishes after its lookup', async () => {
+		let page!: (value: unknown) => void;
+		mocks.get.mockImplementationOnce(() => new Promise(done => { page = done; }));
+		const refresh = appData.loadApiUserSessions();
+		mocks.get.mockImplementation(async (url: string) => isPage(url) ? rows('newer') : { id: 'chat-a', ...key });
+		mocks.openId = 'chat-a';
+		await appData.listOpenApiUserSession();
+		page(rows('newer'));
+		await refresh;
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', 'chat-a']);
 	});
 
 	it('finds a new chat in the list alone, without reading its transcript', async () => {

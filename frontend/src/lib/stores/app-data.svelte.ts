@@ -906,54 +906,55 @@ async function searchSessionsInternal(query: string) {
 }
 
 /**
- * The open API user's chat, read by itself when `page` (the newest 100) leaves
- * it out: its scheduled wake-up is shown from this row. `find` reads an open
- * chat no list has too, to learn whose it is. Null when the page has the chat,
- * when no such chat is open, or when it is gone.
+ * `open`'s row, read by itself when it can be an API user's chat past `page`
+ * (the newest 100): its scheduled wake-up is shown from this row. Null when a
+ * list has the chat, or when it is gone, the owner's, or hidden from lists.
  */
-async function openApiUserSessionBeyond(page: Session[], find: boolean): Promise<Session | null> {
-	const open = activeSession.current.sessionId;
-	const held = _state.apiUserSessions.find(row => row.id === open);
-	if (!open || !(held || find) || page.some(row => row.id === open)) return null;
+async function apiUserSessionBeyond(page: PaginatedSessions, open: string | null): Promise<Session | null> {
+	// While the owner's list still loads, the chat may be on it: the page looks again after boot.
+	if (!open || !page.has_more || _state.sessionListStatus === 'loading') return null;
+	if ([...page.items, ..._state.sessions].some(row => row.id === open)) return null;
 	try {
 		const { messages: _messages, ...row } = await api.get<Session & { messages?: unknown }>(
 			`/sessions/${encodeURIComponent(open)}?message_limit=1`
 		);
-		return held || row.api_user_id ? row : null;
+		return row.api_user_id && !row.hidden && !row.is_worker ? row : null;
 	} catch (e) {
 		if (isApiError(e) && e.status === 404) return null;
 		console.error('Failed to read the open API user session:', e);
-		return held ?? null;
+		return _state.apiUserSessions.find(row => row.id === open) ?? null;
 	}
 }
 
-/**
- * An open chat that neither list has can be an API user's: newer than the last
- * load, or past the newest 100. Listing it shows its scheduled wake-up. The
- * light list comes first, because reading one chat loads its transcript.
- */
-async function listOpenApiUserSessionInternal() {
-	const open = activeSession.current.sessionId;
-	if (!open || [..._state.sessions, ..._state.apiUserSessions].some(row => row.id === open)) return;
-	await loadApiUserSessionsInternal(true);
-}
-
-async function loadApiUserSessionsInternal(findOpen = false) {
+async function loadApiUserSessionsInternal() {
 	_update(s => ({ ...s, apiUserSessionsLoading: true }));
 	try {
-		const result = await api.get<PaginatedSessions>(
+		const page = await api.get<PaginatedSessions>(
 			`/sessions/paginated?limit=100&offset=0&api_users_only=true&admin_only=false`
 		);
-		const open = await openApiUserSessionBeyond(result.items, findOpen && result.has_more);
+		let open: string | null;
+		let beyond: Session | null;
+		// Another chat opened during the read: list that one, not the one left.
+		do {
+			open = activeSession.current.sessionId;
+			beyond = await apiUserSessionBeyond(page, open);
+		} while (activeSession.current.sessionId !== open);
 		_update(s => ({
 			...s,
-			apiUserSessions: open ? [...result.items, open] : result.items,
+			apiUserSessions: beyond ? [...page.items, beyond] : page.items,
 			apiUserSessionsLoading: false,
 		}));
 	} catch (e) {
 		console.error('Failed to load API user sessions:', e);
 		_update(s => ({ ...s, apiUserSessionsLoading: false }));
 	}
+}
+
+/** An open chat that neither list has can be an API user's: newer than the last load, or past its page. */
+async function listOpenApiUserSessionInternal() {
+	const open = activeSession.current.sessionId;
+	if (!open || [..._state.sessions, ..._state.apiUserSessions].some(row => row.id === open)) return;
+	await loadApiUserSessionsInternal();
 }
 
 /** The catalog as it stands once this worker's clone `projectId` is gone. */
