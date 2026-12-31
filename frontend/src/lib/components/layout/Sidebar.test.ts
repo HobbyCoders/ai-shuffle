@@ -1606,6 +1606,54 @@ describe('Sidebar Snoozed lane', () => {
 
 // Each test renders the full sidebar and clicks through a multi-page run; the
 // default 5 s budget is too tight when the whole suite shares the CPU.
+describe('A click on the open Settled line', () => {
+	const settledHead = () => screen.getByRole('button', { name: /^Settled/ });
+	/** Lay the list out with its foot at 600px and `bottoms` for what matches; everything else is at 0. */
+	function layOut(bottoms: Record<string, number>) {
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			const at = this.matches('.list') ? 600 : Object.entries(bottoms).find(([selector]) => this.matches(selector))?.[1] ?? 0;
+			return new DOMRect(0, at, 0, 0);
+		});
+		const scrollBy = vi.fn();
+		Object.assign(document.querySelector('.list')!, { scrollBy });
+		return scrollBy;
+	}
+	afterEach(() => vi.restoreAllMocks());
+
+	it('closes it when a folded project shows, however far down the first chat lies', async () => {
+		groupByProject();
+		mocks.projects.set([{ id: 'alpha', name: 'alpha' }, { id: 'beta', name: 'Beta' }]);
+		mocks.sessions.set([
+			session('a1', 'Chat a1', 'alpha', false, false, { project_name: 'alpha' }),
+			session('b1', 'Chat b1', 'beta', false, false, { project_name: 'Beta' }),
+		]);
+		render(Sidebar, sidebarProps);
+		await fireEvent.click([...document.querySelectorAll('[data-group="settled"] .proj-head')].find((el) => el.textContent?.includes('alpha'))!);
+		expect(cardIds(document.querySelector('[data-group="settled"]')!)).toEqual(['b1']);
+
+		const scrollBy = layOut({ '.proj-head': 300, '[data-session-card]': 900 });
+		await fireEvent.click(settledHead());
+		expect(settledHead().getAttribute('aria-expanded')).toBe('false');
+		expect(scrollBy).not.toHaveBeenCalled();
+	});
+
+	it('brings up the button for older chats when that is all it holds', async () => {
+		mocks.sessions.set([session('active', 'Active chat', 'visible-project', true)]);
+		mocks.sessionsHasMore.set(true);
+		render(Sidebar, sidebarProps);
+		expect(document.querySelector('[data-group="settled"]')).toBeNull();
+
+		const scrollBy = layOut({ '.shelf': 900 });
+		await fireEvent.click(settledHead());
+		expect(settledHead().getAttribute('aria-expanded')).toBe('true');
+		expect(scrollBy).toHaveBeenCalledOnce();
+
+		layOut({ '.shelf': 500 });
+		await fireEvent.click(settledHead());
+		expect(settledHead().getAttribute('aria-expanded')).toBe('false');
+	});
+});
+
 describe('Sidebar before the first session list arrives', () => {
 	it('says it is loading, not "No chats yet", until a list commits', async () => {
 		mocks.sessions.set([]);

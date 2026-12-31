@@ -248,10 +248,10 @@
 	 *  opening one brings them up, and so does a click when it is open down there already. */
 	async function toggleFoot(key: 'snoozed' | 'settled') {
 		const foot = key === 'snoozed' ? snoozedFoot : settledFoot;
-		/** How far the lane's first chat reaches behind what is held below it: the Settled line, or the bar. */
+		/** How far the first thing in the lane (a chat, a folded project, or only the button that
+		 *  loads older ones) reaches behind what is held below it: the Settled line, or the bar. */
 		const hidden = () => {
-			const lane = `[data-group="${key}"]`;
-			const first = listRef?.querySelector(`${lane} [data-session-card]`) ?? listRef?.querySelector(`${lane} .proj-head`);
+			const first = listRef?.querySelector(`[data-group="${key}"] :is([data-session-card], .proj-head.closed), .${key}-foot + .shelf`);
 			if (!listRef || !first) return 0;
 			const edge = key === 'snoozed' && settledFoot
 				? settledFoot.getBoundingClientRect().top
