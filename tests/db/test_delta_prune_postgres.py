@@ -7,7 +7,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pytest
 
-from app.db import base, database, fluid_events, retention, session_events, table_rebuild
+from app.db import base, database, fluid_events, retention, session_event_packing, session_events, table_rebuild
 from tests.db.postgres_harness import pg as pg, short_timeout  # noqa: F401
 from tests.db.schema_lifecycle_helpers import pg16_bindir, private_postgres
 
@@ -197,7 +197,8 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
     monkeypatch.setattr(fluid_events, "maintain_fluid_event_log",
                         lambda *a, **k: {"pruned": 0, "compacted": 0})
     monkeypatch.setattr(session_events, "compact_idle_session_deltas", lambda **k: {"rows": 0})
-    # It has connections of its own; the one asked about here is the VACUUM's.
+    # These have connections of their own; the one asked about here is the VACUUM's.
+    monkeypatch.setattr(session_event_packing, "run_pass", lambda **k: "waiting")
     monkeypatch.setattr(table_rebuild, "run_pass", lambda **k: {"result": "nothing to do"})
     writer = open_connection()
     try:

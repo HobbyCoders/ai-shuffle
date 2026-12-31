@@ -57,6 +57,16 @@ Who takes what (keep this table and the code in step):
     of several chats' records in one transaction (``engine._apply_chat_run``)
     takes G before N: it holds the C of the chats with events while it takes
     the S of others.
+  - publishing a chat's events (``catalog._publish_session_events``): N alone
+    for a chat in use. N then C, in the order of incoming sync, for a chat
+    unused for a day, which could be packed or have been cleared meanwhile:
+    what is published is read under both. Without news it takes neither. Also
+    N then C for a chat in use that still has a block to unpack; it then reads
+    again from the start. What a clear left on the network is retracted before,
+    in transactions of their own under N alone, ``EVENT_CHUNK`` records each:
+    all of it lasts as long as the transcript was, the recorder waits for C,
+    and a send to a settled chat waits for N. Each of these takes N through
+    ``engine.lock_to_publish`` (N again, where it is already held).
   - hand-off publication / acceptance / finalize: W, H (+ hold runs), C, S.
     Staging cleanup (``handoff._discard_history``): H (+ hold runs), S.
     None of them creates a header, so none needs X. Chunk rows are written

@@ -27,7 +27,7 @@ import pytest
 
 from app.api.events import _resume_check
 from app.core.transcript_replay import _coalesce_deltas, _flush_pending
-from app.db import base, sessions
+from app.db import base, session_event_packing, sessions
 from app.db import network as store
 from app.db import session_events as events_db
 from app.db.base import get_db
@@ -43,6 +43,7 @@ from tests.core.network.test_transcript_op_retention_postgres import (  # noqa: 
     transcript,
 )
 from tests.core.network.test_transport import ServedBy
+from tests.db import session_event_cases as cases
 
 WHOLE = "part 0 part 1 part 2 part 3 part 4 part 5 "
 
@@ -180,6 +181,62 @@ async def test_expired_peer_holding_part_of_a_merged_run_recovers(pg_workers, mo
     publish(source, 1)
     assert not (await sync(peer, served)).get("snapshot_required")
     assert frames(peer) == frames(source)
+
+
+def pack(worker):
+    """A real pass over the chat, idle by now; the seqs that are still rows."""
+    worker.sql("UPDATE sessions SET updated_at = '2026-01-02' WHERE id = 'chat'")
+    with worker.active():
+        cases.set_gate(24)
+        assert session_event_packing.run_pass()["failed"] == 0
+    return [row["seq"] for row in transcript(worker)]
+
+
+def retire(worker, peer):
+    """What retention leaves once the peer is out of reach."""
+    expire(worker, peer)
+    with worker.active():
+        store.prune_transcript_ops(worker.device_id, {})
+    return {row["record_id"] for row in worker.sql(
+        "SELECT record_id FROM sync_ops WHERE collection = 'session_events'")}
+
+
+async def test_a_merged_row_is_not_packed_while_operations_of_its_fragments_wait(pg_workers, monkeypatch):
+    # Retention can drop the fragments' operations only while the merged row is a
+    # row: it is what proves that the missing fragments are part of it.
+    cases.small_blocks(monkeypatch)
+    source, peer, served = await merged_source(pg_workers, 3)
+    expire(source, peer)
+    await prune_once(source, monkeypatch)
+    assert (await sync(peer, served))["snapshot_required"]
+    await fill(peer, served, monkeypatch)
+    shown = frames(peer)
+    held = {row["record_id"] for row in peer.sql("SELECT record_id FROM sync_ops WHERE collection = 'session_events'")}
+    assert {"chat|2", "chat|3", "chat|4"} <= held and "chat|7" not in held
+    assert pack(peer) == [1, 7, 8]
+    assert peer.sql("SELECT waits_for FROM session_event_pack_marks") == [{"waits_for": 4}]
+    assert not {"chat|2", "chat|3"} & retire(peer, source)
+    peer.sql("DELETE FROM sync_ops WHERE record_id = 'chat|4'")  # If it was the stream's head.
+    assert pack(peer) == [1, 8] and frames(peer) == shown
+
+
+async def test_fragments_that_reach_a_packed_merged_row_do_not_stay_as_operations(pg_workers, monkeypatch):
+    cases.small_blocks(monkeypatch)
+    source, peer, _served = await merged_source(pg_workers, 3)
+    apply_items(peer, copy_items(source, after=4, held=4))
+    # As if the fragments had come with a state copy, ahead of their operations.
+    peer.sql("DELETE FROM sync_ops WHERE collection = 'session_events'")
+    ops = ops_for(source, [2, 3, 4])
+    peer.sql("UPDATE sync_watermarks SET last_seq = %s WHERE origin_device_id = %s",
+             (ops[0]["origin_seq"] - 1, source.device_id))
+    assert pack(peer) == [1, 8]
+    with peer.active():
+        applied = engine.apply_batch(ops)
+    assert (applied.lost, applied.rejected, applied.pending, applied.retry) == (3, 0, 0, 0)
+    assert frames(peer) == frames(source) and len(transcript(peer)) == 3
+    assert retire(peer, source) <= {"chat|4"}  # the head of the stream
+    peer.sql("DELETE FROM sync_ops WHERE collection = 'session_events'")
+    assert pack(peer) == [1, 8] and frames(peer) == frames(source)
 
 
 async def test_ordinary_sync_split_before_the_last_fragment_never_shows_wrong_text(pg_workers, monkeypatch):

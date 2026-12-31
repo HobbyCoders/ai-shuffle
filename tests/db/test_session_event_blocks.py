@@ -127,7 +127,7 @@ def test_a_chat_that_may_still_change_is_left_alone(chat, put):
     # Both before anything is read, and between reading and moving.
     cutoff = cases.cutoff()
     with get_db() as conn:
-        found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
+        found = store.next_range(conn.cursor(), CHAT, cutoff)[0]
     made = store.make_block(found)
     sql(put, (CHAT,))
     before = cases.counts()
@@ -379,7 +379,7 @@ def test_a_step_that_fails_leaves_the_chat_as_it_was(chat, monkeypatch):
 def test_an_event_changed_while_it_is_packed_stays(chat):
     cutoff = cases.cutoff()
     with get_db() as conn:
-        found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
+        found = store.next_range(conn.cursor(), CHAT, cutoff)[0]
     made = store.make_block(found)
     sql("UPDATE session_events SET command_id = 'other' WHERE session_id = %s AND seq = %s",
         (CHAT, found.rows[2].seq))
@@ -394,7 +394,7 @@ def test_a_version_changed_while_its_event_is_packed_stays(chat):
     sql("INSERT INTO sync_records (collection, record_id, clock, origin_device_id, content_hash, deleted, order_seq) "
         "SELECT 'session_events', session_id || '|' || seq, seq, 'd', 'h', FALSE, seq FROM session_events")
     with get_db() as conn:
-        found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
+        found = store.next_range(conn.cursor(), CHAT, cutoff)[0]
     made = store.make_block(found)
     changed = f"{CHAT}|{found.rows[2].seq}"
     sql("UPDATE sync_records SET clock = 5000 WHERE record_id = %s", (changed,))
