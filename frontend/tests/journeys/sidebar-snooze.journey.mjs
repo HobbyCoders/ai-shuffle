@@ -466,6 +466,46 @@ await runJourney({
 				}
 			}
 		},
+		// A chat opened by its link is scrolled into view by other code than the
+		// lane's own line, and must rest where that line counts it as in view.
+		...['snoozed', 'settled'].map((lane) => ({
+			name: `${lane}-opened-by-link-then-closed`,
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			async setup({ page, status: instance }) {
+				// Which lanes are open is an account setting, and only the owner's address may save one.
+				const port = instance.app?.local_port;
+				expect(Number.isInteger(port), 'the dev instance reports its local-owner port');
+				const status = { ...instance, urls: { ui: `http://localhost:${port}/` } };
+				await gotoApp(page, status);
+				await waitChat(page, { surface: 'new' });
+				const ids = {};
+				for (const each of ['snoozed', 'settled']) {
+					ids[each] = (await api(page, 'POST', '/sessions', {})).session_id;
+					await api(page, 'PATCH', `/sessions/${ids[each]}/active`, {
+						is_active: false,
+						...(each === 'snoozed' ? { snoozed_until: new Date(Date.now() + 86_400_000).toISOString() } : {})
+					});
+					await waitLane(page, ids[each], each);
+				}
+				// The load below takes it from the account: let the save finish first.
+				const saved = async () => (await api(page, 'GET', '/preferences/all')).preferences.sidebar_collapsed_groups ?? {};
+				for (let i = 0; i < 40 && (await saved()).settled !== false; i++) await page.waitForTimeout(250);
+				expect((await saved()).settled === false, 'the open Settled lane was saved');
+				await page.setViewportSize({ width: page.viewportSize().width, height: 560 });
+				await gotoApp(page, status, `/?session=${encodeURIComponent(ids[lane])}`);
+				await page.locator(laneCard(lane, ids[lane])).waitFor({ state: 'attached' });
+				await page.waitForTimeout(1500);
+				expect(await page.evaluate(() => document.querySelector('.sidebar .list').scrollTop) > 0, `the list scrolled to the ${lane} chat`);
+			},
+			async act({ page, mark }) {
+				const head = page.locator(`.sidebar .${lane}-foot button`);
+				await mark(`close ${lane} with one click`);
+				await head.click();
+				expect((await head.getAttribute('aria-expanded')) === 'false', `one click closes ${lane}`);
+				await page.waitForTimeout(600);
+			}
+		})),
 		{ ...{
 			name: `${mobileShell ? 'native' : 'responsive'}-swipe-right-snoozes`,
 			viewports: ['phone'],

@@ -1355,7 +1355,7 @@ describe('A row the user is on keeps its section', () => {
 		open('two');
 		await tick();
 		await tick();
-		expect(scrollBy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 900 + 63 + 88 - 400 }));
+		expect(scrollBy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 900 + 63 + 92 - 400 }));
 		mocks.sessions.set([chat('one', 1), chat('two', 2, { turn_count: 4 })]);
 		await tick();
 		await tick();
@@ -1565,8 +1565,6 @@ describe('Sidebar Snoozed lane', () => {
 		expect(feet()).toEqual(['Snoozed 1', 'Settled 1']);
 		expect(list.classList).toContain('feet-shown');
 
-		// Nothing is laid out here: put the Settled line below the row, so the row counts as in view.
-		vi.spyOn(list.querySelector('.settled-foot')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 600, 0, 40));
 		await fireEvent.click(screen.getByRole('button', { name: /^Snoozed/ }));
 		expect(snoozedIds()).toEqual([]);
 		expect(list.querySelector('.snoozed-foot')!.nextElementSibling).toBe(list.querySelector('.settled-foot'));

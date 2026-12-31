@@ -256,7 +256,7 @@
 			const first = listRef?.querySelector(`[data-group="${key}"] :is([data-session-card], .proj-head.closed), .${key}-foot + .shelf`);
 			if (!listRef || !first) return 0;
 			const edge = key === 'snoozed' && settledFoot
-				? settledFoot.getBoundingClientRect().top - FOOT_FADE_PX
+				? settledFoot.getBoundingClientRect().top - (settledFoot.offsetHeight && FOOT_FADE_PX)
 				: listRef.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(listRef).paddingBottom) || 0);
 			return first.getBoundingClientRect().bottom - edge;
 		};
@@ -1384,12 +1384,13 @@
 		const list = listRef;
 		const row = rowFrame(id)?.parentElement;
 		if (!list || !row || !list.clientHeight) return;
-		// The Snoozed and Settled lines held over the rows above them, and their fade.
+		// The Snoozed and Settled lines held over the rows above them, and their fade. With the
+		// list's own bottom padding this is where `toggleFoot` counts a row as in view.
 		const held = [snoozedFoot, settledFoot].reduce((sum, foot) =>
 			foot?.offsetHeight && row.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING ? sum + foot.offsetHeight : sum, 0);
 		// Where it rests, not where a glide draws it.
 		const above = row.offsetTop - 8 - list.scrollTop;
-		const below = row.offsetTop + row.offsetHeight + (next ? 128 : 88) + (held && held + 16) - list.clientHeight - list.scrollTop;
+		const below = row.offsetTop + row.offsetHeight + (next ? 132 : 92) + (held && held + FOOT_FADE_PX) - list.clientHeight - list.scrollTop;
 		const by = above < 0 ? above : Math.max(0, Math.min(below, above));
 		if (by) list.scrollBy?.({ top: by, behavior: reducedMotion() ? 'instant' : 'smooth' });
 	}
