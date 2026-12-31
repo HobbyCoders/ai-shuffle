@@ -254,8 +254,9 @@ the app and run until it stops.
   reads several GB after every start and every 4 hours. But after each pass it rests ten
   times as long as that took, 2 to 15 seconds, before growth can bring about the next.
   The bound follows the rest of the container, so that all of it together stays below 3
-  GB: when agents need the memory, bound and ceiling fall at once, to a bound of 512 MB
-  at the least, and come back by 64 MB per 15 seconds. A container that needs 3 GB
+  GB, except for the moments named here and during a table rebuild (below): when agents
+  need the memory, bound and ceiling fall at once, to a bound of 512 MB at the least, and
+  come back by 64 MB per 15 seconds. A container that needs 3 GB
   without its file cache is above that whatever this does. It gives back first what
   costs the least reading for the memory it frees: at most 1 GB per pass, and per 15
   seconds at most 64 MB of what had to be read again after the last time. The second
@@ -287,6 +288,22 @@ the app and run until it stops.
 
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.
+
+**A table rebuild passes 3 GB for a short time.** The ceiling cannot follow two steps of
+`app/db/table_rebuild.py`. Measured under steady load, with about 1.2 GB of other memory and
+a `session_events` that went from 11.1 GB to 4.5 GB, its indexes included:
+
+- **Building the indexes:** above 3 GB for up to 28 seconds, with a peak of 5,169 MB. Each
+  `CREATE INDEX CONCURRENTLY` reads the new table twice: 11.6 GB in 22 seconds for all of
+  them. More arrives during one look than there is room for, and what the second read
+  brings back uses up the 1 GB per 15 seconds.
+- **Comparing the two tables:** up to 2.75 seconds, with a peak of 3,174 MB.
+
+While the rows were copied, and during packing and autovacuum, it was 0.6 seconds at most
+between two readings, 1.2 with the time around them. In the 5 minutes after the rebuild the
+total did not pass 3 GB. A larger table may take longer and go higher; that is not measured.
+A table is rebuilt only when enough of it is free space, and not again for 7 days after it
+succeeded ([database-retention.md](database-retention.md)).
 
 `app/core/worker_memory.py` runs them. The ceiling is a small process of its own (about 14 MB
 resident, 7 MB of it private), which runs `page_cache.py` and ends with the app. As a thread
