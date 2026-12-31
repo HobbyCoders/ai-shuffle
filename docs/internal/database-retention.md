@@ -58,6 +58,8 @@ Disabling tail truncation avoids its exclusive table lock. This is never
 and reclaimed pages are reusable **inside the existing files**. Autovacuum still
 matters, and these options do not promise zero I/O or zero index-lock contention.
 Session SQL budgets and pooled autocommit state are restored on success/failure.
+VACUUM rests between its reads (`vacuum_cost_delay`, `app/db/sql_timeouts.py`), so that
+it does not fill the file cache faster than it is given back.
 When enough of a table is free space, the same maintenance pass then gives it back
 to the disk; see [Giving free space back to the disk](#giving-free-space-back-to-the-disk).
 

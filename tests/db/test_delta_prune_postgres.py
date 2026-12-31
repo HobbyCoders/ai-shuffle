@@ -9,7 +9,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pytest
 
-from app.db import base, database, fluid_events, retention, session_events, table_rebuild
+from app.db import base, database, fluid_events, retention, session_events, sql_timeouts, table_rebuild
 from tests.db.postgres_harness import pg as pg, short_timeout  # noqa: F401
 from tests.db.schema_lifecycle_helpers import pg16_bindir, private_postgres
 
@@ -227,12 +227,18 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
             cur.execute("SELECT analyze_count FROM pg_stat_user_tables WHERE relid='fluid_session_events'::regclass")
             return cur.fetchone()["analyze_count"]
 
-    sampled = samplings()
+    def pace(cur):
+        cur.execute("SELECT current_setting('vacuum_cost_delay') AS pace")
+        return cur.fetchone()["pace"]
+
+    sampled, paces = samplings(), []
     queries, returned = [], []
 
     class Cursor(RealDictCursor):
         def execute(self, query, params=None):
             queries.append(str(query))
+            if str(query).startswith("VACUUM"):
+                paces.append(pace(super()))
             return super().execute(query, params)
 
     vacuum_connection = open_connection()
@@ -262,6 +268,7 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
         result = database.run_database_maintenance(skip_vacuum=streaming)
         assert result["vacuum"] == "ok"
         assert returned == [False]
+        assert paces == [sql_timeouts._VACUUM_PACE]
         vacuum = next(q for q in queries if q.startswith("VACUUM"))
         assert "TRUNCATE FALSE" in vacuum and "SKIP_LOCKED" in vacuum and "PARALLEL 0" in vacuum
         assert samplings() == sampled + 1  # reading the tables twice for it costs about 1 GB
@@ -357,8 +364,9 @@ def test_vacuum_failure_never_uses_released_analyze_cursor(pg, cluster, monkeypa
             cur = conn.cursor()
             cur.execute("SELECT current_setting('statement_timeout') AS statement, "
                         "current_setting('lock_timeout') AS lock, "
+                        "current_setting('vacuum_cost_delay') AS pace, "
                         "current_setting('max_parallel_maintenance_workers') AS workers")
-            assert cur.fetchone() == {"statement": "30s", "lock": "30s", "workers": "2"}
+            assert cur.fetchone() == {"statement": "30s", "lock": "30s", "pace": "0", "workers": "2"}
             conn.rollback()
     finally:
         state["armed"] = False
