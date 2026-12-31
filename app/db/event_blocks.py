@@ -234,22 +234,35 @@ class Packed:
     bytes_after: int
 
 
-def pack_log(name: str, step: Callable[[], Optional[Packed]], pace: Pace, packed: dict[str, int]) -> None:
+def nothing_packed() -> dict[str, int]:
+    """The counts of a pass, before its first chat."""
+    return {"sessions": 0, "blocks": 0, "rows": 0, "bytes_before": 0, "bytes_after": 0, "failed": 0}
+
+
+def log_packed(log: str, packed: dict[str, int]) -> None:
+    if packed["blocks"] or packed["failed"]:
+        logger.info("%s: packed %s rows of %s idle sessions into %s blocks, %.1f MB to %.1f MB%s",
+                    log, packed["rows"], packed["sessions"], packed["blocks"], packed["bytes_before"] / 1e6,
+                    packed["bytes_after"] / 1e6, f"; {packed['failed']} sessions failed" if packed["failed"] else "")
+
+
+def pack_log(name: str, step: Callable[[], Optional[Packed]], pace: Pace, packed: dict[str, int]) -> bool:
     """Pack one chat's log, a block per ``step``, until little is left; adds to
-    the pass's counts in ``packed``.
+    the pass's counts in ``packed``. True when the chat came back into use.
 
     ``step`` changes the database in one transaction and returns None when there
     is nothing to do. Every block stands on its own, so a process killed between
     two leaves a log that is partly packed and reads the same; the next pass
     goes on.
     """
-    blocks = 0
+    blocks, in_use = 0, False
     while not pace.over():
         started = time.monotonic()
         try:
             moved = step()
         except ChatInUse:
             logger.info("event_blocks: %s came back into use; not packed now", name)
+            in_use = True
             break
         except Exception:
             packed["failed"] += 1
@@ -266,6 +279,7 @@ def pack_log(name: str, step: Callable[[], Optional[Packed]], pace: Pace, packed
         pace.rest(time.monotonic() - started)
     if blocks:
         packed["sessions"] += 1
+    return in_use
 
 
 class PackingGate:

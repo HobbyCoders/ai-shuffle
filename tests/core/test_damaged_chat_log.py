@@ -202,11 +202,11 @@ def test_the_watch_on_the_others(caplog):
 
     add_whole_chat()
     session_events.append_events(OTHER, [{"type": "turn.completed", "turn_id": "t", "payload": {}}])
-    sql("UPDATE sessions SET instance_id = 'here'")
+    sql("UPDATE sessions SET instance_id = 'here', title = 'Whole chat'")
     found, _ = watch_sources.session_poll({
         "id": "w", "worker_id": "here", "cursor": {}, "source": {"state": "finished"},
         "created_at": "2020-01-01T00:00:00+00:00"})
-    assert [event["session_id"] for _, event in found] == [OTHER]
+    assert [(event["session_id"], event["title"]) for _, event in found] == [(OTHER, "Whole chat")]
     assert f"Watching chats without chat {CHAT}" in caplog.text
 
 

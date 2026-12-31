@@ -305,7 +305,7 @@ def session_poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT * FROM sessions WHERE api_user_id IS NULL AND parent_session_id IS NULL AND"
+            "SELECT id, title, updated_at FROM sessions WHERE api_user_id IS NULL AND parent_session_id IS NULL AND"
             " instance_id=%s",
             (watch["worker_id"],),
         )

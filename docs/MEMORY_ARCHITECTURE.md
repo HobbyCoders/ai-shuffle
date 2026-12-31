@@ -869,7 +869,12 @@ Claude Code transcripts as well, and stops at a full page:
     searchable chats. PostgreSQL uses it only while the query has exactly its condition,
     `search_index.JOINED_PROMPT`. Its build waits while `fluid_session_nodes__rebuild` exists.
   - `idx_session_recall_text_session` finds the pieces of given chats. With it the
-    pieces are listed per batch of chats too, newest first, instead of over all chats.
+    pieces of the newest chats are listed first, instead of those of all chats. Each such
+    list looks the phrase up in the whole trigram index, so a pass makes four at
+    most: the newest chats, up to two that should fill the page going by the hits so far,
+    and all the rest. A phrase whose words are rare gets one list of all chats at once.
+    The batches share these lists. Joined prompts that are found start a second pass. It
+    uses the lists of the first and makes others only where its hits move their ends.
     PostgreSQL combines it with a trigram index; it never does so with the table's other
     indexes, because they share the condition `source = 'n'` with the trigram index.
     For the same reason Claude Code entries cannot be looked up by word for a few chats.

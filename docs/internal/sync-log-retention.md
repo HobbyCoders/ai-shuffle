@@ -74,6 +74,9 @@ ids cannot starve it. For each origin/incarnation it deletes only operations:
    fragment and whose own live record is newer than the fragment's: the merged
    row holds its text, and every peer that reaches the fragment is sent the
    merged row too (#1328). A missing row alone is never proof.
+   An event in a compressed block is not a row: packing waits for these
+   operations, and whoever stores a new one for a packed event unpacks it first
+   (`database-retention.md`, "Operations need rows").
 
    Still kept, and not growing: fragments of runs merged before
    `merged_from_seq` existed (their surviving row has no marker), and envelopes

@@ -4092,6 +4092,8 @@ def run_database_maintenance(
     - PostgreSQL: ANALYZE, then VACUUM
     - Cleanup of unbounded log tables (older than 7 days)
     - Cleanup of the usage ledger (older than USAGE_LOG_RETENTION_DAYS)
+    - Packing the event logs of chats idle for a week into compressed blocks,
+      reported as ``packed_fluid_events`` and ``packed_session_events``
     - An online rebuild of at most one table whose free space is worth returning
       to the disk (app/db/table_rebuild.py), reported as ``table_rebuild``
 
@@ -4170,6 +4172,16 @@ def run_database_maintenance(
         )["rows"]
     except Exception as e:
         results["compacted_session_event_deltas"] = f"error: {e}"
+
+    # After the compaction above, so a block holds the merged rows, and before
+    # VACUUM and the table rebuild, which make use of the space this frees.
+    if stop is None or not stop.is_set():
+        try:
+            from app.db import session_event_packing
+            results["packed_session_events"] = session_event_packing.run_pass(stop=stop)
+        except Exception as e:
+            results["packed_session_events"] = f"error: {e}"
+            logger.warning("Packing of display events failed: %s", e)
 
     if stop is not None and stop.is_set():
         return results

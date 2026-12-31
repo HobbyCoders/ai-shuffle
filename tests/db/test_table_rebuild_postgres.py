@@ -1327,19 +1327,28 @@ def test_a_refusal_is_no_interruption_even_if_the_clean_up_has_to_wait(monkeypat
 @pytest.mark.parametrize("step", ["created", "swapped"])
 def test_the_daily_index_cleanup_and_the_rebuild_do_not_block_anyone(monkeypatch, no_sync_index, step):
     """The sync pass's long VACUUM holds the table exactly when the rebuild wants to
-    add its trigger or to swap. The rebuild comes after it, both finish, and a
-    writer never waits behind the two."""
+    add its trigger or to swap. The rebuild sees that and stays away, comes after
+    it, both finish, and a writer never waits behind the two."""
     table = "sync_records"
     only(monkeypatch, table)
     seed(table)
     assert sync_record_index.run_pass()
     monkeypatch.setattr(sync_record_index, "_UNMARKED_PAGES_MAX", -1)
     ddl, times, results, failures, done = history_indexing._concurrent_ddl, {}, {}, [], threading.Event()
+    long_lock, armed, refused = history_indexing.long_lock, [step == "created"], []
 
     def slowly(cur, name, statement):
         if statement.startswith("VACUUM"):
-            cur.execute("SET vacuum_cost_delay = '50ms'")
-            cur.execute("SET vacuum_cost_limit = 5")
+            # Three seconds at least, on any machine: the rebuild asks again after one, and
+            # looks for a lock older than one. It reads every page of the table once and
+            # sleeps four delays, the most there is, after each. The indexes would only add
+            # time, how much depends on the dead rows.
+            cur.execute("SELECT pg_relation_size(%s) / current_setting('block_size')::int AS pages", (table,))
+            cur.execute(f"SET vacuum_cost_delay = {3000 / 4 / cur.fetchone()['pages']}")
+            for setting, value in (("limit", 1), ("page_hit", 4), ("page_miss", 4)):
+                cur.execute(f"SET vacuum_cost_{setting} = {value}")
+            assert "INDEX_CLEANUP ON" in statement
+            statement = statement.replace("INDEX_CLEANUP ON", "DISABLE_PAGE_SKIPPING, INDEX_CLEANUP OFF")
         ddl(cur, name, statement)
         times["cleaned"] = time.monotonic()
 
@@ -1376,21 +1385,29 @@ def test_the_daily_index_cleanup_and_the_rebuild_do_not_block_anyone(monkeypatch
 
     def reached(stage):
         times.setdefault(stage, time.monotonic())
-        if stage == "compared" and step == "swapped":
+        armed[0] = armed[0] or (stage == "compared" and step == "swapped")
+
+    def asked(cur, name, *, autovacuum=True):
+        """The rebuild is about to take the table for this step: now the VACUUM gets it first."""
+        if armed[0] and "holds" not in times:
             start_cleanup()
+        busy = long_lock(cur, name, autovacuum=autovacuum)
+        # An autovacuum of the table is not what this is about.
+        if busy and "holds" in times and "cleaned" not in times and long_lock(cur, name, autovacuum=False):
+            refused.append(time.monotonic() - times["holds"])
+        return busy
 
     monkeypatch.setattr(rebuild, "_reached", reached)
+    monkeypatch.setattr(history_indexing, "long_lock", asked)
     writer.start()
     try:
-        if step == "created":
-            start_cleanup()
         result = rebuild.run_pass()
         cleaner.join(30)
     finally:
         done.set()
         writer.join(10)
     assert result["result"] == "rebuilt" and results["cleanup"] is True
-    assert times["cleaned"] - times["holds"] > 1, "the cleanup was over before the two could meet"
+    assert refused, "the cleanup was over before the two could meet"
     assert times[step] > times["cleaned"]
     assert not failures, failures
     assert sync_record_index.ready()

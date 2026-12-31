@@ -334,7 +334,7 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
     inside this one: that is not evidence that deletion is safe, and the
     session may be unrelated work that must not be stopped.
     """
-    from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd
+    from app.core.project_resolver import CWD_COLUMNS, refused_checkout_path, resolve_existing_cwd
     from app.db.checkouts import get_checkouts_by_path
     from app.db.sessions import list_sessions_for_cleanup
     from app.db import database
@@ -344,7 +344,8 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
         # Every identity of the folder: a late-linked project's chats may be
         # on its placeholder or its remote identity (#802).
         sessions = list_sessions_for_cleanup(
-            project_id, [row["project_id"] for row in get_checkouts_by_path(working_dir)]
+            project_id, [row["project_id"] for row in get_checkouts_by_path(working_dir)],
+            columns=("id", *CWD_COLUMNS),
         )
         target = Path(working_dir).resolve()
         for session in sessions:
@@ -577,7 +578,7 @@ async def _release_checkout_sessions(
     project_id: str, working_dir: str, session_id: Optional[str], *, idle_only: bool = False,
 ) -> bool:
     """Release every local engine using this directory, including idle siblings."""
-    from app.core.project_resolver import resolve_existing_cwd
+    from app.core.project_resolver import CWD_COLUMNS, resolve_existing_cwd
     from app.core.session_pool import get_session_pool
     from app.db import database
     from app.db.checkouts import get_checkouts_by_path
@@ -591,7 +592,8 @@ async def _release_checkout_sessions(
     def persisted_users():
         result = set()
         for session in list_sessions_for_cleanup(
-            project_id, [row["project_id"] for row in get_checkouts_by_path(working_dir)]
+            project_id, [row["project_id"] for row in get_checkouts_by_path(working_dir)],
+            columns=("id", *CWD_COLUMNS),
         ):
             if session.get("worktree_id"):
                 from app.core.project_utils import get_worktree_working_dir

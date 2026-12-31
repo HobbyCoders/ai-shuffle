@@ -53,7 +53,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Words you dictate with the hotkey in one chat no longer land in another chat you open meanwhile. Words that can't be placed or copied stay on screen with **Copy**.
 - Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
 - A renamed chat keeps its new name. Renaming a chat that another worker runs now renames it on that worker, or says why it could not (both workers need this update), and an open or reopened chat no longer shows the old name at the top.
-- The database grows more slowly. A chat you have not used for a week has its stored tool details compressed in the background, starting a day after the update. Nothing is removed: the chat opens, searches, forks and continues as before. Before you go back to an older version, run `python -m app.maintenance.fluid_event_blocks --unpack`; older versions cannot read the compressed details.
+- The database grows more slowly. A chat you have not used for a week has its stored messages and tool details compressed in the background, starting a day after the update. Nothing is removed: the chat opens, searches, forks and continues as before. Before you go back to an older version, run `python -m app.maintenance.fluid_event_blocks --unpack`; older versions cannot read what was compressed.
 
 ### Agents and providers
 
@@ -109,6 +109,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 ### Git
 
 - Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.
+- Removing a chat's working copy or listing a project's working copies uses far less memory in a project with thousands of chats, so AI Shuffle no longer stays large afterwards.
 
 ### Search
 

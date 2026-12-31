@@ -142,6 +142,8 @@ def _not_packed(cursor, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 seq = int(row["seq"])
                 session_event_store.make_writable(cursor, session_id, low=seq, high=seq)
             found = missing()
+        if found:
+            session_event_store.forget_mark(cursor, session_id)
         kept += found
     return kept
 

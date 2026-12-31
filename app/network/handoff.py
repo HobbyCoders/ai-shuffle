@@ -814,7 +814,7 @@ def _session_cwd(row):
 
 
 # All a checkout scan reads of a session: whose it is and which folder it uses.
-_OWNER_COLUMNS = ("owner_device_id", "instance_id")
+_OWNER_COLUMNS = control.OWNER_COLUMNS
 _USER_COLUMNS = ("id", *_OWNER_COLUMNS, *project_resolver.CWD_COLUMNS)
 
 
@@ -1732,6 +1732,7 @@ def _publish_history(cur, sid, token):
         if table == "session_events":
             # The copy that arrives replaces this worker's, row by row.
             session_event_store.make_writable(cur, sid)
+            session_event_store.forget_mark(cur, sid)
             # A move staged before turn_id was exported has the old positional
             # shape. The new field is appended so those receipts stay readable.
             snapshot = [

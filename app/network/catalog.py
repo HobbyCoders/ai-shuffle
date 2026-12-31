@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.db import network as store
 from app.db import session_event_store
@@ -33,6 +33,9 @@ EVENT_BATCH = 400
 # Events published per transaction. Publishing holds the network_state row
 # lock (sequence allocation) until commit, and inbound applies wait on it.
 EVENT_CHUNK = 200
+# In a chat unused for a day also at most this much payload, but at least one
+# event. Unpacking a block comes on top, and a block is about as large.
+EVENT_CHUNK_BYTES = 1024 * 1024
 # A scanner pass keeps publishing full batches of a backlog for at most this
 # long (or this many batches) instead of one batch per scan interval.
 EVENT_PASS_SECONDS = 1.0
@@ -401,6 +404,8 @@ def _publish_events(*, ctx: Optional[engine.NetworkContext], recent_only: bool,
     a long hold the top-level chat the owner is looking at is current first
     and sub-agent transcripts follow (#1978). Nothing starves: a session's
     backlog is finite, and it gets only its new events on later passes.
+    Retracting what a clear left behind is not charged to the budget, so it
+    takes no turn from the sessions after it.
     """
     ctx = ctx or engine.context()
     if ctx is None or ctx.bootstrap_state != engine.BOOTSTRAP_READY or engine.outbox_held():
@@ -425,6 +430,11 @@ def _publish_events(*, ctx: Optional[engine.NetworkContext], recent_only: bool,
         except session_event_store.BLOCK_ERRORS as exc:
             session_event_store.leave_out(session_id, "Publishing transcripts", exc)
             continue
+        except engine.CannotPublish:
+            # No other chat can be published with this context either. The next
+            # pass takes the one of then, and goes on from the cursors.
+            engine.kick()  # For what this chat has committed before.
+            break
         count += published
         remaining -= used
     if count:
@@ -434,26 +444,42 @@ def _publish_events(*, ctx: Optional[engine.NetworkContext], recent_only: bool,
 
 def _publish_session_events(ctx: engine.NetworkContext, coll: policy.Collection, session_id: str,
                             budget: int) -> Tuple[int, int, bool]:
-    """Publish up to ``budget`` of one session's events, ``EVENT_CHUNK`` per commit.
+    """Publish up to ``budget`` of one session's events, at most ``EVENT_CHUNK`` per commit.
 
-    Each commit keeps a restarted stream's retraction, the events and the
-    cursor together. Returns (records published, budget used, maybe more).
+    Each commit keeps the events and the cursor together. A restarted stream
+    is retracted before them, also ``EVENT_CHUNK`` records per commit; the
+    cursor is still missing then, so wherever this stops, the next pass goes on.
+    Returns (records published, budget used, maybe more). Raises
+    ``engine.CannotPublish`` out of the transaction that found it, which
+    commits nothing then: neither a cursor past events that were not published,
+    nor anything for a network this worker has left.
     """
     published = used = 0
+    stale: List[str] = []
+    # What cannot be retracted must not keep the new events back.
+    refused: Set[str] = set()
+    chunks: List[Tuple[int, int]] = []
     while used < budget:
+        for at in range(0, len(stale), EVENT_CHUNK):
+            if engine.outbox_held():
+                break
+            removed = _retract_stale_events(ctx, session_id, stale[at:at + EVENT_CHUNK], refused)
+            if removed is None:
+                break
+            published += removed
         if engine.outbox_held():
             return published, used, False
         take = min(EVENT_CHUNK, budget - used)
         count = 0
         with get_db() as conn:
             cursor = conn.cursor()
-            published_seq = store.catalog_cursor(cursor, session_id)
-            if published_seq == 0:
-                # A cleared transcript restarts at seq 1 (its cursor row is
-                # gone): retract what the network still holds beyond the new
-                # end before the fresh events replace the low seqs.
-                count += _retract_stale_events(cursor, session_id, ctx)
-            rows = session_event_store.read(cursor, session_id, after=published_seq, limit=take)
+            published_seq, rows, more = _next_events(cursor, session_id, take, chunks)
+            # A cleared transcript restarts at seq 1 (its cursor row is gone):
+            # retract what the network still holds beyond the new end before
+            # the fresh events replace the low seqs, then read again.
+            stale = _stale_events(cursor, session_id, refused) if published_seq == 0 else []
+            if stale:
+                continue
             skipped = 0
             eligible = []
             for row in rows:
@@ -468,6 +494,8 @@ def _publish_session_events(ctx: engine.NetworkContext, coll: policy.Collection,
                     skipped += 1
                 published_seq = int(row["seq"])
             bulk = engine.record_event_batch(cursor, eligible, ctx=ctx)
+            if rows and not bulk:  # The cursor needs the check too.
+                engine.lock_to_publish(cursor, ctx)
             if bulk is not None:
                 count += bulk
             else:
@@ -478,6 +506,8 @@ def _publish_session_events(ctx: engine.NetworkContext, coll: policy.Collection,
                         if engine.record(cursor, "session_events", coll.record_id(row), row,
                                          ctx=ctx, order_seq=int(row["seq"])) is not None:
                             count += 1
+                        else:
+                            engine.require_signing(ctx)
                     except (envelope_mod.EnvelopeError, engine.ApplyError, ValueError, TypeError):
                         skipped += 1
             if skipped:
@@ -487,23 +517,153 @@ def _publish_session_events(ctx: engine.NetworkContext, coll: policy.Collection,
         published += count
         # Skipped events use budget too, so a run of them cannot stall a pass.
         used += max(len(rows), count)
-        if len(rows) < take:
+        if not more:
             return published, used, False
     return published, used, True
 
 
-def _retract_stale_events(cursor, session_id: str, ctx: engine.NetworkContext) -> int:
-    """Delete published events past the transcript's current end (a restarted stream)."""
+def _unused_for_a_day(cursor, session_id: str) -> bool:
+    """Whether the packer may come to this chat while it is published.
+
+    What is published is a row, and must stay one until the commit: retention
+    drops an operation only while its event is a row, and the packer leaves an
+    event with an operation alone. The packer goes by the chat's last use and
+    takes only chats idle for days.
+    """
+    cursor.execute("SELECT 1 FROM sessions WHERE id = %s AND updated_at < %s",
+                   (session_id, (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()))
+    return cursor.fetchone() is not None
+
+
+def _hold(cursor, session_id: str) -> None:
+    """N before C, as for incoming events (app/db/session_locks.py)."""
+    store.lock_state(cursor)
+    session_event_store.lock(cursor, session_id)
+
+
+def _next_events(cursor, session_id: str, limit: int,
+                 chunks: List[Tuple[int, int]]) -> Tuple[int, List[Dict[str, Any]], bool]:
+    """The published cursor, the next events and whether to look for more.
+    ``chunks`` is the caller's, kept from one chunk to the next."""
+    if _unused_for_a_day(cursor, session_id):
+        return _next_of_unused(cursor, session_id, limit, chunks)
+    published_seq, rows = _next_of_used(cursor, session_id, limit)
+    return published_seq, rows, len(rows) == limit
+
+
+def _next_of_used(cursor, session_id: str, limit: int) -> Tuple[int, List[Dict[str, Any]]]:
+    """No counter lock, because a reply may be streaming, unless a block is left
+    to unpack; then all is read again."""
+    held = False
+    while True:
+        opened: List[int] = []
+        published_seq = store.catalog_cursor(cursor, session_id)
+        rows = session_event_store.read(cursor, session_id, after=published_seq, limit=limit, opened=opened)
+        if not opened:
+            return published_seq, rows
+        if held:
+            session_event_store.make_writable(cursor, session_id, low=opened[0], high=opened[-1])
+        else:
+            _hold(cursor, session_id)
+            held = True
+
+
+def _next_of_unused(cursor, session_id: str, limit: int,
+                    chunks: List[Tuple[int, int]]) -> Tuple[int, List[Dict[str, Any]], bool]:
+    """Nothing is locked or written without news, and the end of the chunk is found
+    before the locks. What is published is read only under them: neither the
+    packer nor a clear can come in between, and one that was in progress is over
+    when these reads begin (each statement sees what is committed by then).
+
+    No rows although there was news means that someone else committed meanwhile:
+    published these events, cleared the chat or merged them away. The next look
+    then starts from what is there now. Only another such commit can make that
+    one empty too, so the caller's loop ends.
+    """
+    published_seq = store.catalog_cursor(cursor, session_id)
+    last = session_event_store.last_seq(cursor, session_id)
+    if last <= published_seq:
+        return published_seq, [], False
+    if not any(after <= published_seq < end for after, end in chunks):
+        chunks[:] = _chunks(cursor, session_id, published_seq)
+    through = next((end for after, end in chunks if after <= published_seq < end), None)
+    if through is None:  # Cleared since the look at its last event.
+        return published_seq, [], True
+    _hold(cursor, session_id)
+    published_seq = store.catalog_cursor(cursor, session_id)
+    session_event_store.make_writable(cursor, session_id, low=published_seq + 1, high=through)
+    rows = session_event_store.read(cursor, session_id, after=published_seq, through=through, limit=limit)
+    if not rows:
+        chunks.clear()
+    return published_seq, rows, (int(rows[-1]["seq"]) if rows else published_seq) < last
+
+
+def _chunks(cursor, session_id: str, after: int) -> List[Tuple[int, int]]:
+    """The next ``EVENT_CHUNK`` events cut by size, as ``after < seq <= end``."""
+    ends: List[int] = []
+    size = 0
+    for event in session_event_store.read(cursor, session_id, ("seq",), after=after, limit=EVENT_CHUNK, size="bytes"):
+        if ends and size + event["size"] <= EVENT_CHUNK_BYTES:
+            ends[-1] = int(event["seq"])
+            size += event["size"]
+        else:
+            ends.append(int(event["seq"]))
+            size = event["size"]
+    return list(zip([after, *ends], ends))
+
+
+def _stale_events(cursor, session_id: str, refused: Set[str]) -> List[str]:
+    """Published events past the transcript's current end (a restarted stream),
+    but for those that cannot be retracted.
+
+    All of them at once: unless the database's locale is C, this reads the
+    whole table, which must not happen again for every part.
+    """
     max_seq = session_event_store.last_seq(cursor, session_id)
     cursor.execute(
         "SELECT record_id FROM sync_records WHERE collection = 'session_events' AND deleted = FALSE "
-        "AND order_seq > %s AND record_id LIKE %s", (max_seq, session_id + "|%"))
-    stale = [r["record_id"] for r in cursor.fetchall() if r["record_id"].split("|", 1)[0] == session_id]
-    count = 0
-    for record_id in stale:
-        if engine.record(cursor, "session_events", record_id, None, ctx=ctx) is not None:
-            count += 1
-    return count
+        "AND order_seq > %s AND record_id LIKE %s ORDER BY order_seq", (max_seq, session_id + "|%"))
+    return [r["record_id"] for r in cursor.fetchall()
+            if r["record_id"].split("|", 1)[0] == session_id and r["record_id"] not in refused]
+
+
+def _retract_stale_events(ctx: engine.NetworkContext, session_id: str, record_ids: List[str],
+                          refused: Set[str]) -> Optional[int]:
+    """Take a part of a cleared transcript back from the network, under N alone.
+    Returns how many events that were, or None if the stream has gone on, and
+    adds what cannot be retracted to ``refused``.
+
+    Not the counter: a long transcript takes long, and the recorder waits for
+    it. And no more than a part under N, which sending to a settled chat and
+    incoming sync wait for. New events may be written, and read by another
+    publisher, meanwhile. N orders the two: that publisher commits its events
+    with its cursor under N. Either the cursor is there now, or its events come
+    after this commit and replace the tombstones with a newer clock.
+    """
+    removed, before = 0, len(refused)
+    with get_db() as conn:
+        cursor = conn.cursor()
+        engine.lock_to_publish(cursor, ctx)
+        if store.catalog_cursor(cursor, session_id) != 0:
+            return None
+        # Found before the lock, so looked up again, by key.
+        cursor.execute(
+            "SELECT record_id FROM sync_records WHERE collection = 'session_events' AND deleted = FALSE "
+            f"AND order_seq > %s AND record_id IN ({', '.join(['%s'] * len(record_ids))}) ORDER BY order_seq",
+            (session_event_store.last_seq(cursor, session_id), *record_ids))
+        for record_id in [r["record_id"] for r in cursor.fetchall()]:
+            try:
+                if engine.record(cursor, "session_events", record_id, None, ctx=ctx) is not None:
+                    removed += 1
+                    continue
+                engine.require_signing(ctx)
+            except (envelope_mod.EnvelopeError, engine.ApplyError, ValueError, TypeError):
+                pass
+            refused.add(record_id)
+    if len(refused) > before:
+        logger.warning("Could not retract %d cleared transcript event(s) of session %s",
+                       len(refused) - before, session_id)
+    return removed
 
 
 def hydrate(session_id: str) -> int:
@@ -626,6 +786,9 @@ def after_event_mirrored(cursor, record: Dict[str, Any]) -> None:
         return
     cursor.execute("SELECT next_seq FROM session_event_counters WHERE session_id = %s", (session_id,))
     row = cursor.fetchone()
+    if row is not None and int(row["next_seq"]) >= seq:
+        # An event beneath the counter: the packer cannot see it by the counter.
+        session_event_store.forget_mark(cursor, session_id)
     if row is not None and int(row["next_seq"]) > seq:
         # The owner restarted its stream (a cleared transcript): the row at
         # this seq was replaced, and the counter must follow what is left.

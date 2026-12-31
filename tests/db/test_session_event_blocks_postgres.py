@@ -28,7 +28,7 @@ def sql(statement, params=()):
 
 
 def _wipe():
-    for table in ("session_event_blocks", "session_events", "session_event_counters", "turns", "sync_records",
+    for table in ("session_event_blocks", "session_event_pack_marks", "session_events", "session_event_counters", "turns", "sync_records",
                   "sync_ops", "sessions", "projects", "session_recall_text", "session_recall_backfill"):
         sql(f"DELETE FROM {table} WHERE TRUE")
 
@@ -563,6 +563,7 @@ store.pack_chat({chat!r}, {cutoff!r}, event_blocks.Pace(), dict.fromkeys(
 @pytest.mark.parametrize("when", ["before the move", "before commit", "between two blocks"])
 def test_a_killed_process_leaves_a_chat_that_reads_the_same(when):
     before = cases.snapshot()
+    cases.set_gate(24)
     script = KILLED.format(when=when, chat=CHAT, cutoff=cases.cutoff())
     killed = subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=60,
                             env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "fluid")])},
@@ -644,7 +645,7 @@ def test_a_mirror_delete_without_the_counter_lock_waits_and_leaves_nothing(movin
 
     thread = threading.Thread(target=run)
     with base.get_db() as conn:
-        found, _ = store.next_range(conn.cursor(), CHAT, cutoff) if moving == "pack" else (None, None)
+        found = store.next_range(conn.cursor(), CHAT, cutoff)[0] if moving == "pack" else None
     made = store.make_block(found) if found else None
     with base.get_db() as conn:
         cur = conn.cursor()
@@ -662,7 +663,7 @@ def test_a_mirror_delete_without_the_counter_lock_waits_and_leaves_nothing(movin
 def test_two_packers_do_not_pack_twice():
     cutoff = cases.cutoff()
     with base.get_db() as conn:
-        found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
+        found = store.next_range(conn.cursor(), CHAT, cutoff)[0]
     made = store.make_block(found)
     with base.get_db() as conn:
         store.move_into_block(conn.cursor(), cutoff, found, made)

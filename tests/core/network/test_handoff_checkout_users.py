@@ -25,7 +25,8 @@ TABLES = ("sessions", "worktrees", "git_repositories", "checkouts", "project_cat
 
 def one_by_one(session, project, path, branch):
     """The reference: look every session of the project up in turn, from whole rows."""
-    rows = sessions.list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"])
+    rows = sessions.list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"],
+                                              columns=("*",))
     return handoff._users_in_turn(rows, session, Path(path).resolve() if path else None, branch)
 
 
@@ -275,7 +276,7 @@ def test_the_scan_loads_every_column_that_decides_a_folder(mock_db, folders):
     for _ in range(20):
         rows, _move = history(rng, folders)
         store(rows)
-        for row in sessions.list_sessions_for_cleanup(PROJECT, PROJECT):
+        for row in sessions.list_sessions_for_cleanup(PROJECT, PROJECT, columns=("*",)):
             handoff._bound_branch(Row(row))
             handoff._session_cwd(Row(row))
             control.owner_of(Row(row))
