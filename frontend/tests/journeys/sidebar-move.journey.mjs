@@ -203,16 +203,21 @@ await runJourney({
 			name: 'keys-past-the-edge',
 			viewports: ['desktop'],
 			throttles: ['fast'],
-			setup: (ctx) => setupChats(ctx, 24),
+			async setup(ctx) {
+				await setupChats(ctx, 24);
+				const { session_id: id } = await api(ctx.page, 'POST', '/sessions', {});
+				await api(ctx.page, 'PATCH', `/sessions/${id}/active`, { is_active: false, snoozed_until: new Date(Date.now() + 86_400_000).toISOString() });
+				await ctx.page.locator('.sidebar .snoozed-foot').waitFor({ timeout: 30_000 });
+			},
 			async act({ page, mark }) {
 				const first = page.__chats[0];
-				/** The row is whole: below the list's top and clear of the Settled line held at its foot. */
+				/** The row is whole: below the list's top and clear of the Snoozed line held over its foot. */
 				const expectSeen = async (what) => {
 					await expectRest(page);
 					const seen = await page.evaluate((selector) => {
 						const row = document.querySelector(selector).getBoundingClientRect();
 						const list = document.querySelector('.sidebar .list').getBoundingClientRect();
-						const foot = document.querySelector('.sidebar .settled-foot').getBoundingClientRect();
+						const foot = document.querySelector('.sidebar .snoozed-foot').getBoundingClientRect();
 						return { above: row.top - list.top, below: foot.top - row.bottom };
 					}, CARD(first));
 					expect(seen.above >= 0 && seen.below >= 0, `${what}: ${JSON.stringify(seen)}`);

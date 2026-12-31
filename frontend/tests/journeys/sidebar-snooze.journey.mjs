@@ -29,7 +29,8 @@
 // Snoozed and Settled rest at the bottom of the panel: Needs you and Active
 // read from the top, and the spare height sits between the two. Guards: the
 // quiet groups sit right under Active again, a long list squeezes its rows to
-// fit instead of scrolling, or the last group cannot be scrolled into view.
+// fit instead of scrolling, the last group cannot be scrolled into view, or a
+// group opened in a nearly full panel shows none of its chats.
 //
 // The chat is the case's own (created through the API, deleted by the runner
 // afterwards), so no seeded chat is touched. A short wake (the server's loop
@@ -404,6 +405,64 @@ await runJourney({
 				// Hold: a late push or reload must not put it back in Snoozed.
 				await page.waitForTimeout(1500);
 				await waitLane(page, id, 'active', 1000);
+			}
+		},
+		{
+			// Snoozed and Settled are held above the bar. When the chats all but fill
+			// the panel, opening one must still show a chat, not leave them all behind
+			// the Settled line or the bar.
+			name: 'open-with-no-room-left',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			async setup({ page, status }) {
+				await gotoApp(page, status);
+				await waitChat(page, { surface: 'new' });
+				const { session_id: snoozed } = await api(page, 'POST', '/sessions', {});
+				const { session_id: settled } = await api(page, 'POST', '/sessions', {});
+				await waitLane(page, snoozed, 'active');
+				await api(page, 'PATCH', `/sessions/${snoozed}/active`, { is_active: false, snoozed_until: new Date(Date.now() + 86_400_000).toISOString() });
+				await api(page, 'PATCH', `/sessions/${settled}/active`, { is_active: false });
+				for (const lane of ['snoozed', 'settled']) {
+					await waitLane(page, lane === 'snoozed' ? snoozed : settled, lane);
+					const head = page.locator(`.sidebar .${lane}-foot button`);
+					// Rows out of sight: the first click brings them up, the next closes.
+					for (let i = 0; i < 3 && (await head.getAttribute('aria-expanded')) === 'true'; i++) {
+						await head.click();
+						await page.waitForTimeout(600);
+					}
+					expect((await head.getAttribute('aria-expanded')) === 'false', `${lane} closes`);
+				}
+			},
+			async act({ page, mark }) {
+				const spare = () => page.evaluate(() => document.querySelector('.sidebar .list > .spare').getBoundingClientRect().height);
+				const { width } = page.viewportSize();
+				/** Resize, and wait until the page has laid itself out at that height. */
+				const resize = async (height) => {
+					await page.setViewportSize({ width, height });
+					await page.waitForFunction((height) => innerHeight === height, height);
+					await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+				};
+				await resize(2000);
+				await resize(Math.round(2000 - (await spare()) + 16));
+				expect(Math.abs((await spare()) - 16) <= 1, `16px are left over, got ${await spare()}`);
+				for (const lane of ['snoozed', 'settled']) {
+					const head = page.locator(`.sidebar .${lane}-foot button`);
+					await mark(`open ${lane} with 16px to spare, then close it`);
+					await head.click();
+					await page.waitForFunction((lane) => {
+						const list = document.querySelector('.sidebar .list');
+						const row = list.querySelector(`[data-group="${lane}"] [data-session-card]`)?.getBoundingClientRect();
+						const edge = lane === 'snoozed'
+							? list.querySelector('.settled-foot').getBoundingClientRect().top
+							: list.getBoundingClientRect().bottom - parseFloat(getComputedStyle(list).paddingBottom);
+						return !!row && row.bottom <= edge + 1;
+					}, lane, { timeout: 5_000 }).catch(() => {
+						throw new Error(`opening ${lane} left its first chat out of sight`);
+					});
+					await page.waitForTimeout(600);
+					await head.click();
+					expect((await head.getAttribute('aria-expanded')) === 'false', `a second click closes ${lane}`);
+				}
 			}
 		},
 		{ ...{

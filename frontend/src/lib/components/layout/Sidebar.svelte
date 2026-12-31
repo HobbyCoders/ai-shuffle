@@ -248,17 +248,28 @@
 	 *  opening one brings them up, and so does a click when it is open down there already. */
 	async function toggleFoot(key: 'snoozed' | 'settled') {
 		const foot = key === 'snoozed' ? snoozedFoot : settledFoot;
-		const below = () => {
-			const first = foot?.nextElementSibling;
-			return first && foot ? first.getBoundingClientRect().top - foot.getBoundingClientRect().bottom : 0;
+		/** How far the lane's first chat reaches behind what is held below it: the Settled line, or the bar. */
+		const hidden = () => {
+			const lane = `[data-group="${key}"]`;
+			const first = listRef?.querySelector(`${lane} [data-session-card]`) ?? listRef?.querySelector(`${lane} .proj-head`);
+			if (!listRef || !first) return 0;
+			const edge = key === 'snoozed' && settledFoot
+				? settledFoot.getBoundingClientRect().top
+				: listRef.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(listRef).paddingBottom) || 0);
+			return first.getBoundingClientRect().bottom - edge;
 		};
-		const open = !collapsedGroups[key];
-		if (!open || below() < 1) toggleGroup(key);
-		if (open && below() < 1) return;
-		await tick();
-		if (!listRef || !foot || below() < 1) return;
-		const at = foot.getBoundingClientRect().top + below() - listRef.getBoundingClientRect().top;
-		listRef.scrollBy({ top: at - listRef.clientHeight * 0.25, behavior: reducedMotion() ? 'auto' : 'smooth' });
+		if (collapsedGroups[key]) {
+			toggleGroup(key);
+			await tick();
+		} else if (hidden() < 1) {
+			toggleGroup(key);
+			return;
+		}
+		const rows = foot?.nextElementSibling;
+		if (!listRef || !foot || !rows || hidden() < 1) return;
+		// Where the line itself lies in the list, which is not where it is held.
+		const at = rows.getBoundingClientRect().top - foot.offsetHeight - listRef.getBoundingClientRect().top;
+		listRef.scrollBy({ top: Math.max(hidden(), at - listRef.clientHeight * 0.25), behavior: reducedMotion() ? 'auto' : 'smooth' });
 	}
 
 	function toggleGroup(name: string) {
