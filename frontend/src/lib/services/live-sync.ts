@@ -102,6 +102,9 @@ export function startLiveSync() {
    // A project attached elsewhere (another tab, or the worker that runs this
    // chat) turns the open no-project chat into a project session here too.
    activeSession.adoptAttachedProject(appData.current.sessions);
+   // An API user's chat, open here from Settings, is not in that list.
+   const open = activeSession.current.sessionId;
+   if (open && appData.current.apiUserSessions.some(row => row.id === open)) await appData.loadApiUserSessions();
   }),
   resourceSync.subscribe(['projects'], async () => {
    await Promise.all([appData.loadProjectCatalog(projectsInvalidatedAt), appData.loadSessions(), refreshProjectsOverviewIfUsed()]);

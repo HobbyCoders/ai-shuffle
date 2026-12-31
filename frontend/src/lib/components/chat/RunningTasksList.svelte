@@ -512,11 +512,15 @@
 		const chat = sessionId;
 		if (!chat || !wakeAt || cancellingWake || !canAct()) return;
 		cancellingWake = wakeAt;
+		const parkedElsewhere = chatRow?.remote_runtime_state === 'parked';
 		try {
 			// The answer says what the chat waits for now. The push may not reach
 			// us: a key's chat reports to its own user.
 			const { has_running_tasks, next_wake_at } = await cancelSessionWakeup(chat, wakeAt);
-			appData.mergeSessionPatch(chat, { has_running_tasks, next_wake_at });
+			// A paired worker's chat that waits for nothing any more is not parked:
+			// left so, it would offer Stop.
+			const rests = parkedElsewhere && !has_running_tasks && !next_wake_at;
+			appData.mergeSessionPatch(chat, { has_running_tasks, next_wake_at, ...(rests && { remote_runtime_state: 'idle' as const }) });
 		} catch (error) {
 			const detail = (error as { detail?: unknown } | null)?.detail;
 			stopFailed(`Couldn't cancel the wake-up. ${typeof detail === 'string' && detail ? detail : 'Try again.'}`, chat);

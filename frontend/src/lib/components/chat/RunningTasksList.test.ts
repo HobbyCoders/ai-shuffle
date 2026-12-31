@@ -96,6 +96,8 @@ vi.mock('$lib/services/session-navigation', () => ({ visitSession: mocks.openSes
 vi.mock('$lib/utils/platform', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/utils/platform')>()), buildShell: () => (mocks.mobile ? 'mobile' : 'desktop') }));
 
 import RunningTasksList from './RunningTasksList.svelte';
+import { hasStoppableWork } from './stoppable-work';
+import type { Session } from '$lib/api/sessions';
 import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 import { sessionPanelKey, sidePanel } from '$lib/stores/side-panel.svelte';
 
@@ -291,6 +293,24 @@ describe("RunningTasksList and the chat's own wake-up", () => {
 		expect(mocks.cancelSessionWakeup).toHaveBeenCalledExactlyOnceWith('s1', next_wake_at);
 		expect(mocks.stopSession).not.toHaveBeenCalled();
 		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
+	});
+
+	it("leaves nothing to stop in a paired worker's chat once its last wake-up is cancelled", async () => {
+		const remote = { ...waiting, has_running_tasks: false, is_remote: true, controllable: true, remote_runtime_state: 'parked' };
+		const open = { sessionId: 's1', isStreaming: false, activeTasks: [] };
+		const row = () => mocks.apiUserSessions.value[0] as unknown as Session;
+		mocks.apiUserSessions.set([remote]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		// Another wake-up is next: it still waits, at rest.
+		mocks.cancelSessionWakeup.mockResolvedValueOnce({ session_id: 's1', cancelled: true, has_running_tasks: true, next_wake_at: moved });
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		await waitFor(() => expect(row().next_wake_at).toBe(moved));
+		expect(row().remote_runtime_state).toBe('parked');
+		expect(hasStoppableWork(open, row())).toBe(false);
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Cancel wake-up' }));
+		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
+		expect(hasStoppableWork(open, row())).toBe(false);
 	});
 
 	it('says why it was not cancelled and offers the cancel again', async () => {

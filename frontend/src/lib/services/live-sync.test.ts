@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const m = vi.hoisted(() => ({ bindings:new Set<string>(),listener: undefined as undefined | ((s: any)=>void), start:vi.fn(),setWritable:vi.fn(),stop:vi.fn(),reconnect:vi.fn(),hydrate:vi.fn(),refresh:vi.fn(),invalidate:vi.fn(),clear:vi.fn(),handle:vi.fn(),unsubscribe:vi.fn(),check:vi.fn().mockResolvedValue(undefined),loadProjects:vi.fn(),loadClusterProjects:vi.fn(),loadProjectCatalog:vi.fn(),loadSessions:vi.fn(),resetList:vi.fn(),
+const m = vi.hoisted(() => ({ bindings:new Set<string>(),listener: undefined as undefined | ((s: any)=>void), start:vi.fn(),setWritable:vi.fn(),stop:vi.fn(),reconnect:vi.fn(),hydrate:vi.fn(),refresh:vi.fn(),invalidate:vi.fn(),clear:vi.fn(),handle:vi.fn(),unsubscribe:vi.fn(),check:vi.fn().mockResolvedValue(undefined),loadProjects:vi.fn(),loadClusterProjects:vi.fn(),loadProjectCatalog:vi.fn(),loadSessions:vi.fn(),loadApiUserSessions:vi.fn(),resetList:vi.fn(),
  feed:{invalidate:vi.fn(),invalidateUnverified:vi.fn(),isFeeding:vi.fn(()=>false),hasLogEpoch:vi.fn(()=>false),restart:vi.fn(),revive:vi.fn(),resyncPending:vi.fn()} }));
 vi.mock('$lib/stores/auth.svelte',()=>({auth:{current:{status:{preview_access:false}},subscribe:(fn:(s:any)=>void)=>{m.listener=fn;return m.unsubscribe;},checkAuth:m.check}}));
 vi.mock('./preferences',()=>({preferenceSync:{start:m.start,setWritable:m.setWritable,stop:m.stop,reconnect:m.reconnect,hydrate:m.hydrate,refresh:m.refresh,register:(key:string)=>m.bindings.add(key),registerPrefix:vi.fn()}}));
@@ -11,7 +11,7 @@ vi.mock('./resource-sync', async (importOriginal) => {
  return { ...actual, resourceSync: { subscribe: vi.fn(sync.subscribe.bind(sync)), invalidate: m.invalidate, clear: m.clear } };
 });
 vi.mock('$lib/stores/active-session',()=>({handleGlobalUserEvent:m.handle,activeSession:{current:{sessionId:null},applyComposerDefaults:vi.fn(),dropMissingProject:vi.fn(),adoptAttachedProject:vi.fn(),reconcileOwner:vi.fn(),adoptSavedAgent:vi.fn(),adoptSavedTitle:vi.fn(),revalidateStoredProject:vi.fn(),resetForAccountChange:vi.fn()}}));
-vi.mock('$lib/stores/app-data.svelte',()=>({appData:{current:{sessions:[]},loadProfiles:vi.fn().mockResolvedValue(undefined),loadProjects:m.loadProjects,loadClusterProjects:m.loadClusterProjects,loadProjectCatalog:m.loadProjectCatalog,loadSessions:m.loadSessions,resetSessionListForAccountChange:m.resetList}}));
+vi.mock('$lib/stores/app-data.svelte',()=>({appData:{current:{sessions:[],apiUserSessions:[{id:'key-chat'}]},loadApiUserSessions:m.loadApiUserSessions,loadProfiles:vi.fn().mockResolvedValue(undefined),loadProjects:m.loadProjects,loadClusterProjects:m.loadClusterProjects,loadProjectCatalog:m.loadProjectCatalog,loadSessions:m.loadSessions,resetSessionListForAccountChange:m.resetList}}));
 vi.mock('$lib/stores/notifications',()=>({notify:{resetLocal:vi.fn()}}));
 vi.mock('$lib/constants/models',()=>({hydrateModelRegistry:vi.fn().mockResolvedValue(true)}));
 vi.mock('$lib/stores/session/v2/feed-controller',()=>({feedController:m.feed}));
@@ -201,6 +201,17 @@ describe('root authenticated live-sync lifecycle',()=>{
   expect(activeSession.revalidateStoredProject).toHaveBeenCalledWith([]);
   expect(vi.mocked(m.loadSessions).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(activeSession.reconcileOwner).mock.invocationCallOrder[0]);
   expect(vi.mocked(m.loadSessions).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(activeSession.adoptAttachedProject).mock.invocationCallOrder[0]);
+ });
+ it("reloads the API users' chats with the session list only while one of them is open",async()=>{
+  stop=startLiveSync();account('alice');
+  const subscription=vi.mocked(resourceSync.subscribe).mock.calls.filter(([names])=>names.includes('sessions')).at(-1);
+  const open=activeSession.current as {sessionId:string|null};
+  try {
+   for (const id of [null,'my-chat']) {open.sessionId=id;await subscription?.[1]();}
+   expect(m.loadApiUserSessions).not.toHaveBeenCalled();
+   open.sessionId='key-chat';await subscription?.[1]();
+   expect(m.loadApiUserSessions).toHaveBeenCalledOnce();
+  } finally {open.sessionId=null;}
  });
  it('refreshes session project assignments when a project is changed or removed',async()=>{
   stop=startLiveSync();account('alice');
