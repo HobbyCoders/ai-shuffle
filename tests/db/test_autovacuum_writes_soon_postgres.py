@@ -101,24 +101,25 @@ def test_background_work_leaves_the_connection_at_0(managed):
 
 
 def test_autovacuum_itself_follows_it(managed):
-    """What the system was asked to write, by autovacuum alone."""
-    def asked() -> int:
-        cur.execute("SELECT pg_stat_clear_snapshot()")
-        cur.execute("SELECT coalesce(sum(writebacks), 0)::bigint FROM pg_stat_io WHERE backend_type = 'autovacuum worker'")
-        return cur.fetchone()[0]
+    """PostgreSQL schedules what a real autovacuum writes. This cluster runs without fsync,
+    so whether the system then writes it sooner is not shown here."""
+    def counted() -> tuple[int, int]:
+        cur.execute("SELECT coalesce(sum(writes), 0)::bigint, coalesce(sum(writebacks), 0)::bigint "
+                    "FROM pg_stat_io WHERE backend_type = 'autovacuum worker'")
+        return cur.fetchone()
 
-    def vacuumed() -> int:
-        """How much the first autovacuum of a new table asked for. Most of the table is not in
-        PostgreSQL's own cache: only what autovacuum reads itself it also writes itself."""
+    def scheduled() -> int:
+        """Of the first autovacuum of a new table. Most of the table is not in PostgreSQL's
+        own cache: only what autovacuum reads itself it also writes itself."""
         cur.execute("DROP TABLE IF EXISTS filled")
-        before = asked()
+        before = counted()
         cur.execute("CREATE TABLE filled WITH (autovacuum_vacuum_cost_delay = 0) AS "
                     "SELECT n, repeat('x', 1000) AS text FROM generate_series(1, 60000) n")
         end = time.monotonic() + 60
         while time.monotonic() < end:
-            cur.execute("SELECT autovacuum_count FROM pg_stat_user_tables WHERE relname = 'filled'")
-            if cur.fetchone()[0]:
-                return asked() - before
+            writes, writebacks = (now - then for now, then in zip(counted(), before))
+            if writes > 1000:  # both are published at once, some time after the table counts as done
+                return writebacks
             time.sleep(0.2)
         raise AssertionError("no autovacuum came")
 
@@ -126,9 +127,9 @@ def test_autovacuum_itself_follows_it(managed):
     conn.autocommit = True
     cur = conn.cursor()
     try:
-        assert vacuumed() == 0
+        assert scheduled() == 0
         _set()
-        assert vacuumed() > 1000
+        assert scheduled() > 1000
     finally:
         conn.close()
 
