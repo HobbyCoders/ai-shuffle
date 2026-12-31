@@ -267,18 +267,21 @@ the app and run until it stops.
   what was given back within the last 15 seconds counts towards the limit; the disk then
   reads nearly as fast as the app asks. But where the rest, the bound and what is being
   written do not fit below 3 GB, that would only cost reading, and the usual rules stay.
-  The room above 2,880 MB has to do for what is read until the next reading, 0.2
-  seconds, and during a look: in simulation, with looks of 0.25 seconds and all other
-  memory at about 2.1 GB, that holds for 380 MB per second. With about 2.5 GB of other
-  memory a sustained scan of 320 to 380 MB per second passes 3 GB by up to 50 MB, for a
-  fraction of a second at a time. The longest look that found nothing took 0.26 seconds,
-  on a database of 21 GB. A faster scan, or a slower look (a slow disk, a kernel before
-  6.5), can pass 3 GB for a moment. These totals are all memory that is not file cache
-  plus the cached database files. Other files in the cache, of builds for example, do
-  not count towards what may be given back; Docker's figure counts those in use. But
-  growth between two looks is measured for the whole container, so near 3 GB a build
-  that reads a lot makes for more looks. A pass takes 3 seconds at most and goes on
-  where it stopped, up to 15 seconds later.
+  What is not on the disk yet cannot be given back. So background work, and autovacuum
+  through a setting of the database (`app/db/sql_timeouts.py`), asks the system to write
+  its changes out soon; the app's other connections do not. The room above 2,880 MB has
+  to do for what is read until the next reading, 0.2 seconds, and during a look: in
+  simulation, with looks of 0.25 seconds and all other memory at about 2.1 GB, that
+  holds for 380 MB per second. With about 2.5 GB of other memory a sustained scan of 320
+  to 380 MB per second passes 3 GB by up to 50 MB, for a fraction of a second at a time.
+  The longest look that found nothing took 0.26 seconds, on a database of 21 GB. A
+  faster scan, or a slower look (a slow disk, a kernel before 6.5), can pass 3 GB for a
+  moment. These totals are all memory that is not file cache plus the cached database
+  files. Other files in the cache, of builds for example, do not count towards what may
+  be given back; Docker's figure counts those in use. But growth between two looks is
+  measured for the whole container, so near 3 GB a build that reads a lot makes for more
+  looks. A pass takes 3 seconds at most and goes on where it stopped, up to 15 seconds
+  later.
 
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.

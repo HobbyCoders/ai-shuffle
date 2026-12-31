@@ -291,6 +291,12 @@ def init_core() -> None:
         except Exception:  # noqa: BLE001 - maintenance tries again; the app works meanwhile
             logger.warning("Could not check for an unfinished table rebuild", exc_info=True)
         init_database()
+        try:
+            from app.db.sql_timeouts import autovacuum_writes_soon
+            with database.get_db() as conn:
+                autovacuum_writes_soon(conn.cursor())
+        except Exception:  # noqa: BLE001 - only the file cache has more to hold then
+            logger.warning("Could not make autovacuum write out its changes soon", exc_info=True)
         # Publisher sender keys belong only in the account-hub relay. Run on
         # every boot, even when schema migrations have already been applied.
         database.delete_system_setting("fcm_service_account")

@@ -109,6 +109,7 @@ class TestDatabasePaths:
         assert connection["host"] == connection["hostaddr"] == "127.0.0.1"
         assert connection["port"] == 6543
         assert connection["password"] == password
+        assert connection["options"] == "-c backend_flush_after=0"
         assert settings.managed_database_available()
         from app.db.base import parse_database_url
         assert parse_database_url(settings.get_database_url())["password"] == password

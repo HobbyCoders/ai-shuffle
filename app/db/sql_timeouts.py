@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import psycopg2.extensions
+from psycopg2 import sql
 
 
 def migration_timeouts(cursor: Any) -> None:
@@ -48,6 +49,19 @@ def write_soon(cursor: Any, transaction_only: bool = True) -> None:
     lot. Not every system can do this (Windows), and there the most allowed is 0."""
     cursor.execute("SELECT set_config('backend_flush_after', least(256, max_val::int * 8)::text || 'kB', %s) "
                    "FROM pg_settings WHERE name = 'backend_flush_after'", (transaction_only,))
+
+
+def autovacuum_writes_soon(cursor: Any) -> None:
+    """``write_soon`` for autovacuum. It runs in processes of its own, which take their
+    settings from the database; the app's connections open with 0 instead."""
+    cursor.execute("SELECT current_database(), least(256, max_val::int * 8), (SELECT setconfig FROM pg_db_role_setting "
+                   "WHERE setrole = 0 AND setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())) "
+                   "FROM pg_settings WHERE name = 'backend_flush_after'")
+    row = cursor.fetchone()
+    name, most, stored = row.values() if isinstance(row, Mapping) else row
+    if most and f"backend_flush_after={most}kB" not in (stored or ()):
+        cursor.execute(sql.SQL("ALTER DATABASE {} SET backend_flush_after = {}").format(
+            sql.Identifier(name), sql.Literal(f"{most}kB")))
 
 
 def analyze_timeouts(cursor: Any) -> None:

@@ -63,7 +63,9 @@ Both rest between their reads (`vacuum_cost_delay`, `app/db/sql_timeouts.py`), s
 they do not fill the file cache faster than it is given back. `VACUUM` reads 70-120 MB/s then, and
 changes at most 16 MB/s. They ask the system to start writing what
 they wrote soon, every 256 kB (`backend_flush_after`, where the system can do that), as the cache
-can let go of a page only when it is on the disk; so do retention and packing. That is a request:
+can let go of a page only when it is on the disk; so do retention and packing. Autovacuum runs in
+processes of its own, which take their settings from the database: the app stores this one there at
+start (`ALTER DATABASE ... SET`), and opens its own connections with 0. That is a request:
 some pages are written later all the same. Each table has an hour at most, so one with a lot to clean, as after the
 first packing passes, does not keep the others from their turn. That is a limit and no promise: a
 table that needs longer is stopped there, and the next pass tries again. Meanwhile an index
