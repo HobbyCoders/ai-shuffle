@@ -6,6 +6,7 @@ import type { ComposerSheetProps } from '../composer-shell';
 import MobileComposerControlsSheet from './MobileComposerControlsSheet.svelte';
 import '$lib/test-stubs/composer-dom';
 import { activeSession, streamingSessions } from '$lib/stores/active-session';
+import { sessions } from '$lib/stores/app-data.svelte';
 import { swarms } from '$lib/stores/swarms';
 
 // Exercise the actual portaled sheet; unrelated pages/menus do not produce
@@ -82,6 +83,17 @@ describe('the running count the sheet reports to the composer', () => {
   render(MobileComposerControlsSheet, props({ onTasksChange }));
   // The Tasks tool shows the count and reads the label out.
   expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 1, label: '1 task running: 1 chat' });
+ });
+
+ it("offers the list for a chat's own wake-up without counting it as running", () => {
+  const set = (store: unknown, value: unknown) => (store as { set: (v: unknown) => void }).set(value);
+  set(activeSession, { sessionId: 's1', messages: [], activeTasks: [] });
+  set(streamingSessions, new Set());
+  set(sessions, [{ id: 's1', has_running_tasks: true, next_wake_at: '2027-01-01T15:00:00+00:00' }]);
+  const onTasksChange = vi.fn();
+  render(MobileComposerControlsSheet, props({ onTasksChange }));
+  expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 0, label: expect.stringMatching(/^Scheduled wake-up: Wakes /) });
+  set(sessions, []);
  });
 
  it('counts a swarm once, as the list shows it, beside a started chat', () => {

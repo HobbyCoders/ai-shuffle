@@ -25,6 +25,8 @@
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
+	import { scheduledWake } from '$lib/components/chat/stoppable-work';
+	import { wakeWord } from '$lib/components/layout/session-card-data';
 	import { watches } from '$lib/stores/watches';
 	import { swarms } from '$lib/stores/swarms';
 	import { watchChats, chatAnswer } from '$lib/stores/watch-chats';
@@ -132,10 +134,17 @@
 	const pausedWatches = $derived(chatWatchRows.filter((w) => w.state === 'paused').length);
 	// A worker chosen for new watches stays changeable with no watch live on
 	// the account (#565), as the list's preference-only state.
+	// The wake-up a resting chat waits for is in the list too, and is no more
+	// "running" than a watch.
+	const wakeAt = $derived($streamingSessions?.has($activeSession.sessionId ?? '')
+		? null
+		: scheduledWake($activeSession, ($sessions ?? []).find((s) => s.id === $activeSession.sessionId)));
 	const preferenceOnly = $derived(!runningCount && !accountWatchRows.length && !!$watches.preferredWorkerId);
 	const runSummary = $derived(
 		runningCount
 			? [taskSummary(runningTasks), runningChats ? plural(runningChats, 'chat') : '', liveWatches ? watchCount(liveWatches) : ''].filter(Boolean).join(' · ')
+			: wakeAt
+				? [wakeWord(wakeAt, Date.now()), liveWatches ? watchCount(liveWatches) : ''].filter(Boolean).join(' · ')
 			: preferenceOnly
 				? 'Where new watches run'
 				: pausedWatches
@@ -143,12 +152,12 @@
 				: 'Watching for changes'
 	);
 	const runHead = $derived(
-		runningCount ? `${runningCount} running` : preferenceOnly ? 'Watches' : watchCount(liveWatches)
+		runningCount ? `${runningCount} running` : wakeAt ? 'Scheduled wake-up' : preferenceOnly ? 'Watches' : watchCount(liveWatches)
 	);
 	const runChipLabel = $derived(
 		runningCount ? `${runningCount} ${runningCount === 1 ? 'task' : 'tasks'} running` : runHead
 	);
-	const showRunChip = $derived(runningCount > 0 || liveWatches > 0 || preferenceOnly);
+	const showRunChip = $derived(runningCount > 0 || !!wakeAt || liveWatches > 0 || preferenceOnly);
 	/**
 	 * A saved chat's "Runs on" opens the shared Move menu (#645): its sheet says
 	 * so. A new chat's picks where the chat will run.
@@ -157,7 +166,7 @@
 		model: 'Model',
 		permissions: 'Permission',
 		usage: 'Usage',
-		tasks: runningCount ? 'Running tasks' : 'Watches',
+		tasks: runningCount || wakeAt ? 'Running tasks' : 'Watches',
 		agent: 'Agent',
 		runner: $activeSession.sessionId ? 'Move to another worker' : 'Runs on',
 		project: 'Project'

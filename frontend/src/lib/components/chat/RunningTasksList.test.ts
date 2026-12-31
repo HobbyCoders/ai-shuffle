@@ -261,6 +261,58 @@ describe('RunningTasksList chats this one started', () => {
 	});
 });
 
+describe("RunningTasksList and the chat's own wake-up", () => {
+	const next_wake_at = new Date(Date.now() + 3_600_000).toISOString();
+	const waiting = { id: 's1', has_running_tasks: true, next_wake_at };
+
+	it('lists it when nothing runs, without calling it running, and cancels it', async () => {
+		mocks.sessions.set([waiting]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		const head = screen.getByTestId('tasks-toggle').textContent;
+		expect(head).toMatch(/Scheduled wake-up\s*Wakes /);
+		expect(head).not.toContain('running');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		expect(mocks.stopSession).toHaveBeenCalledWith('s1');
+		expect(screen.getByLabelText('Cancelling the wake-up')).toBeTruthy();
+		// The chat's row says the wake-up is gone.
+		mocks.sessions.set([{ id: 's1', has_running_tasks: false, next_wake_at: null }]);
+		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
+	});
+
+	it('says why it was not cancelled and offers the cancel again', async () => {
+		mocks.sessions.set([waiting]);
+		mocks.stopSession.mockRejectedValue({ status: 503, detail: 'The worker that runs this chat is offline (no route).' });
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		await waitFor(() => stopFailedWith("Couldn't cancel the wake-up. The worker that runs this chat is offline (no route)."));
+		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+	});
+
+	it('is not offered while the chat works, since cancelling stops the chat', async () => {
+		mocks.sessions.set([waiting]);
+		mocks.streaming.set(new Set(['s1']));
+		render(RunningTasksList, { sessionId: 's1', variant: 'page' });
+		expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull();
+		mocks.streaming.set(new Set());
+		expect(await screen.findByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+		setTasks([task('a', { subject: 'Fix login' })]);
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull());
+	});
+
+	it('is found under All and by search, not under Agents or Shell', async () => {
+		mocks.sessions.set([waiting]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'page' });
+		expect(screen.getByRole('button', { name: 'All, 1' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Shell, 0' }));
+		expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull();
+		expect(screen.getByText('No shell tasks running')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'All, 1' }));
+		await fireEvent.input(screen.getByLabelText('Search tasks'), { target: { value: 'wake' } });
+		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+	});
+});
+
 describe('RunningTasksList grouping and counts', () => {
 	it('shows the model each subagent runs on, once its task names it (#1827)', async () => {
 		setTasks([task('a', { subject: 'Review code' })]);
