@@ -1565,6 +1565,8 @@ describe('Sidebar Snoozed lane', () => {
 		expect(feet()).toEqual(['Snoozed 1', 'Settled 1']);
 		expect(list.classList).toContain('feet-shown');
 
+		// Nothing is laid out here: put the Settled line below the row, so the row counts as in view.
+		vi.spyOn(list.querySelector('.settled-foot')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 600, 0, 40));
 		await fireEvent.click(screen.getByRole('button', { name: /^Snoozed/ }));
 		expect(snoozedIds()).toEqual([]);
 		expect(list.querySelector('.snoozed-foot')!.nextElementSibling).toBe(list.querySelector('.settled-foot'));

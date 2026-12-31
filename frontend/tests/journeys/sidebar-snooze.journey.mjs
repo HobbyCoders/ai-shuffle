@@ -452,8 +452,9 @@ await runJourney({
 					await page.waitForFunction((lane) => {
 						const list = document.querySelector('.sidebar .list');
 						const row = list.querySelector(`[data-group="${lane}"] [data-session-card]`)?.getBoundingClientRect();
+						// The rows fade out over the 16px above the Settled line.
 						const edge = lane === 'snoozed'
-							? list.querySelector('.settled-foot').getBoundingClientRect().top
+							? list.querySelector('.settled-foot').getBoundingClientRect().top - 16
 							: list.getBoundingClientRect().bottom - parseFloat(getComputedStyle(list).paddingBottom);
 						return !!row && row.bottom <= edge + 1;
 					}, lane, { timeout: 5_000 }).catch(() => {

@@ -244,6 +244,8 @@
 	const projectFold = (lane: string, key: string) => `project:${lane}:${key}`;
 	let snoozedFoot = $state<HTMLElement>();
 	let settledFoot = $state<HTMLElement>();
+	/** How far the rows fade out above a held line (`.foot::before`). */
+	const FOOT_FADE_PX = 16;
 	/** Snoozed and Settled wait above the bar while their rows lie below the fold:
 	 *  opening one brings them up, and so does a click when it is open down there already. */
 	async function toggleFoot(key: 'snoozed' | 'settled') {
@@ -254,7 +256,7 @@
 			const first = listRef?.querySelector(`[data-group="${key}"] :is([data-session-card], .proj-head.closed), .${key}-foot + .shelf`);
 			if (!listRef || !first) return 0;
 			const edge = key === 'snoozed' && settledFoot
-				? settledFoot.getBoundingClientRect().top
+				? settledFoot.getBoundingClientRect().top - FOOT_FADE_PX
 				: listRef.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(listRef).paddingBottom) || 0);
 			return first.getBoundingClientRect().bottom - edge;
 		};
@@ -2217,7 +2219,8 @@
 	.headline-row .icon-btn { margin-block: -4px; }
 	.headline { flex: 1; min-width: 0; margin: 0; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
 	.desk .cards ~ .cards { margin-top: 18px; }
-	.desk .cards[data-group='snoozed'] { margin-top: 0; }
+	/* Its last row ends clear of the fade above the Settled line. */
+	.desk .cards[data-group='snoozed'] { margin-block: 0 16px; }
 	/* The height a short list leaves over, so the lines below rest at its foot. */
 	.list > .spare { flex: 1 0 12px; }
 	/* At the foot of a short list, and held there while a long one scrolls behind them. */
