@@ -42,11 +42,20 @@ _PACE_STEP = 200  # PostgreSQL's default, which these are for
 _VACUUM_LIMIT = "1h"
 
 
+def write_soon(cursor: Any, transaction_only: bool = True) -> None:
+    """Hand each 256 kB that this connection writes to the disk at once: the cache can let
+    go of a page only when it is there. For background work that changes a lot. Not every
+    system can do this (Windows), and there the most allowed is 0."""
+    cursor.execute("SELECT set_config('backend_flush_after', least(256, max_val::int * 8)::text || 'kB', %s) "
+                   "FROM pg_settings WHERE name = 'backend_flush_after'", (transaction_only,))
+
+
 def analyze_timeouts(cursor: Any) -> None:
     """Statistics may scan a large database, but must not wait indefinitely."""
     if isinstance(cursor, psycopg2.extensions.cursor):
         cursor.execute(f"SET LOCAL vacuum_cost_delay = '{_ANALYZE_PACE}'")
         cursor.execute(f"SET LOCAL vacuum_cost_limit = {_PACE_STEP}")
+        write_soon(cursor)
         cursor.execute("SET LOCAL statement_timeout = '5min'")
         cursor.execute("SET LOCAL lock_timeout = '30s'")
 
@@ -63,21 +72,23 @@ def vacuum_timeouts(cursor: Any) -> Iterator[None]:
         return
     cursor.execute("SELECT current_setting('statement_timeout') AS statement, "
                    "current_setting('lock_timeout') AS lock, current_setting('vacuum_cost_delay') AS pace, "
-                   "current_setting('vacuum_cost_limit') AS step")
+                   "current_setting('vacuum_cost_limit') AS step, current_setting('backend_flush_after') AS flush")
     row = cursor.fetchone()
-    previous = (row["statement"], row["lock"], row["pace"], row["step"]) if isinstance(row, Mapping) else tuple(row)
+    previous = tuple(row.values()) if isinstance(row, Mapping) else tuple(row)
     try:
         cursor.execute(f"SET statement_timeout = '{_VACUUM_LIMIT}'")
         cursor.execute("SET lock_timeout = '30s'")
         cursor.execute(f"SET vacuum_cost_delay = '{_VACUUM_PACE}'")
         cursor.execute(f"SET vacuum_cost_limit = {_PACE_STEP}")
+        write_soon(cursor, transaction_only=False)
         yield
     finally:
         try:
             cursor.execute("SELECT set_config('statement_timeout', %s, false), "
                            "set_config('lock_timeout', %s, false), "
                            "set_config('vacuum_cost_delay', %s, false), "
-                           "set_config('vacuum_cost_limit', %s, false)", previous)
+                           "set_config('vacuum_cost_limit', %s, false), "
+                           "set_config('backend_flush_after', %s, false)", previous)
         except Exception:
             cursor.connection.close()
             raise

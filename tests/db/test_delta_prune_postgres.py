@@ -261,6 +261,17 @@ def vacuumed(pg, monkeypatch):
         drop()
 
 
+def test_what_a_retention_batch_changes_goes_to_the_disk_soon(pg):
+    with pg[0]() as conn:
+        cur = conn.cursor()
+        for expected in ("256kB", "0"):  # for its transaction only
+            if expected != "0":
+                retention.set_timeout(cur)
+            cur.execute("SELECT current_setting('backend_flush_after') AS flush")
+            assert cur.fetchone()["flush"] == expected
+            conn.commit()
+
+
 def test_a_table_over_its_time_limit_costs_no_other_table_its_turn(vacuumed):
     large, small, run = vacuumed
 
@@ -305,7 +316,8 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
             return cur.fetchone()["analyze_count"]
 
     def pace(cur):
-        cur.execute("SELECT current_setting('vacuum_cost_delay') AS pace, current_setting('vacuum_cost_limit') AS step")
+        cur.execute("SELECT current_setting('vacuum_cost_delay') AS pace, current_setting('vacuum_cost_limit') AS step, "
+                    "current_setting('backend_flush_after') AS flush")
         return tuple(cur.fetchone().values())
 
     sampled, paces = samplings(), []
@@ -322,7 +334,7 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
     vacuum_connection.cursor_factory = Cursor
     def analyze_timeouts(cur):
         sql_timeouts.analyze_timeouts(cur)
-        assert pace(cur) == ("2ms", "200")
+        assert pace(cur) == ("2ms", "200", "256kB")
         analyzed.append(cur)
 
     analyzed = []
@@ -353,7 +365,7 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
         result = database.run_database_maintenance(skip_vacuum=streaming)
         assert result["vacuum"] == "ok"
         assert returned == [False]
-        assert analyzed and set(paces) == {("5ms", "200")}
+        assert analyzed and set(paces) == {("5ms", "200", "256kB")}
         vacuum = next(q for q in queries if q.startswith("VACUUM") and "fluid_session_events" in q)
         assert "TRUNCATE FALSE" in vacuum and "SKIP_LOCKED" in vacuum and "PARALLEL 0" in vacuum
         assert samplings() == sampled + 1  # reading the tables twice for it costs about 1 GB
@@ -417,7 +429,8 @@ def test_vacuum_failure_never_uses_released_analyze_cursor(pg, cluster, monkeypa
         1, 1, reserved=0, host="127.0.0.1", port=cluster["port"], user=cluster["user"],
         password=cluster["password"], dbname=cluster["database"],
         connection_factory=FaultConnection, cursor_factory=FaultCursor,  # an install with a pace of its own
-        options="-c statement_timeout=30s -c lock_timeout=30s -c vacuum_cost_delay=1ms -c vacuum_cost_limit=50",
+        options="-c statement_timeout=30s -c lock_timeout=30s -c vacuum_cost_delay=1ms -c vacuum_cost_limit=50 "
+                "-c backend_flush_after=64kB",
     )
 
     def vacuum_checkout():
@@ -451,9 +464,10 @@ def test_vacuum_failure_never_uses_released_analyze_cursor(pg, cluster, monkeypa
                         "current_setting('lock_timeout') AS lock, "
                         "current_setting('vacuum_cost_delay') AS pace, "
                         "current_setting('vacuum_cost_limit') AS step, "
+                        "current_setting('backend_flush_after') AS flush, "
                         "current_setting('max_parallel_maintenance_workers') AS workers")
             assert cur.fetchone() == {"statement": "30s", "lock": "30s", "pace": "1ms", "step": "50",
-                                      "workers": "2"}
+                                      "flush": "64kB", "workers": "2"}
             conn.rollback()
     finally:
         state["armed"] = False

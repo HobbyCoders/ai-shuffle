@@ -3,6 +3,7 @@
 import psycopg2.extensions
 
 from app.db.base import get_db
+from app.db.sql_timeouts import write_soon
 
 BATCH_SIZE = 5000
 
@@ -41,6 +42,7 @@ def set_timeout(cursor):
     """The shim has no SET; real PostgreSQL transactions always get a deadline."""
     if isinstance(cursor, psycopg2.extensions.cursor):
         cursor.execute("SET LOCAL statement_timeout = '30s'")
+        write_soon(cursor)  # packing changes some GB in one pass
 
 
 def mutate_batches(table, where, params=(), *, keys=("id",), update=None,
