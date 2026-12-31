@@ -721,7 +721,7 @@ def test_leaving_the_network_waits_for_a_move_of_versions(pair, moving, whole):
     """``leave_network`` clears ``sync_records`` once more afterwards, so what
     ``forget_versions`` promises is checked by itself too."""
     a, _ = pair
-    cutoff, done = "2026-12-01T00:00:00+00:00", threading.Event()
+    cutoff, done = cases.cutoff(), threading.Event()
     if moving == "unpack":
         pack(a)
     else:

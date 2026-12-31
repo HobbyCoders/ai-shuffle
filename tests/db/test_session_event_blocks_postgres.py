@@ -554,7 +554,7 @@ elif {when!r} == "before the move":
     store.make_block = kill
 else:
     event_blocks.Pace.rest = kill
-store.pack_chat({chat!r}, "2026-12-01T00:00:00+00:00", event_blocks.Pace(), dict.fromkeys(
+store.pack_chat({chat!r}, {cutoff!r}, event_blocks.Pace(), dict.fromkeys(
     ("sessions", "blocks", "rows", "bytes_before", "bytes_after", "failed"), 0))
 """
 
@@ -563,7 +563,8 @@ store.pack_chat({chat!r}, "2026-12-01T00:00:00+00:00", event_blocks.Pace(), dict
 @pytest.mark.parametrize("when", ["before the move", "before commit", "between two blocks"])
 def test_a_killed_process_leaves_a_chat_that_reads_the_same(when):
     before = cases.snapshot()
-    killed = subprocess.run([sys.executable, "-c", KILLED.format(when=when, chat=CHAT)], cwd=ROOT, timeout=60,
+    script = KILLED.format(when=when, chat=CHAT, cutoff=cases.cutoff())
+    killed = subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=60,
                             env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "fluid")])},
                             capture_output=True, text=True, check=False)
     assert killed.returncode == -signal.SIGKILL, killed.stderr
@@ -632,7 +633,7 @@ def test_a_reader_whose_block_is_unpacked_between_its_statements_starts_again(mo
 @pytest.mark.parametrize("moving", ["pack", "unpack"])
 def test_a_mirror_delete_without_the_counter_lock_waits_and_leaves_nothing(moving):
     done = threading.Event()
-    cutoff = "2026-12-01T00:00:00+00:00"
+    cutoff = cases.cutoff()
     if moving == "unpack":
         cases.pack()
 
@@ -659,7 +660,7 @@ def test_a_mirror_delete_without_the_counter_lock_waits_and_leaves_nothing(movin
 
 
 def test_two_packers_do_not_pack_twice():
-    cutoff = "2026-12-01T00:00:00+00:00"
+    cutoff = cases.cutoff()
     with base.get_db() as conn:
         found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
     made = store.make_block(found)
