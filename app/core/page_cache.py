@@ -226,6 +226,9 @@ class FileCacheCeiling:
         self._given_back = self._cost = 0
         self._left = 0  # of the database, after the last pass
         self._helped = True  # whether that pass gave a good part back, or found more that may go
+        # How often growth may still end a rest early. After a pass that helped: once for
+        # the end of what was read, and once for what is read next.
+        self._early = 2
         self._lowest = math.inf  # of the container's cache since the last pass
         self._wait = INTERVAL_SECONDS
 
@@ -257,14 +260,15 @@ class FileCacheCeiling:
         self._lowest = min(self._lowest, cache)
         grown = cache - self._lowest  # all of it may be the database's
         early = (grown >= self._ceiling // 4 or self._left + grown > self._limit * 17 // 16) and (
-            self._helped or now >= self._soonest)
+            self._early > 0 or now >= self._soonest)
         if (cache <= self._ceiling and self._pass is None) or (now < self._next_pass and not early):
             return False
+        hurried = now < min(self._next_pass, self._soonest)
         self._pass, began = self._pass or self._look_and_give_back(), time.monotonic()
         done = _go_on(self._pass, stop)
         rest = min(max(RETRY_SECONDS, 10 * (time.monotonic() - began)), INTERVAL_SECONDS)
         if done:
-            self._pass = None
+            self._pass, self._early = None, 2 if self._helped else self._early - hurried
         memory, now = self._memory(), self._clock()
         self._lowest = cache if memory is None else memory[0]
         self._soonest = now + rest

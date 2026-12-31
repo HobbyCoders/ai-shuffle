@@ -299,7 +299,8 @@ def test_a_slow_look_rests_longer(world: World, monkeypatch: pytest.MonkeyPatch)
     clock = itertools.count(step=0.5)  # a look without cachestat, or on a slow disk
     monkeypatch.setattr(page_cache, "PASS_SECONDS", 1000)
     monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
-    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // INTERVAL_SECONDS + 1
+    # And at the start, the two that growth may bring about at once.
+    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // INTERVAL_SECONDS + 2
 
 
 def test_what_is_being_written_counts_and_goes_soon_after(world: World) -> None:
@@ -472,9 +473,28 @@ def test_a_trickle_to_give_back_does_not_make_for_one_slow_look_after_the_other(
         world.file(f"new-{second:03}", 1)
         looks += _looks(world)
         world.cached.update(dict.fromkeys(hot, 32 * MB))
-    # Per 15 seconds: one that gives back what may go of the hot ones, the one that follows
-    # it, and one after that one's rest.
-    assert 1 <= looks <= 3 * 300 // INTERVAL_SECONDS
+    # Per 15 seconds: one that gives back what may go of the hot ones, the two that may follow
+    # it at once, and one after their rest.
+    assert 1 <= looks <= 4 * 300 // INTERVAL_SECONDS
+
+
+def test_a_scan_that_goes_on_after_a_small_rest_of_it_went_is_still_noticed(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _hot_at_the_floor(world, 16)
+    clock = itertools.count(step=0.05)  # a look takes a second or more, and so the rest ten
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
+    world.file("scan", 300)
+    assert "scan" in world.step(1)
+    world.file("tail", 1)
+    world.others += 100 * MB
+    assert world.step(1) == ["tail"]
+    totals = []
+    for second in range(8):
+        world.file(f"more-{second}", 100)
+        world.step(1)
+        totals.append(world.total())
+    assert max(totals) <= page_cache.FLOOR_BYTES + 100 * MB
 
 
 def _known_in_use(world: World) -> list[str]:
