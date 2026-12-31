@@ -30,6 +30,7 @@ class World:
         self.root, self.now = root, 0.0
         self.others = 10_000 * MB  # builds, node_modules, ...
         self.cache = lambda: self.others + self.total()
+        self.processes = 500 * MB  # and everything else that is not file cache
         self.cached: dict[str, int] = {}
         self.dirty: dict[str, int] = {}
         self.kept = 0  # of each piece, what the kernel does not let go of
@@ -59,10 +60,14 @@ class World:
         monkeypatch.setattr(page_cache.os, "open", opening)
         monkeypatch.setattr(page_cache.os, "close", closing)
         monkeypatch.setattr(page_cache.os, "posix_fadvise", advise)
-        self.bound = FileCacheCeiling([root], ceiling=CEILING, cache=lambda: self.cache(),
+        self.bound = FileCacheCeiling([root], ceiling=CEILING, memory=self.memory,
                                       clock=lambda: self.now, report=self.lines.append)
         self.bound._measure = lambda fd, offset, length: (
             self.cached.get(names[fd], 0), self.dirty.get(names[fd], 0))
+
+    def memory(self) -> tuple[int, int] | None:
+        cache = self.cache()
+        return None if cache is None else (cache, self.processes)
 
     def file(self, name: str, cached_mb: int) -> Path:
         path = self.root / name
@@ -221,7 +226,7 @@ def test_a_set_too_large_to_visit_in_an_hour_stays_known_to_be_in_use(world: Wor
 
 
 def _looks(world: World) -> bool:
-    """One second later: whether that made it a pass."""
+    """One second later: whether that made for a pass."""
     world.opened.clear()
     world.step(1)
     return bool(world.opened)
@@ -273,13 +278,78 @@ def test_a_scan_does_not_multiply_what_is_read_again(world: World) -> None:
     assert sum(read) <= (60 // 15 + 1) * 64 * MB
 
 
+@pytest.mark.parametrize("pieces, seconds", [(100, page_cache.RETRY_SECONDS), (45, INTERVAL_SECONDS)],
+                         ids=["above-the-bound", "below-it"])
 @pytest.mark.parametrize("why", ["being-written", "kept-by-the-kernel"])
-def test_does_not_look_all_the_time_when_nothing_can_be_given_back(world: World, why: str) -> None:
-    for index in range(100):
+def test_does_not_look_all_the_time_when_nothing_can_be_given_back(
+    world: World, why: str, pieces: int, seconds: float,
+) -> None:
+    for index in range(pieces):
         name = world.file(f"piece-{index:03}", 32).name
         world.dirty[name] = 32 * MB if why == "being-written" else 0
     world.kept = 32 * MB
+    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // seconds
+
+
+def test_a_slow_look_rests_longer(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    for index in range(100):
+        world.file(f"piece-{index:03}", 32)
+    world.kept = 32 * MB
+    clock = itertools.count(step=0.5)  # a look without cachestat, or on a slow disk
+    monkeypatch.setattr(page_cache, "PASS_SECONDS", 1000)
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
     assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // INTERVAL_SECONDS
+
+
+def test_what_is_being_written_counts_and_goes_soon_after(world: World) -> None:
+    """VACUUM reads and writes one large index after the other."""
+    for index in range(30):
+        world.file(f"written-{index:02}", 100)
+        world.dirty[f"written-{index:02}"] = 20 * MB
+    for index in range(14):
+        world.file(f"read-{index:02}", 100)
+    assert len(world.step()) == 10  # not the 5 that would do if only these counted
+    assert len(world.step(1)) == 4
+    assert world.step(1) == []
+    world.dirty.clear()  # on disk now
+    given = world.step(1) + world.step(1)
+    assert len(given) >= 10 and world.total() <= 2000 * MB
+
+
+def test_the_bound_leaves_the_others_their_memory(world: World) -> None:
+    for index in range(60):
+        world.file(f"piece-{index:02}", 32)
+    for _ in range(100):  # all of it in constant use: it stands at the bound
+        world.step()
+        _read_all_again(world)
+    world.step()
+    assert CEILING * 1.4 <= world.total() <= CEILING * 1.5
+    world.processes = 1900 * MB  # 25 agents start
+    world.step(page_cache.RETRY_SECONDS)
+    assert world.total() + world.processes <= page_cache.TOTAL_BYTES
+    assert world.total() >= page_cache.TOTAL_BYTES - 1900 * MB - 64 * MB  # and no more than that
+    world.processes = 5500 * MB
+    world.step(page_cache.RETRY_SECONDS)
+    assert page_cache.FLOOR_BYTES - 64 * MB <= world.total() <= page_cache.FLOOR_BYTES
+    world.processes = 500 * MB
+    for _ in range(4 * 6):
+        world.step()
+        _read_some_again(world, 100, 0)
+    assert world.total() >= CEILING * 1.4
+
+
+def test_bursts_do_not_empty_and_fill_the_cache_in_turn(world: World) -> None:
+    for index in range(60):
+        world.file(f"piece-{index:02}", 32)
+    read, place = 0, 0
+    for second in range(20 * 60):
+        world.processes = (2000 if second % 60 < 20 else 500) * MB  # agents for 20 seconds, every minute
+        world.step(1)
+        before = world.total()  # and what was given up is read again as soon as there is room
+        place = _read_some_again(world, (world.bound._limit - before) // MB - 32, place)
+        read += world.total() - before
+    # The budget once for what the bursts take, and once for the passes that would come anyway.
+    assert read <= 1500 * MB + 20 * 60 / INTERVAL_SECONDS * 2 * page_cache.READ_AGAIN_BYTES
 
 
 def _known_in_use(world: World) -> list[str]:
@@ -455,7 +525,7 @@ def test_survives_its_errors_and_reports_the_first_in_a_row(world: World) -> Non
 def test_stops_in_the_middle_of_a_wait(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(page_cache, "WATCH_SECONDS", 3600)
     stopping = threading.Event()
-    thread = FileCacheCeiling([tmp_path], cache=lambda: 0).hold(stopping, pytest.fail)
+    thread = FileCacheCeiling([tmp_path], memory=lambda: (0, 0)).hold(stopping, pytest.fail)
     stopping.set()
     thread.join(10)
     assert not thread.is_alive()
@@ -699,21 +769,23 @@ def test_a_folder_of_another_account_or_none_is_skipped(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("own, present, expected", [
-    ("0::/\n", True, 4249),
-    ("0::/system.slice/docker-1.scope\n", True, 4249),  # the host's cgroup namespace
+    ("0::/\n", True, (4249, 751)),
+    ("0::/system.slice/docker-1.scope\n", True, (4249, 751)),  # the host's cgroup namespace
     ("0::/\n", False, None),  # the machine's own root group: no container
     ("12:memory:/docker/1\n11:cpu:/docker/1\n0::/docker/1\n", True, None),  # cgroup v1
 ], ids=["container", "host-namespace", "no-container", "v1"])
-def test_reads_the_containers_file_cache(tmp_path: Path, own: str, present: bool, expected: int | None) -> None:
+def test_reads_the_containers_memory(
+    tmp_path: Path, own: str, present: bool, expected: tuple[int, int] | None,
+) -> None:
     group = tmp_path / "cgroup" / own.strip().rpartition("::/")[2]
     group.mkdir(parents=True)
     (group / "memory.stat").write_text("anon 1\nactive_file 4242\ninactive_file 7\n")
     if present:
-        (group / "memory.current").write_text("9\n")
+        (group / "memory.current").write_text("5000\n")
     record = tmp_path / "self"
     record.write_text(own)
-    assert page_cache.file_cache_bytes(tmp_path / "cgroup", record) == expected
-    assert page_cache.file_cache_bytes(tmp_path / "nowhere", record) is None
+    assert page_cache.container_memory(tmp_path / "cgroup", record) == expected
+    assert page_cache.container_memory(tmp_path / "nowhere", record) is None
 
 
 def _cached(bound: FileCacheCeiling, path: Path) -> int:
@@ -730,7 +802,7 @@ def test_the_kernel_really_lets_go_and_the_data_stays(tmp_path: Path, measure: s
         os.fsync(stream.fileno())
         stream.read()
     modified = path.stat().st_mtime_ns
-    bound = FileCacheCeiling([tmp_path], ceiling=MB, cache=lambda: 10 * MB, clock=lambda: 0.0)
+    bound = FileCacheCeiling([tmp_path], ceiling=MB, memory=lambda: (10 * MB, 0), clock=lambda: 0.0)
     if measure == "mincore":
         bound._measure = page_cache._mincore
     if _cached(bound, path) < 8 * MB:
@@ -768,7 +840,7 @@ def test_forgets_what_the_kernel_evicted_itself(tmp_path: Path) -> None:
         libc.munmap(address, size)
         if left or not entries:
             pytest.skip("this kernel or filesystem does not evict on request")
-        bound = FileCacheCeiling([tmp_path], cache=lambda: None)
+        bound = FileCacheCeiling([tmp_path], memory=lambda: None)
         assert _cached(bound, path) == 0
         assert pages(stream.fileno()) == (0, 0)
 
@@ -776,7 +848,7 @@ def test_forgets_what_the_kernel_evicted_itself(tmp_path: Path) -> None:
 def test_a_kernel_without_cachestat_falls_back_to_mincore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "segment").write_bytes(b"x" * 4 * MB)
     monkeypatch.setattr(page_cache, "_SYS_CACHESTAT", 100_000)
-    bound = FileCacheCeiling([tmp_path], cache=lambda: None)
+    bound = FileCacheCeiling([tmp_path], memory=lambda: None)
     assert _cached(bound, tmp_path / "segment") == 4 * MB
     assert bound._measure is page_cache._mincore
 

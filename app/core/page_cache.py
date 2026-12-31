@@ -11,8 +11,9 @@ Two parts, both started with the app and needing nobody:
 
 * :class:`Transcripts` gives a Claude CLI transcript's pages back once nobody writes
   to it any more. Nothing reads them again until that chat is resumed.
-* :class:`FileCacheCeiling` keeps PostgreSQL's files at about CEILING_BYTES, in small
-  steps every few seconds: no slow climb and no big clear.
+* :class:`FileCacheCeiling` keeps PostgreSQL's files at about CEILING_BYTES, and at less
+  while the rest of the container needs the memory, in small steps every few seconds:
+  no slow climb and no big clear.
 
 Both open files read-only and call posix_fadvise(POSIX_FADV_DONTNEED). No content
 changes; a page needed again is read from the disk again. For pages not on disk yet
@@ -44,9 +45,16 @@ logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 15.0
 CEILING_BYTES = 1024**3
+# What the container is to stay below is 3 GB. Some more is read before a pass follows.
+TOTAL_BYTES = 3 * 1024**3 - 256 * 1024**2
+# The bound, 1.5 times the ceiling, never falls below this, whatever the rest needs.
+FLOOR_BYTES = 512 * 1024**2
 # A large scan reads several GB before the next pass is due: maintenance does after
 # every start. So this often, the container's own count tells whether a pass comes early.
 WATCH_SECONDS = 1.0
+# Above the bound it looks again this soon: what was just written can go once it is on
+# disk. A slow look rests ten times as long as it took, up to INTERVAL_SECONDS.
+RETRY_SECONDS = 2.0
 # What one pass may take. It goes on where it stopped at the next one.
 PASS_SECONDS = 3.0
 PASS_BYTES = 1024**3
@@ -54,7 +62,8 @@ PASS_BYTES = 1024**3
 # given back, and so probably will be once more. This bounds repeated reading on any
 # disk. A worker that keeps reading more than that may stand above the ceiling, by up
 # to half of it: what is over that goes at any cost.
-# Per INTERVAL_SECONDS, however many passes there are in it.
+# Per INTERVAL_SECONDS, however many passes there are in it. A bound that fell comes
+# back at the same pace.
 READ_AGAIN_BYTES = 64 * 1024**2
 # How long to wait for what was given back to be read again.
 _REMEMBER_SECONDS = 3600.0
@@ -77,18 +86,19 @@ _CGROUP = Path("/sys/fs/cgroup")
 _PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
 
-def file_cache_bytes(root: Path = _CGROUP, own: Path = Path("/proc/self/cgroup")) -> int | None:
-    """The container's file cache, or None: cgroup v1, no container, not readable."""
+def container_memory(root: Path = _CGROUP, own: Path = Path("/proc/self/cgroup")) -> tuple[int, int] | None:
+    """(file cache, everything else) of the container, or None: cgroup v1, no container,
+    not readable."""
     try:
         line = own.read_text().strip()
         if not line.startswith("0::/") or "\n" in line:
             return None
         directory = root / line[len("0::/"):]
         # The machine's own root group has no memory.current: that is not a container.
-        if not (directory / "memory.current").is_file():
-            return None
+        used = int((directory / "memory.current").read_text())
         fields = dict(entry.split() for entry in (directory / "memory.stat").read_text().splitlines())
-        return int(fields["active_file"]) + int(fields["inactive_file"])
+        cache = int(fields["active_file"]) + int(fields["inactive_file"])
+        return cache, max(0, used - cache)
     except (OSError, ValueError, KeyError):
         return None
 
@@ -196,20 +206,22 @@ class _Piece:
 
 
 class FileCacheCeiling:
-    """A pass every 15 seconds, and one after the other while the cache is above 1.5
-    times the ceiling. Keep the instance: it remembers what came back."""
+    """A pass every 15 seconds, and one after the other while the cache is above its
+    bound, 1.5 times the ceiling. Keep the instance: it remembers what came back."""
 
     def __init__(self, folders: list[Path], *, ceiling: int = CEILING_BYTES,
-                 cache: Callable[[], int | None] = file_cache_bytes,
+                 memory: Callable[[], tuple[int, int] | None] = container_memory,
                  clock: Callable[[], float] = time.monotonic,
                  report: Callable[[str], None] = logger.info) -> None:
-        self._folders, self._ceiling, self._limit = folders, ceiling, ceiling * 3 // 2
-        self._cache, self._clock, self._report = cache, clock, report
+        self._folders, self._ceiling = folders, ceiling
+        self._limit = self._most = ceiling * 3 // 2
+        self._memory, self._clock, self._report = memory, clock, report
         self._measure = _cachestat
         self._pieces: dict[tuple[str, int], _Piece] = {}
         self._pass: Iterator[None] | None = None
-        self._next_pass = self._next_report = self._cost_since = clock()
+        self._next_pass = self._soonest = self._next_report = self._cost_since = self._followed = clock()
         self._given_back = self._cost = 0
+        self._left = 0  # of the database, after the last pass
         self._lowest = math.inf  # of the container's cache since the last pass
         self._wait = INTERVAL_SECONDS
 
@@ -233,20 +245,36 @@ class FileCacheCeiling:
     def run_once(self, stop: Callable[[], bool] = lambda: False) -> bool:
         """A pass, or the next part of one, if it is time. Blocking file work.
         True when the next pass should follow at once."""
-        cache = self._cache() if sys.platform.startswith("linux") else None
-        if cache is None:
+        memory = self._memory() if sys.platform.startswith("linux") else None
+        if memory is None:
             return False
+        cache, now = memory[0], self._clock()
+        self._follow(memory[1], now)
         self._lowest = min(self._lowest, cache)
+        grown = cache - self._lowest  # all of it may be the database's
+        above = self._left + grown > self._limit * 17 // 16
         if (cache <= self._ceiling and self._pass is None) or (
-                self._clock() < self._next_pass and cache - self._lowest < self._ceiling // 4):
+                now < self._next_pass and grown < self._ceiling // 4 and not (above and now >= self._soonest)):
             return False
-        self._pass = self._pass or self._look_and_give_back()
-        wait, at_once = min(self._wait, INTERVAL_SECONDS), False
-        if _go_on(self._pass, stop):
-            self._pass, wait, at_once = None, self._wait, self._wait == 0
-        after = self._cache()
-        self._next_pass, self._lowest = self._clock() + wait, cache if after is None else after
-        return at_once
+        self._pass, began = self._pass or self._look_and_give_back(), time.monotonic()
+        done = _go_on(self._pass, stop)
+        rest = min(max(RETRY_SECONDS, 10 * (time.monotonic() - began)), INTERVAL_SECONDS)
+        if done:
+            self._pass = None
+        memory, now = self._memory(), self._clock()
+        self._lowest = cache if memory is None else memory[0]
+        self._soonest = now + rest
+        self._next_pass = now + (self._wait if done else min(self._wait, INTERVAL_SECONDS))
+        return done and self._wait == 0
+
+    def _follow(self, others: int, now: float) -> None:
+        """The bound is what the rest of the container leaves of TOTAL_BYTES. It falls at
+        once and comes back slowly, so that bursts do not empty and fill the cache in turn."""
+        back = self._limit + int(READ_AGAIN_BYTES * (now - self._followed) / INTERVAL_SECONDS)
+        limit = min(max(TOTAL_BYTES - others, FLOOR_BYTES), self._most, back)
+        self._followed = now
+        if limit != self._limit:
+            self._limit, self._ceiling = limit, limit * 2 // 3
 
     def _look_and_give_back(self) -> Iterator[None]:
         seen: dict[tuple[str, int], tuple[int, int]] = {}
@@ -257,7 +285,8 @@ class FileCacheCeiling:
         now, looked = self._clock(), -math.inf
         self._compare(seen, now)
         pieces, freed, in_use = self._pieces, 0, False
-        total = sum(piece.clean for piece in pieces.values())
+        # With what cannot go yet, as it is being written: it is memory too.
+        total = sum(piece.cached for piece in pieces.values())
         # A little below the ceiling, so that small steps follow and not one every pass.
         step = self._ceiling // 16
         # First what costs the least reading for the memory it frees, and of that what
@@ -281,7 +310,7 @@ class FileCacheCeiling:
             if given := self._drop(key, now):
                 freed, self._cost = freed + given, self._cost + piece.again
             yield
-        left = total - freed
+        left = self._left = total - freed
         # At once while that helps: not when what is left is in use or being written.
         self._wait = (0 if left > self._limit and freed >= step and not in_use
                       else _QUIET_SECONDS if total < self._ceiling // 2 else INTERVAL_SECONDS)
@@ -293,7 +322,7 @@ class FileCacheCeiling:
         current: dict[tuple[str, int], tuple[int, int]] = {}
         for path in dict.fromkeys(path for path, _ in seen):
             self._look_at(path, current)
-        return sum(min(clean, current.get(key, (0, 0))[1]) for key, (_, clean) in seen.items())
+        return sum(min(cached, current.get(key, (0, 0))[0]) for key, (cached, _) in seen.items())
 
     def _look_at(self, path: str, seen: dict[tuple[str, int], tuple[int, int]]) -> None:
         # PostgreSQL may remove or shorten a file at any moment.
