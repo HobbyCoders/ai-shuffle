@@ -34,6 +34,7 @@ import logging
 import math
 import os
 import re
+import signal
 import stat
 import sys
 import threading
@@ -46,25 +47,29 @@ logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 15.0
 CEILING_BYTES = 1024**3
-# What the container is to stay below is 3 GB. Some more is read before a pass follows
-# and while it works: 200 MB a second when 25 agents start.
-TOTAL_BYTES = 3 * 1024**3 - 384 * 1024**2
+# What the container is to stay below. The bound aims lower, as some more is read before
+# a pass follows and while it works: 200 MB a second when 25 agents start.
+MOST_BYTES = 3 * 1024**3
+TOTAL_BYTES = MOST_BYTES - 384 * 1024**2
 # The bound, 1.5 times the ceiling, never falls below this, whatever the rest needs.
 FLOOR_BYTES = 512 * 1024**2
 # A large scan reads several GB before the next pass is due: maintenance does after
 # every start. So this often, the container's own count tells whether a pass comes early.
 WATCH_SECONDS = 0.5
-# Above the bound it looks again this soon: what was just written can go once it is on
-# disk. A slow look rests ten times as long as it took, up to INTERVAL_SECONDS. Neither
-# holds back a pass after one that helped.
+# But it looks early in vain for a tenth of the time only, and where a look is quick
+# every 2 seconds: what was just written can go once it is on disk. What it does not use of
+# that it saves, up to these seconds, and a pass that helped fills this up. So a scan that
+# goes on after some looks in vain is noticed still.
 RETRY_SECONDS = 2.0
+_SAVED_SECONDS = 3.0
 # What one pass may take. It goes on where it stopped at the next one.
 PASS_SECONDS = 3.0
 PASS_BYTES = 1024**3
 # And what it may cost the disk: bytes that were read again after they were last
 # given back, and so probably will be once more. This bounds repeated reading on any
 # disk. A worker that keeps reading more than that may stand above the ceiling, by up
-# to half of it. Above that, the bound, it may cost more, but not any price.
+# to half of it. Above that, the bound, it may cost more; and any price from halfway to
+# MOST_BYTES on, but only where that can keep the container below it.
 # Per INTERVAL_SECONDS, however many passes there are in it. A bound that fell comes
 # back at the pace of the first one.
 READ_AGAIN_BYTES = 64 * 1024**2
@@ -223,13 +228,13 @@ class FileCacheCeiling:
         self._measure = _cachestat
         self._pieces: dict[tuple[str, int], _Piece] = {}
         self._pass: Iterator[None] | None = None
-        self._next_pass = self._soonest = self._next_report = self._cost_since = self._followed = clock()
+        self._next_pass = self._next_report = self._cost_since = self._followed = clock()
         self._given_back = self._cost = 0
+        self._others = 0  # what the rest of the container needs
         self._left = 0  # of the database, after the last pass
         self._helped = True  # whether that pass gave a good part back, or found more that may go
-        # How often growth may still end a rest early. After a pass that helped: once for
-        # the end of what was read, and once for what is read next.
-        self._early = 2
+        self._saved = _SAVED_SECONDS  # for looking early in vain
+        self._spent = 0.0  # on the pass under way; in vain or not, its end will tell
         self._lowest = math.inf  # of the container's cache since the last pass
         self._wait = INTERVAL_SECONDS
 
@@ -257,22 +262,23 @@ class FileCacheCeiling:
         if memory is None:
             return False
         cache, now = memory[0], self._clock()
-        self._follow(memory[1], now)
+        self._saved = min(self._saved + (now - self._followed) / 10, _SAVED_SECONDS)
+        self._others = memory[1]
+        self._follow(self._others, now)
         self._lowest = min(self._lowest, cache)
         grown = cache - self._lowest  # all of it may be the database's
-        early = (grown >= self._ceiling // 4 or self._left + grown > self._limit * 17 // 16) and (
-            self._early > 0 or now >= self._soonest)
+        early = self._saved > self._spent and (
+            grown >= self._ceiling // 4 or self._left + grown > self._limit * 17 // 16)
         if (cache <= self._ceiling and self._pass is None) or (now < self._next_pass and not early):
             return False
-        hurried = now < min(self._next_pass, self._soonest)
         self._pass, began = self._pass or self._look_and_give_back(), time.monotonic()
         done = _go_on(self._pass, stop)
-        rest = min(max(RETRY_SECONDS, 10 * (time.monotonic() - began)), INTERVAL_SECONDS)
+        self._spent += max(time.monotonic() - began, RETRY_SECONDS / 10)
         if done:
-            self._pass, self._early = None, 2 if self._helped else self._early - hurried
+            self._saved = _SAVED_SECONDS if self._helped else self._saved - self._spent
+            self._pass, self._spent = None, 0.0
         memory, now = self._memory(), self._clock()
         self._lowest = cache if memory is None else memory[0]
-        self._soonest = now + rest
         self._next_pass = now + (self._wait if done else min(self._wait, INTERVAL_SECONDS))
         return done and self._wait == 0
 
@@ -315,8 +321,7 @@ class FileCacheCeiling:
             wanted = min(total - self._ceiling + step, PASS_BYTES) if total > self._ceiling else 0
             if now - self._cost_since >= INTERVAL_SECONDS:
                 self._cost, self._cost_since = 0, now
-            above = sum(todo.values()) > self._limit
-            if piece.again and self._cost + piece.again > (READ_AGAIN_ABOVE_BYTES if above else READ_AGAIN_BYTES):
+            if piece.again and self._cost + piece.again > self._price(sum(todo.values()), total - freed):
                 in_use = True
                 break
             if freed >= wanted or freed + piece.cached > PASS_BYTES:
@@ -331,6 +336,13 @@ class FileCacheCeiling:
         self._wait = (0 if sum(todo.values()) > self._limit and freed >= step and not in_use
                       else _QUIET_SECONDS if total < self._ceiling // 2 else INTERVAL_SECONDS)
         self._note(freed, left, left > self._ceiling and in_use, now)
+
+    def _price(self, may_go: int, cached: int) -> float:
+        """What giving back may cost the disk now, in bytes read again."""
+        if may_go <= self._limit:
+            return READ_AGAIN_BYTES
+        near = self._others + cached > (TOTAL_BYTES + MOST_BYTES) // 2
+        return math.inf if near and self._others + self._limit < MOST_BYTES else READ_AGAIN_ABOVE_BYTES
 
     def _still_there(self, seen: dict[tuple[str, int], tuple[int, int]]) -> dict[tuple[str, int], tuple[int, int]]:
         """What is left of what the look found. Only the files that had something cached, so
@@ -414,6 +426,8 @@ def _main() -> None:
 
     FileCacheCeiling([Path(folder) for folder in sys.argv[1:]], report=say).hold(
         threading.Event(), lambda error: say(f"[FileCache] nothing could be given back this time: {error!r}"))
+    # What stops the app stops its whole group. Going first would look like a failure.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     while os.read(0, 4096):
         pass
     os._exit(0)  # not a moment longer for a pass that is under way

@@ -294,7 +294,8 @@ def test_does_not_look_all_the_time_when_nothing_can_be_given_back(
         name = world.file(f"piece-{index:03}", 32).name
         world.dirty[name] = 32 * MB if why == "being-written" else 0
     world.kept = 32 * MB
-    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // seconds + 1
+    saved = 3.0 / (page_cache.RETRY_SECONDS / 10)  # as many quick looks at the start
+    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // seconds + saved + 1
 
 
 def test_a_slow_look_rests_longer(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -459,11 +460,14 @@ def test_growth_that_is_not_the_databases_is_looked_into_at_the_slow_pace(
     peak = 0
     for index in range(60):
         world.file(f"scan-{index:02}", 100)
-        world.step(1)
+        for name in world.step(1):  # files of a sort: gone afterwards, so that a look stays as quick
+            (world.root / name).unlink()
+            del world.cached[name]
         peak = max(peak, world.total())
     for _ in range(15):
         world.step(1)
-    assert world.total() <= page_cache.FLOOR_BYTES and peak <= 320 * MB + 15 * 100 * MB
+    # At the next regular pass at the latest.
+    assert world.total() <= page_cache.FLOOR_BYTES and peak <= 320 * MB + (INTERVAL_SECONDS + 2) * 100 * MB
 
 
 def test_a_trickle_to_give_back_does_not_make_for_one_slow_look_after_the_other(
@@ -500,6 +504,53 @@ def test_a_scan_that_goes_on_after_a_small_rest_of_it_went_is_still_noticed(
         world.step(1)
         totals.append(world.total())
     assert max(totals) <= page_cache.FLOOR_BYTES + 100 * MB
+
+
+def test_nor_does_an_idle_moment_in_between_hide_it(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    hot = _hot_at_the_floor(world, 16)
+    clock = itertools.count(step=0.05)
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
+    for index in range(2):  # 64 MB, and none of it can go
+        world.file(f"written-{index}", 32)
+        world.dirty[f"written-{index}"] = 32 * MB
+    world.file("scan", 300)
+    assert "scan" in world.step(0.5)
+    world.cached.update(dict.fromkeys(hot, 32 * MB))
+    world.file("tail", 1)
+    assert "tail" in world.step(0.5)
+    world.cached.update(dict.fromkeys(hot, 32 * MB))
+    world.step(0.5)  # nothing was read, but it is still a little above the bound
+    totals = []
+    for second in range(8):
+        world.file(f"more-{second}", 100)
+        world.step(1)
+        totals.append(world.total())
+    assert max(totals) <= page_cache.FLOOR_BYTES + 64 * MB + 100 * MB
+
+
+def test_a_slow_look_in_several_parts_does_not_take_all_the_time(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hot = _hot_at_the_floor(world, 16)
+    for index in range(4):  # 128 MB, and none of it can go
+        world.file(f"written-{index}", 32)
+        world.dirty[f"written-{index}"] = 32 * MB
+    walked, files = [0.0], page_cache._files
+
+    def slowly(root: Path):
+        for entry in files(root):
+            world.now += 0.4  # 8 seconds, in 3 parts
+            walked[0] += 0.4
+            yield entry
+
+    monkeypatch.setattr(page_cache, "_files", slowly)
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: world.now)
+    began = world.now
+    while world.now < began + 600:
+        world.step(0.5)
+        world.cached.update(dict.fromkeys(hot, 32 * MB))
+    # A part every 15 seconds in any case, and early ones for some seconds after a pass that helped.
+    assert 0.1 <= walked[0] / (world.now - began) <= 0.5
 
 
 def _known_in_use(world: World) -> list[str]:
@@ -707,6 +758,24 @@ def test_a_reader_faster_than_the_budget_cannot_push_the_cache_past_the_bound(wo
     # Only what is over the bound goes beyond the budget: no more than was read, and one piece.
     assert max(given[7:]) <= 320 * MB + 32 * MB
     assert min(after[7:]) >= CEILING * 3 // 2 - 64 * MB - 32 * MB
+
+
+def test_a_reader_faster_than_the_budget_cannot_push_the_container_past_3_gb(world: World) -> None:
+    world.processes, place, peak = 1250 * MB, 0, 0
+    for index in range(200):  # 6,400 MB, read round and round at 105 MB a second
+        world.file(f"piece-{index:03}", 0)
+    for _ in range(600):
+        place = _read_some_again(world, 52, place)
+        world.step(0.5)
+        peak = max(peak, world.processes + world.total())
+    assert peak < page_cache.MOST_BYTES
+
+
+def test_but_where_the_rest_alone_needs_that_much_what_is_in_use_keeps_its_budget(world: World) -> None:
+    hot = _hot_at_the_floor(world, 32)  # 1 GB
+    world.processes = 2800 * MB
+    read = _read_every_second(world, hot, 150)
+    assert 0 < sum(read) <= 11 * page_cache.READ_AGAIN_ABOVE_BYTES
 
 
 def test_all_that_was_given_back_counts_until_it_is_read_again(world: World) -> None:
@@ -1251,6 +1320,25 @@ async def test_the_rest_goes_on_when_the_ceiling_cannot_start(
     assert len([record for record in caplog.records if record.levelname == "WARNING"]) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_stop_of_the_whole_group_is_no_failure(
+    ceiling_command: list[str], caplog: pytest.LogCaptureFixture,
+) -> None:
+    task = asyncio.create_task(worker_memory.maintain_worker_memory())
+    child = await _until(lambda: _child(ceiling_command))
+
+    def ignored() -> int:
+        fields = dict(line.split(":", 1) for line in Path(f"/proc/{child}/status").read_text().splitlines())
+        return int(fields["SigIgn"], 16) >> signal.SIGTERM - 1 & 1
+
+    await _until(ignored)
+    os.kill(child, signal.SIGTERM)  # the supervisor sends it to the app and to this one
+    await asyncio.sleep(0.2)
+    await _ended(task)
+    assert not psutil.pid_exists(child)
+    assert not [record for record in caplog.records if record.levelname == "WARNING"]
+
+
 def test_the_ceiling_ends_when_the_app_is_killed(ceiling_command: list[str], tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
     code = ("import asyncio, sys\nfrom app.core import worker_memory\n"
@@ -1264,7 +1352,13 @@ def test_the_ceiling_ends_when_the_app_is_killed(ceiling_command: list[str], tmp
         app.kill()  # SIGKILL: nothing of it gets to clean up
         app.wait()
     # In a container without an init nobody may collect it.
-    asyncio.run(_until(lambda: not ceiling.is_running() or ceiling.status() == psutil.STATUS_ZOMBIE))
+    def ended() -> bool:
+        try:
+            return ceiling.status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
+
+    asyncio.run(_until(ended))
 
 
 @pytest.mark.asyncio

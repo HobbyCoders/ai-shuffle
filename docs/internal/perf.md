@@ -249,24 +249,26 @@ the app and run until it stops.
   per change. After a start that includes all older ones. It looks in the app's projects
   folder and in the one below `CLAUDE_CONFIG_DIR`, where that is another.
 - **A ceiling on cached database files** (`FileCacheCeiling`, same file): 1 GB, looked
-  at every 15 seconds. Above a bound of 1.5 GB one pass follows another while that helps,
-  and a cache that grows fast is noticed within a second: maintenance reads several GB
-  after every start and every 4 hours. But a pass that gave little or nothing back, because
-  what is left is being written or is in use, or because it is not the database that grew,
-  is followed after 2 seconds at the earliest, or ten times as long as it took, up to 15
-  seconds. After a pass that did help, growth may end such a rest early twice; otherwise a
-  scan is not noticed until it is over. The bound
-  follows the rest of the container, so that all of it together stays below 3 GB: when
-  agents need the memory, bound and ceiling fall at once, to a bound of 512 MB at the
-  least, and come back by 64 MB per 15 seconds. A container that needs 3 GB without its
-  file cache is above that whatever this does. It gives back first what costs the least
-  reading for the memory it frees: at most 1 GB per pass, and per 15 seconds at most
-  64 MB of what had to be read again after the last time. The second limit keeps the app
-  from reading the same pages over and over. So the cache may stand above the ceiling for
-  minutes after a large scan, and for as long as the app really keeps reading more than
-  fits. Above the bound that limit is 1 GB per 15 seconds: an app that reads the same data
-  again faster than that stands above the bound while it does. A pass takes 3 seconds at
-  most and goes on where it stopped, up to 15 seconds later.
+  at every 15 seconds. Above a bound of 1.5 GB one pass follows another while that
+  helps, and a cache that grows fast is noticed within a second: maintenance reads
+  several GB after every start and every 4 hours. But passes that come early and give
+  little or nothing back, because what is left is being written or is in use, or because
+  it is not the database that grew, may take a tenth of the time only, and 3 seconds
+  more after one that helped. Where that is used up, a scan is not noticed before the
+  next regular pass. The bound follows the rest of the container, so that all of it
+  together stays below 3 GB: when agents need the memory, bound and ceiling fall at
+  once, to a bound of 512 MB at the least, and come back by 64 MB per 15 seconds. A
+  container that needs 3 GB without its file cache is above that whatever this does. It
+  gives back first what costs the least reading for the memory it frees: at most 1 GB
+  per pass, and per 15 seconds at most 64 MB of what had to be read again after the last
+  time. The second limit keeps the app from reading the same pages over and over. So the
+  cache may stand above the ceiling for minutes after a large scan, and for as long as
+  the app really keeps reading more than fits. Above the bound that limit is 1 GB per 15
+  seconds, and an app that reads the same data again faster than that rises above the
+  bound. From 2,880 MB for the whole container on there is no such limit, so that it
+  stays below 3 GB; the disk then reads as fast as the app asks. But where the rest and
+  the bound do not fit below 3 GB, that would only cost reading, and the limit stays. A
+  pass takes 3 seconds at most and goes on where it stopped, up to 15 seconds later.
 
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.
