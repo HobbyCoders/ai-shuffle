@@ -1065,6 +1065,20 @@
 			]
 		},
 		{
+			"why": "a chat that only waits for its scheduled wake-up: at rest in the sidebar, no Stop, and listed in its running tasks, where it can be cancelled",
+			"journeys": ["scheduled-wake"],
+			"globs": [
+				"frontend/tests/journeys/scheduled-wake.journey.mjs",
+				"frontend/src/lib/components/chat/RunningTasksList.svelte",
+				"frontend/src/lib/components/chat/stoppable-work*",
+				"frontend/src/lib/components/layout/session-card-data*",
+				"app/core/wakeup_service.py",
+				"app/db/wakeups.py",
+				"app/api/task_stop_owner.py",
+				"scripts/devloop/scenarios/schedule-wakeup.json"
+			]
+		},
+		{
 			"why": "a fal.ai job's way back to its chat: stored, collected, woken for and shown",
 			"journeys": ["generation-wake"],
 			"globs": [
