@@ -10,7 +10,7 @@
 
 import type { Session, Profile, PaginatedSessions, CursorPaginatedSessions, SessionSearchResult } from '$lib/api/client';
 import { feedController } from './session/v2/feed-controller';
-import { api, searchSessionsPaginated, renameSession as apiRenameSession, setSessionActive as apiSetSessionActive } from '$lib/api/client';
+import { api, isApiError, searchSessionsPaginated, renameSession as apiRenameSession, setSessionActive as apiSetSessionActive } from '$lib/api/client';
 import { listClusterProjects, type ClusterProject } from '$lib/api/installs';
 import { refreshProjectsOverviewIfUsed } from './projects-overview';
 import type { Project } from './types';
@@ -905,15 +905,37 @@ async function searchSessionsInternal(query: string) {
 	}
 }
 
+/**
+ * The open API user's chat, read by itself when `page` (the newest 100) leaves
+ * it out: its scheduled wake-up is shown from this row. Null when the page has
+ * it, when no such chat is open, or when the chat is gone.
+ */
+async function openApiUserSessionBeyond(page: Session[]): Promise<Session | null> {
+	const open = activeSession.current.sessionId;
+	const held = _state.apiUserSessions.find(row => row.id === open);
+	if (!held || page.some(row => row.id === open)) return null;
+	try {
+		const { messages: _messages, ...row } = await api.get<Session & { messages?: unknown }>(
+			`/sessions/${encodeURIComponent(held.id)}?message_limit=1`
+		);
+		return row;
+	} catch (e) {
+		if (isApiError(e) && e.status === 404) return null;
+		console.error('Failed to refresh the open API user session:', e);
+		return held;
+	}
+}
+
 async function loadApiUserSessionsInternal() {
 	_update(s => ({ ...s, apiUserSessionsLoading: true }));
 	try {
 		const result = await api.get<PaginatedSessions>(
 			`/sessions/paginated?limit=100&offset=0&api_users_only=true&admin_only=false`
 		);
+		const open = await openApiUserSessionBeyond(result.items);
 		_update(s => ({
 			...s,
-			apiUserSessions: result.items,
+			apiUserSessions: open ? [...result.items, open] : result.items,
 			apiUserSessionsLoading: false,
 		}));
 	} catch (e) {

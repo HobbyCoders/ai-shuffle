@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	renameSession: vi.fn(),
 	setSessionActive: vi.fn(),
 	setSessionArchived: vi.fn(),
+	openId: null as string | null,
 }));
 
 vi.mock('$lib/api/client', () => ({
@@ -27,6 +28,7 @@ vi.mock('$lib/api/client', () => ({
 		put: vi.fn(),
 		delete: mocks.delete,
 	},
+	isApiError: (e: unknown) => typeof (e as { status?: unknown })?.status === 'number',
 	searchSessionsPaginated: vi.fn(),
 	renameSession: mocks.renameSession,
 	setSessionActive: mocks.setSessionActive,
@@ -35,7 +37,7 @@ vi.mock('$lib/api/client', () => ({
 
 vi.mock('./active-session', () => ({
 	activeSession: {
-		get current() { return { sessionId: null as string | null }; },
+		get current() { return { sessionId: mocks.openId }; },
 		newChat: vi.fn(),
 		reconcileDraftAgent: vi.fn(),
 		snapshotPrompts: vi.fn(() => null),
@@ -156,6 +158,50 @@ describe('capped initial load (W1)', () => {
 		expect(appData.current.sessions).toHaveLength(140);
 		expect(appData.current.sessions.filter((s) => s.id === 'old-active')).toHaveLength(1);
 		expect(appData.current.sessionsHasMore).toBe(false);
+	});
+});
+
+describe("API users' chats", () => {
+	const rows = (...ids: string[]) => ({ items: ids.map(id => ({ id, next_wake_at: null })), has_more: true });
+	afterEach(() => { mocks.openId = null; });
+
+	/** Opens `key-chat` from the first page, then refreshes to a page without it. */
+	async function refreshPastOpenChat(single: () => Promise<unknown>) {
+		let page = rows('key-chat');
+		mocks.get.mockImplementation((url: string) => url.startsWith('/sessions/paginated') ? Promise.resolve(page) : single());
+		await appData.loadApiUserSessions();
+		mocks.openId = 'key-chat';
+		page = rows('newer');
+		mocks.get.mockClear();
+		await appData.loadApiUserSessions();
+	}
+
+	it('keeps the open chat current once newer chats push it off the page', async () => {
+		let wake = '2026-12-31T04:21:39+00:00';
+		await refreshPastOpenChat(async () => ({ id: 'key-chat', next_wake_at: wake, messages: [{}] }));
+		expect(mocks.get).toHaveBeenLastCalledWith('/sessions/key-chat?message_limit=1');
+		expect(appData.current.apiUserSessions).toEqual([
+			{ id: 'newer', next_wake_at: null }, { id: 'key-chat', next_wake_at: wake },
+		]);
+		// Still off the page: the next refresh reads it again.
+		wake = '2026-12-31T04:26:40+00:00';
+		await appData.loadApiUserSessions();
+		expect(appData.current.apiUserSessions.at(-1)).toEqual({ id: 'key-chat', next_wake_at: wake });
+	});
+
+	it.each([['drops a deleted chat', 404, ['newer']], ['keeps the chat when its read fails', 503, ['newer', 'key-chat']]])('%s', async (_name, status, ids) => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await refreshPastOpenChat(() => Promise.reject({ status }));
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(ids);
+	});
+
+	it('leaves a chat that is not open to the page', async () => {
+		await refreshPastOpenChat(async () => ({ id: 'key-chat' }));
+		mocks.openId = null;
+		mocks.get.mockClear();
+		await appData.loadApiUserSessions();
+		expect(mocks.get).toHaveBeenCalledOnce();
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer']);
 	});
 });
 
