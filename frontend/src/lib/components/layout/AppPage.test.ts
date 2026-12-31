@@ -11,7 +11,7 @@ type ActiveView = { type: ViewType; sessionId?: string | null };
 const mocks = vi.hoisted(() => ({
  init: vi.fn(), newChat: vi.fn(), resolveComposerDefaultsAfterCatalog: vi.fn(), destroy: vi.fn(), reconcileSessionMode: vi.fn(), reconcileDraftAgent: vi.fn(),
  load: vi.fn(), openFeaturePage: vi.fn(), openChat: vi.fn(), openSession: vi.fn(), initGlobalStt: vi.fn(),
- openSettingsAddress: vi.fn(), getOwnerAgent: vi.fn(),
+ openSettingsAddress: vi.fn(), getOwnerAgent: vi.fn(), listOpen: vi.fn(),
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
  const { writable } = await import('svelte/store');
@@ -26,7 +26,7 @@ vi.mock('$lib/stores/app-data.svelte', async () => {
  return {
   profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null), clusterProjects: writable([]), projectCatalogReady: writable(false), clusterCatalogIncomplete: writable(false),
   appData: { current: { profiles: [], profilesLoaded: true, sessions: [] }, loadProfiles: mocks.load, loadSessions: mocks.load,
-   loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load, loadRestoredApiUserSession: mocks.load },
+   loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load, listOpenApiUserSession: mocks.listOpen },
  };
 });
 vi.mock('$lib/stores/layout.svelte', async () => {
@@ -128,6 +128,15 @@ describe('AppPage initial landing', () => {
   views.set(null); active.set({ sessionId: null, draft: 'Keep this thought', project: null });
   await boot(); expect(mocks.openChat).toHaveBeenCalledWith(null);
   expect(mocks.newChat).not.toHaveBeenCalled(); expect(get(active).draft).toBe('Keep this thought');
+ });
+ // An API user's older chat is in neither list, however it was opened.
+ it('looks up the row of the restored chat and of each chat opened later, once', async () => {
+  views.set({ type: 'session', sessionId: 'work' }); active.set({ sessionId: 'work', draft: '', project: null });
+  await boot(); await waitFor(() => expect(mocks.listOpen).toHaveBeenCalledOnce());
+  active.set({ sessionId: 'work', draft: 'typing', project: null }); await tick();
+  expect(mocks.listOpen).toHaveBeenCalledOnce();
+  active.set({ sessionId: 'older', draft: '', project: null }); await tick();
+  expect(mocks.listOpen).toHaveBeenCalledTimes(2);
  });
  it('preserves an already selected work session', async () => {
   views.set({ type: 'session', sessionId: 'work' }); active.set({ sessionId: 'work', draft: '', project: null });

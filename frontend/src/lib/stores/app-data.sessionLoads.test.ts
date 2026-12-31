@@ -196,26 +196,41 @@ describe("API users' chats", () => {
 	});
 
 	it.each([
-		["lists an API user's restored chat the page leaves out", 'restored-key', { api_user_id: 'key' }, ['newer', 'restored-key']],
-		["does not list the owner's own chat there", 'restored-own', { api_user_id: null }, ['newer']],
+		["lists an API user's open chat the page leaves out", 'older-key', { api_user_id: 'key' }, ['newer', 'older-key']],
+		["does not list the owner's own chat there", 'older-own', { api_user_id: null }, ['newer']],
 	])('%s', async (_name, id, owner, ids) => {
 		mocks.get.mockImplementation(async (url: string) => url.startsWith('/sessions/paginated')
 			? rows('newer') : { id, ...owner, next_wake_at: '2026-12-31T04:21:39+00:00' });
 		await appData.loadApiUserSessions();
 		mocks.openId = id;
-		await appData.loadRestoredApiUserSession();
+		await appData.listOpenApiUserSession();
 		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(ids);
-		// A refresh keeps what the restore listed, and reads it again.
+		// A refresh keeps what was listed, and reads it again.
 		await appData.loadApiUserSessions();
 		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(ids);
 	});
 
-	it('does not read a restored chat the page already has', async () => {
+	it('finds a new chat in the list alone, without reading its transcript', async () => {
+		mocks.get.mockImplementation(async () => ({ ...rows('key-chat'), has_more: false }));
+		mocks.openId = 'key-chat';
+		await appData.loadApiUserSessions();
+		mocks.get.mockImplementation(async () => ({ ...rows('newer', 'key-chat'), has_more: false }));
+		mocks.openId = 'newer';
+		mocks.get.mockClear();
+		await appData.listOpenApiUserSession();
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', 'key-chat']);
+		// An owner's chat no list has: every API user's chat is on the page, so nothing more is read.
+		mocks.openId = 'older-own';
+		await appData.listOpenApiUserSession();
+		expect(mocks.get.mock.calls.every(([url]) => url.startsWith('/sessions/paginated'))).toBe(true);
+	});
+
+	it('does not read an open chat the page already has', async () => {
 		mocks.get.mockImplementation(async () => rows('key-chat'));
 		await appData.loadApiUserSessions();
 		mocks.openId = 'key-chat';
 		mocks.get.mockClear();
-		await appData.loadRestoredApiUserSession();
+		await appData.listOpenApiUserSession();
 		expect(mocks.get).not.toHaveBeenCalled();
 	});
 
