@@ -38,7 +38,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.core.api_user_scope import OWNER_ASKED_KEY
 from app.core.config import settings
@@ -729,6 +729,27 @@ async def cancel_named_wakeups_async(
                     len(ids), session_id)
         _publish_presence(session_id)
     return len(ids)
+
+
+async def cancel_waiting_wake(
+    session_id: str, wake_at: float, *, authorize_once: Optional[Callable[[], None]] = None,
+) -> bool:
+    """Cancel the one wake a resting chat shows (its ``next_wake_at``, as epoch
+    seconds) and nothing else: a Stop would also drop its other wakes and the
+    notes held for its next turn. False when no armed wake is due then, because
+    it fired, was cancelled or was moved.
+
+    A usage-limit resume is cancelled as its own control does it, so the chat's
+    log says so; ``authorize_once`` as in :func:`app.core.limit_resume.cancel`.
+    """
+    wake = await asyncio.to_thread(wakeups_db.armed_wake_shown_at, session_id, wake_at)
+    if wake is None:
+        return False
+    if wake["source"] == LIMIT_RESUME_SOURCE:
+        from app.core import limit_resume
+
+        return await limit_resume.cancel(session_id, authorize_once=authorize_once, wakeup_id=wake["id"])
+    return await cancel_named_wakeups_async(session_id, [wake["id"]], []) > 0
 
 
 async def cancel_session_wakeups_async(

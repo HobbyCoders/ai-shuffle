@@ -1,5 +1,5 @@
 {
-  "description": "Schedules a wakeup 90 seconds out (ScheduleWakeup) and ends its turn, so the chat waits on a timer with no background task. The sidebar shows it parked, not idle, until the wake fires (a plain echo reply) or Stop cancels it.",
+  "description": "Schedules a wakeup 90 seconds out (ScheduleWakeup) and ends its turn, so the chat waits on a timer with no background task. The sidebar shows it at rest with the time it wakes, not as working, and the composer shows no Stop. The running tasks list shows the wake-up until it fires (a plain echo reply) or is cancelled there.",
   "steps": [
     {
       "text": "I'll check back on the build in a minute and a half.",

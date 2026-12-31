@@ -85,7 +85,7 @@ export function chatStanding() {
 				isActive: active,
 				open: sessionNeedsInput(session.id === openId, openNeeds, grouped && proseWaits.has(session.id))
 			});
-			const said = rowState(status)?.word ?? '';
+			const said = rowState(status, { nextWakeAt: session.next_wake_at, now })?.word ?? '';
 			const chat = { session, status, mark: markOf(status), line: WANTS[status] ?? said, at: sessionTimestamp(session) };
 			const key = groupedProjectKey(session, folded);
 			const chats = out.get(key);

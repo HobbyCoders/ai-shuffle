@@ -450,7 +450,10 @@ These fields use the same session ownership, API-user scope and paired-client
 transcript access checks as session detail; `owner_fields` does not grant access
 to another user's chat. The top-level `has_running_tasks` boolean counts
 running durable background tasks and scheduled wake-ups that have not fired yet,
-not retained terminal task cards.
+not retained terminal task cards. Session list, search and detail rows also carry
+`next_wake_at` (ISO-8601 UTC or `null`): when the chat's next scheduled wake-up is
+due, set only while nothing else runs in the background. The sidebar then shows
+the chat at rest, as "Wakes 3:00 PM".
 `parked_task_kind` is the session's parked-work kind (string or `null`). Both are
 available without messages, so idle polling does not need session detail.
 
@@ -668,6 +671,18 @@ The event log emits `system` frames with subtype `limit_resume` (`system.note` i
 **Auth:** Required, with normal session access. Cancelling a per-chat one-shot arm additionally requires the owner. Stopping a paused worker with `task_id`, or cancelling a globally scheduled automatic resume, keeps normal authenticated access.
 
 Cancel the chat's scheduled resume. With `?task_id=<worker id>` it cancels the resume of that paused worker instead; the worker is then stopped. Returns `{"session_id": "...", "task_id": null, "cancelled": true}`, with `cancelled` `false` when nothing was scheduled. Returns `404` for a `task_id` that is not a paused worker of this chat. When the chat runs on another worker in your network, a `task_id` cancel is sent to that worker, where the resume is scheduled; `409` with a `detail` means that worker could not be reached or needs an update.
+
+### POST /api/v1/sessions/{session_id}/wakeup/cancel
+
+**Auth:** Required, with normal session access. Cancelling a per-chat one-shot limit resume additionally requires the owner.
+
+Cancels the wake-up a resting chat waits for, on whichever worker runs the chat. Send `{"wake_at": "2027-01-01T15:00:00+00:00"}` with the chat's `next_wake_at`. Only that wake-up is cancelled; stopping the chat drops everything it still has pending. A usage-limit resume is cancelled as `limit-resume/cancel` does it.
+
+```json
+{ "session_id": "abc123", "cancelled": true, "has_running_tasks": false, "next_wake_at": null }
+```
+
+`cancelled` is `false` when no wake-up is due at that time any more. `has_running_tasks` and `next_wake_at` are the chat's values afterwards. Returns `409` with a readable `detail` when the worker that runs the chat refused, cannot be reached or needs an update.
 
 ### POST /api/v1/sessions/batch-delete
 

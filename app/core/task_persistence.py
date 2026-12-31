@@ -176,7 +176,7 @@ async def broadcast_running_task_presence(session_ids: list[str]) -> None:
         try:
             await sync_engine.broadcast_user_session_updated(
                 user_id=row["api_user_id"] or "admin", session_id=session_id,
-                updates={"has_running_tasks": row["has_running_tasks"]},
+                updates={"has_running_tasks": row["has_running_tasks"], "next_wake_at": row["next_wake_at"]},
             )
         except Exception:
             logger.warning("Background-task presence broadcast failed", exc_info=True)

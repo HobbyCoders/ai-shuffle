@@ -17,6 +17,7 @@ export type SessionCardStatus =
 	| 'working'
 	| 'queued'
 	| 'parked'
+	| 'scheduled'
 	| 'needs_permission'
 	| 'has_question'
 	| 'await'
@@ -33,6 +34,7 @@ export const STATUS_LABELS: Record<SessionCardStatus, string> = {
 	working: 'Working',
 	queued: 'Queued (database busy)',
 	parked: 'Parked',
+	scheduled: 'Scheduled',
 	needs_permission: 'Needs Permission',
 	has_question: 'Has Question',
 	await: 'Awaiting input',
@@ -58,6 +60,7 @@ export const RUNTIME_STATUS_WORDS: Record<SessionCardStatus, string> = {
 	working: 'Working',
 	queued: 'Queued',
 	parked: 'Parked',
+	scheduled: 'Scheduled',
 	needs_permission: 'Needs permission',
 	has_question: 'Has question',
 	await: 'Awaiting input',
@@ -87,6 +90,13 @@ export function parkedWord(kind: string | null | undefined): string {
 	return 'Background work';
 }
 
+/** A chat that waits only on a wake-up it scheduled: nothing runs until then,
+ *  so the row says when it wakes. */
+export function wakeWord(nextWakeAt: string | null | undefined, now: number): string {
+	const at = nextWakeAt ? Date.parse(nextWakeAt) : NaN;
+	return Number.isFinite(at) ? `Wakes ${clockLabel(at, now)}` : 'Scheduled';
+}
+
 /** A chat whose last turn ended normally: `pr` and `pr_merged` are that too,
  *  with a pull request to show for it. */
 export function isFinishedStatus(status: SessionCardStatus): boolean {
@@ -105,6 +115,7 @@ export interface RowState {
  * The state word a row prints at the start of line two, or null when the row
  * has nothing to say. It reads as what is happening, without a hover:
  * - running: Working, Compacting, Queued, or what a parked chat is running;
+ * - at rest until a wake-up it scheduled: Wakes 3:00 PM;
  * - waiting on the user: Needs permission, Question, Awaiting reply;
  * - ended: Failed, Stopped, Done, and New reply for a result that arrived while
  *   the chat was not on screen (`unread`).
@@ -115,12 +126,13 @@ export interface RowState {
  */
 export function rowState(
 	status: SessionCardStatus,
-	opts: { compacting?: boolean; parkedKind?: string | null; unread?: boolean; worked?: boolean; settled?: boolean } = {}
+	opts: { compacting?: boolean; parkedKind?: string | null; nextWakeAt?: string | null; now?: number; unread?: boolean; worked?: boolean; settled?: boolean } = {}
 ): RowState | null {
 	switch (status) {
 		case 'working': return { word: opts.compacting ? 'Compacting' : 'Working', tone: 'live' };
 		case 'queued': return { word: 'Queued', tone: 'live' };
 		case 'parked': return { word: parkedWord(opts.parkedKind), tone: 'live' };
+		case 'scheduled': return { word: wakeWord(opts.nextWakeAt, opts.now ?? Date.now()), tone: 'muted' };
 		case 'needs_permission': return { word: 'Needs permission', tone: 'warn' };
 		case 'has_question': return { word: 'Question', tone: 'warn' };
 		case 'await': return { word: 'Awaiting reply', tone: 'warn' };
@@ -246,18 +258,23 @@ function sameDay(a: Date, b: Date): boolean {
 	return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
-/** The row's wake label in the viewer's timezone: "until 3:00 PM" today,
- *  "until Fri 9:00 AM" within the week, "until Nov 30, 9:00 AM" beyond it. */
-export function snoozeLabel(untilMs: number, now: number): string {
+/** A coming time in the viewer's timezone: "3:00 PM" today, "Fri 9:00 AM"
+ *  within the week, "Nov 30, 9:00 AM" beyond it. */
+function clockLabel(untilMs: number, now: number): string {
 	const at = new Date(untilMs);
 	const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-	if (sameDay(at, new Date(now))) return `until ${time}`;
+	if (sameDay(at, new Date(now))) return time;
 	if (untilMs - now < 6 * 86_400_000) {
-		return `until ${at.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+		return `${at.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
 	}
 	const sameYear = at.getFullYear() === new Date(now).getFullYear();
 	const date = at.toLocaleDateString(undefined, sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
-	return `until ${date}, ${time}`;
+	return `${date}, ${time}`;
+}
+
+/** The snoozed row's wake label: "until 3:00 PM" (see `clockLabel`). */
+export function snoozeLabel(untilMs: number, now: number): string {
+	return `until ${clockLabel(untilMs, now)}`;
 }
 
 /** One quick choice in the snooze picker. */
@@ -444,6 +461,8 @@ export function deriveStatus(input: {
 	optimisticStreaming?: boolean;
 	backgroundWork?: boolean;
 	parked?: boolean;
+	/** Its `next_wake_at`: a scheduled wake-up is all it waits on. */
+	nextWakeAt?: string | null;
 	attention: { count: number; kind: 'permission' | 'question' } | null;
 	/** A Vault request or one-shot approval waits for the owner (#1807). */
 	vault?: boolean;
@@ -472,7 +491,7 @@ export function deriveStatus(input: {
 	if (input.remoteRuntimeState) {
 		switch (input.remoteRuntimeState) {
 			case 'working': return 'working';
-			case 'parked': return 'parked';
+			case 'parked': return input.nextWakeAt ? 'scheduled' : 'parked';
 			case 'permission': return 'needs_permission';
 			case 'question': return 'has_question';
 			case 'offline': return 'offline';
@@ -496,7 +515,10 @@ export function deriveStatus(input: {
 	// ids, unresolved launches), serving Monitors never set it, and the write
 	// is best-effort.
 	if (input.streaming) return 'working';
-	if (input.parked || input.backgroundWork) return 'parked';
+	// A wake-up it scheduled holds the chat too, but nothing runs until then:
+	// counted as running, a finished chat would read as busy for hours.
+	if (input.parked) return 'parked';
+	if (input.backgroundWork) return input.nextWakeAt ? 'scheduled' : 'parked';
 	// A failure is what happened last, so no earlier question or PR speaks over it.
 	if (input.failed) return 'failed';
 	// So is a Stop: the row must not read Done for a turn that never finished (#1340).
@@ -536,6 +558,7 @@ export function rowStatus(s: Session, signals: RowSignals): SessionCardStatus {
 		optimisticStreaming: signals.optimisticStreaming,
 		backgroundWork: !!s.has_running_tasks,
 		parked: !!s.parked_task_kind,
+		nextWakeAt: s.next_wake_at,
 		attention: signals.attention ?? null,
 		vault: (signals.vaultPending ?? 0) > 0,
 		prState: sessionPrState(s),

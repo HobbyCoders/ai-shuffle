@@ -75,6 +75,38 @@ async def test_simultaneous_arms_use_one_wakeup(stopped_chat):
     assert len(wakeups.get_session_wakeups("once-chat", lr.LIMIT_RESUME_SOURCE)) == 1
 
 
+async def test_the_wake_up_rows_cancel_is_the_resumes_own(stopped_chat):
+    """The running-tasks "x" on a limit resume: owner-only when armed once, and logged."""
+    turn, _, _ = stopped_chat
+    armed = await lr.arm("once-chat", turn["id"])
+    shown = wakeups.shown_time(armed["resume_at"]).timestamp()
+
+    def refuse():
+        raise PermissionError("Owner access required")
+
+    with pytest.raises(PermissionError):
+        await wakeup_service.cancel_waiting_wake("once-chat", shown, authorize_once=refuse)
+    assert (await lr.state("once-chat"))["armed"] is True
+    assert await wakeup_service.cancel_waiting_wake(
+        "once-chat", shown, authorize_once=lambda: None) is True
+    assert (await lr.state("once-chat"))["armed"] is False
+    assert lr._last_decision("once-chat")["status"] == "cancelled"
+
+
+async def test_the_wake_up_rows_cancel_leaves_the_chats_other_resume(stopped_chat):
+    """A key's chat can hold the owner's resume and the key's own."""
+    turn, _, _ = stopped_chat
+    armed = await lr.arm("once-chat", turn["id"])
+    earlier = armed["resume_at"] - 60
+    wakeups.create_wakeup(id="other", session_id="once-chat", prompt="", fire_at=earlier,
+                          source=lr.LIMIT_RESUME_SOURCE)
+    assert await wakeup_service.cancel_waiting_wake(
+        "once-chat", wakeups.shown_time(earlier).timestamp()) is True
+    kept = wakeups.get_session_wakeups("once-chat", lr.LIMIT_RESUME_SOURCE)
+    assert [row["fire_at"] for row in kept] == [armed["resume_at"]]
+    assert (await lr.state("once-chat"))["armed"] is True
+
+
 async def test_cancel_is_durable_and_prevents_rearming_same_limit(stopped_chat):
     turn, _, _ = stopped_chat
     await lr.arm("once-chat", turn["id"])

@@ -23,7 +23,7 @@ vi.mock('$lib/stores/active-session', () => ({ activeSession: {
 } }));
 vi.mock('$lib/stores/app-data.svelte', () => ({
 	appData: { current: { profiles: [], sessions: [] }, loadProfiles: vi.fn(), loadSessions: vi.fn(), prefetchSessions: vi.fn(),
-		loadProjects: vi.fn(), loadClusterProjects: vi.fn(), loadApiUserSessions: vi.fn() },
+		loadProjects: vi.fn(), loadClusterProjects: vi.fn(), loadApiUserSessions: vi.fn(), listOpenApiUserSession: vi.fn() },
 	profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null)
 }));
 vi.mock('$lib/stores/layout.svelte', () => ({ layout: { openChat: vi.fn() },

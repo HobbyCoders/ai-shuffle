@@ -24,6 +24,7 @@ import {
 	lastWorkFailed,
 	isAttentionStatus,
 	sidebarGroup,
+	isLiveStatus,
 	isWorkCountingStatus,
 	isRemovedDeviceSession,
 	isRemovedProjectSession,
@@ -349,6 +350,31 @@ describe('deriveStatus', () => {
 		// summary alone must read as Parked; only a running turn is Working.
 		expect(deriveStatus({ ...base, backgroundWork: true, parked: false })).toBe('parked');
 		expect(deriveStatus({ ...base, backgroundWork: true, streaming: true })).toBe('working');
+	});
+
+	it('keeps a chat that waits only on its own wake-up apart from running work', () => {
+		const waiting = { ...base, backgroundWork: true, nextWakeAt: '2026-08-20T22:54:00Z' };
+		expect(deriveStatus(waiting)).toBe('scheduled');
+		expect(deriveStatus({ ...base, remoteRuntimeState: 'parked', nextWakeAt: waiting.nextWakeAt })).toBe('scheduled');
+		// Work that runs now, a turn or a prompt still speaks first.
+		expect(deriveStatus({ ...waiting, parked: true })).toBe('parked');
+		expect(deriveStatus({ ...waiting, streaming: true })).toBe('working');
+		expect(deriveStatus({ ...waiting, attention: { count: 1, kind: 'permission' } })).toBe('needs_permission');
+		// It is at rest: no count, no running clock.
+		expect(workloadKey('scheduled')).toBeNull();
+		expect(isLiveStatus('scheduled')).toBe(false);
+		expect(isWorkCountingStatus('scheduled')).toBe(false);
+	});
+
+	it('says when a waiting chat wakes, with the day once it is not today', () => {
+		const now = new Date(2026, 7, 20, 22, 0).getTime();
+		const say = (at: Date) => rowState('scheduled', { nextWakeAt: at.toISOString(), now });
+		const time = (at: Date) => at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+		const tonight = new Date(2026, 7, 20, 22, 54);
+		expect(say(tonight)).toEqual({ word: `Wakes ${time(tonight)}`, tone: 'muted' });
+		const morning = new Date(2026, 7, 21, 9, 0);
+		expect(say(morning)?.word).toBe(`Wakes ${morning.toLocaleDateString(undefined, { weekday: 'short' })} ${time(morning)}`);
+		expect(rowState('scheduled')?.word).toBe('Scheduled');
 	});
 
 	it.each(['permission', 'question'] as const)('keeps %s ahead of background work', (kind) => {

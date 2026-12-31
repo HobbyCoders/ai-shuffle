@@ -663,6 +663,11 @@ def _session_paused_task_cancel_handler():
     return handle_paused_task_cancel
 
 
+def _session_wake_cancel_handler():
+    from app.api.task_stop_owner import handle_wake_cancel
+    return handle_wake_cancel
+
+
 def _session_git_handler():
     from app.api.git_owner import handle_session_git
     return handle_session_git
@@ -953,6 +958,7 @@ _LAZY_HANDLERS = {
     "session-task-stop": _session_task_stop_handler,
     "session-swarm-cancel": _session_swarm_cancel_handler,
     "session-paused-task-cancel": _session_paused_task_cancel_handler,
+    "session-wake-cancel": _session_wake_cancel_handler,
     "project-git": _project_git_handler,
     "git-state": _git_state_handler,
     "git-catalog": _git_catalog_handler,

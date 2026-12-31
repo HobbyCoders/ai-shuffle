@@ -511,11 +511,28 @@ _register(Collection(
           "key's chat) and worker_launch (what one of the key's was started with) are optional too, and set "
           "only when the worker is created."))
 
+def _serialize_session_runtime(record: Dict[str, Any]) -> Dict[str, Any]:
+    # Without a wake the record is exactly what an older build signs.
+    if record.get("next_wake_at") is None:
+        record.pop("next_wake_at", None)
+    return record
+
+
+def _materialize_session_runtime(record: Dict[str, Any]) -> Dict[str, Any]:
+    # Materialize skips fields a record does not carry, so an absent wake time
+    # is an explicit clear: the wake fired, was cancelled, or its owner is older.
+    return {"next_wake_at": None, **record}
+
+
 _register(Collection(
     name="session_runtime", table="network_session_runtime", keys=("session_id",),
-    fields=("session_id", "owner_device_id", "state", "updated_at"),
+    fields=("session_id", "owner_device_id", "state", "updated_at", "next_wake_at"),
     mode=MODE_OWNER_ORDERED, resource="sessions", priority=92,
-    notes="Read-only owner runtime summary; never materialized into execution tables."))
+    serialize_hook=_serialize_session_runtime,
+    materialize_hook=_materialize_session_runtime,
+    late_fields=("next_wake_at",),
+    notes="Read-only owner runtime summary; never materialized into execution tables. next_wake_at (ISO-8601 UTC) "
+          "is optional: set while a parked chat waits only on a scheduled wake-up; a record without it clears it."))
 
 _register(Collection(
     name="session_tags", table="session_tags", keys=("session_id", "tag_id"),

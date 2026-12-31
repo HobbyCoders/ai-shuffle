@@ -41,6 +41,8 @@ const mocks = vi.hoisted(() => {
 		stopSessionTask: vi.fn(),
 		cancelLimitResume: vi.fn(),
 		stopSession: vi.fn(),
+		cancelSessionWakeup: vi.fn(),
+		apiUserSessions: store<Record<string, unknown>[]>([]),
 		cancel: vi.fn(),
 		hydrate: vi.fn(async () => {}),
 		openSession: vi.fn(),
@@ -58,7 +60,14 @@ vi.mock('$lib/services/preferences', () => ({
 }));
 
 vi.mock('$lib/stores/active-session', () => ({ activeSession: mocks.active, streamingSessions: mocks.streaming }));
-vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions }));
+vi.mock('$lib/stores/app-data.svelte', () => ({
+	sessions: mocks.sessions, apiUserSessions: mocks.apiUserSessions,
+	appData: { mergeSessionPatch: (id: string, patch: object) => {
+		for (const list of [mocks.sessions, mocks.apiUserSessions]) {
+			list.set(list.value.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+		}
+	} }
+}));
 vi.mock('$lib/stores/swarms', () => ({
 	swarms: {
 		subscribe: mocks.swarmState.subscribe,
@@ -69,7 +78,7 @@ vi.mock('$lib/stores/swarms', () => ({
 	}
 }));
 vi.mock('$lib/stores/usage-target', () => ({ usageTargetDeviceName: mocks.deviceName }));
-vi.mock('$lib/api/sessions', () => ({ stopSessionTask: mocks.stopSessionTask, stopSession: mocks.stopSession }));
+vi.mock('$lib/api/sessions', () => ({ stopSessionTask: mocks.stopSessionTask, stopSession: mocks.stopSession, cancelSessionWakeup: mocks.cancelSessionWakeup }));
 vi.mock('$lib/api/background-activity', () => ({ backgroundActivity: mocks.backgroundActivity }));
 vi.mock('$lib/api/limit-resume', () => ({ cancelLimitResume: mocks.cancelLimitResume }));
 // No watches here (RunningTasksList.watches.test.ts covers them).
@@ -87,6 +96,8 @@ vi.mock('$lib/services/session-navigation', () => ({ visitSession: mocks.openSes
 vi.mock('$lib/utils/platform', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/utils/platform')>()), buildShell: () => (mocks.mobile ? 'mobile' : 'desktop') }));
 
 import RunningTasksList from './RunningTasksList.svelte';
+import { hasStoppableWork } from './stoppable-work';
+import type { Session } from '$lib/api/sessions';
 import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 import { sessionPanelKey, sidePanel } from '$lib/stores/side-panel.svelte';
 
@@ -134,7 +145,9 @@ beforeEach(() => {
 	setTasks([]);
 	setSwarms([]);
 	mocks.sessions.set([]);
+	mocks.apiUserSessions.set([]);
 	mocks.streaming.set(new Set());
+	mocks.cancelSessionWakeup.mockReset().mockResolvedValue({ session_id: 's1', cancelled: true, has_running_tasks: false, next_wake_at: null });
 	mocks.stopSession.mockReset().mockResolvedValue({ status: 'stopped', session_id: 'chat-a' });
 	mocks.stopSessionTask.mockReset().mockResolvedValue({ ok: true });
 	mocks.cancel.mockReset().mockResolvedValue(undefined);
@@ -258,6 +271,88 @@ describe('RunningTasksList chats this one started', () => {
 		const { container } = render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
 		expect(container.querySelectorAll('li.row')).toHaveLength(1);
 		expect(screen.queryByText('Fix login chat')).toBeNull();
+	});
+});
+
+describe("RunningTasksList and the chat's own wake-up", () => {
+	const next_wake_at = new Date(Date.now() + 3_600_000).toISOString();
+	const moved = new Date(Date.now() + 7_200_000).toISOString();
+	const waiting = { id: 's1', has_running_tasks: true, next_wake_at };
+
+	// The answer alone clears the row: a key's chat, which the sidebar does not
+	// list, is pushed to its own user and not to the owner looking at it.
+	it.each([['a chat', 'sessions'], ["a key's chat", 'apiUserSessions']] as const)('lists that of %s when nothing runs, without calling it running, and cancels it', async (_, list) => {
+		mocks[list].set([waiting]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		const head = screen.getByTestId('tasks-toggle').textContent;
+		expect(head).toMatch(/Scheduled wake-up\s*Wakes /);
+		expect(head).not.toContain('running');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		// That wake-up only: a Stop would drop whatever else the chat has pending.
+		expect(mocks.cancelSessionWakeup).toHaveBeenCalledExactlyOnceWith('s1', next_wake_at);
+		expect(mocks.stopSession).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
+	});
+
+	it("leaves nothing to stop in a paired worker's chat once its last wake-up is cancelled", async () => {
+		const remote = { ...waiting, has_running_tasks: false, is_remote: true, controllable: true, remote_runtime_state: 'parked' };
+		const open = { sessionId: 's1', isStreaming: false, activeTasks: [] };
+		const row = () => mocks.apiUserSessions.value[0] as unknown as Session;
+		mocks.apiUserSessions.set([remote]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		// Another wake-up is next: it still waits, at rest.
+		mocks.cancelSessionWakeup.mockResolvedValueOnce({ session_id: 's1', cancelled: true, has_running_tasks: true, next_wake_at: moved });
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		await waitFor(() => expect(row().next_wake_at).toBe(moved));
+		expect(row().remote_runtime_state).toBe('parked');
+		expect(hasStoppableWork(open, row())).toBe(false);
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Cancel wake-up' }));
+		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
+		expect(hasStoppableWork(open, row())).toBe(false);
+	});
+
+	it('says why it was not cancelled and offers the cancel again', async () => {
+		mocks.sessions.set([waiting]);
+		mocks.cancelSessionWakeup.mockRejectedValue({ status: 409, detail: 'The worker that runs this chat is offline (no route).' });
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		await waitFor(() => stopFailedWith("Couldn't cancel the wake-up. The worker that runs this chat is offline (no route)."));
+		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+	});
+
+	it('shows the next wake-up when that one had already fired or moved', async () => {
+		mocks.sessions.set([waiting]);
+		mocks.cancelSessionWakeup.mockResolvedValue({ session_id: 's1', cancelled: false, has_running_tasks: true, next_wake_at: moved });
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
+		await tick();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Cancel wake-up' }));
+		expect(mocks.cancelSessionWakeup).toHaveBeenLastCalledWith('s1', moved);
+	});
+
+	it('is not offered while the chat works', async () => {
+		mocks.sessions.set([waiting]);
+		mocks.streaming.set(new Set(['s1']));
+		render(RunningTasksList, { sessionId: 's1', variant: 'page' });
+		expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull();
+		mocks.streaming.set(new Set());
+		expect(await screen.findByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+		setTasks([task('a', { subject: 'Fix login' })]);
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull());
+	});
+
+	it('is found under All and by search, not under Agents or Shell', async () => {
+		mocks.sessions.set([waiting]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'page' });
+		expect(screen.getByRole('button', { name: 'All, 1' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Shell, 0' }));
+		expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull();
+		expect(screen.getByText('No shell tasks running')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'All, 1' }));
+		await fireEvent.input(screen.getByLabelText('Search tasks'), { target: { value: 'wake' } });
+		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
 	});
 });
 

@@ -39,6 +39,9 @@ export interface Session {
 	parked_task_kind?: string | null;
 	/** Running durable tasks, including non-park-gating Monitor commands. */
 	has_running_tasks?: boolean;
+	/** When its scheduled wake-up is due (ISO, UTC), while that is all it waits
+	 *  on: `has_running_tasks` is true too, but nothing runs until then. */
+	next_wake_at?: string | null;
 	/** The latest turn that ran ended in a failure, so the row says so. */
 	last_turn_failed?: boolean | null;
 	/** The latest turn that ran was stopped, so the row says so, not Done (#1340). */
@@ -539,6 +542,17 @@ export interface StopSessionResponse {
  */
 export async function stopSession(sessionId: string): Promise<StopSessionResponse> {
 	return api.post<StopSessionResponse>(`/session/${encodeURIComponent(sessionId)}/stop`);
+}
+
+/**
+ * Cancel the wake-up a resting chat waits for (its `next_wake_at`), wherever the
+ * chat runs. Nothing else of the chat is touched. `cancelled` is false when no
+ * wake-up is due then any more; the other two are the chat's values afterwards.
+ */
+export async function cancelSessionWakeup(sessionId: string, wakeAt: string): Promise<{
+	session_id: string; cancelled: boolean; has_running_tasks: boolean; next_wake_at: string | null;
+}> {
+	return api.post(`/sessions/${encodeURIComponent(sessionId)}/wakeup/cancel`, { wake_at: wakeAt });
 }
 
 export interface ResumeSessionResponse {

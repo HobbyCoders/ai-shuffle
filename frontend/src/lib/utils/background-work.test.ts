@@ -28,6 +28,15 @@ describe('startedChats', () => {
 		]);
 	});
 
+	it('skips a chat that only waits on its own wake-up, here or on another worker', () => {
+		const next_wake_at = new Date(Date.now() + 3_600_000).toISOString();
+		const chats = (extra: object) => startedChats({ messages: [startSession('m1', 'chat-a')],
+			sessions: [{ id: 'chat-a', title: 'A', has_running_tasks: true, next_wake_at, ...extra }], streaming: new Set() });
+		expect(chats({})).toEqual([]);
+		expect(chats({ remote_runtime_state: 'parked' })).toEqual([]);
+		expect(chats({ parked_task_kind: 'agent' })).toHaveLength(1);
+	});
+
 	it('counts a streaming started chat that is not in the loaded list, by its StartSession title', () => {
 		const chats = startedChats({ messages: [startSession('m1', 'chat-x', 'Watching the release checks')], sessions: [], streaming: new Set(['chat-x']) });
 		expect(chats.map((chat) => [chat.title, chat.id])).toEqual([['Watching the release checks', 'chat-x']]);

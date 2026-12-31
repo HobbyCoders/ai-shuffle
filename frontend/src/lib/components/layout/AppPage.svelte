@@ -119,6 +119,12 @@
 		if (!bootReconciled && !hasBootSendClaim(getInitGeneration())) return;
 		if (follow) layout.openChat(follow);
 	});
+	// However a chat was opened (reload, notification, Back), an older API user's
+	// chat is in neither list. Derived: the store also changes with every token.
+	const openChatId = $derived($activeSession?.sessionId ?? null);
+	$effect(() => {
+		if (bootReconciled && openChatId) untrack(() => void appData.listOpenApiUserSession());
+	});
 	// Settings and the web sidebar drawer are history entries of their own, in
 	// both shells (navigation/overlay-history).
 	onDestroy(installOverlayHistory());

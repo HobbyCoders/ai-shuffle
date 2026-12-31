@@ -205,6 +205,7 @@ const ROW_PATCHABLE_FIELDS: ReadonlySet<string> = new Set([
 	// The turn is held until the database has room: the row says Queued, not Working.
 	'start_queued',
 	'has_running_tasks',
+	'next_wake_at',
 	// A turn started or ended: a sidebar not watching that chat learns here
 	// whether its latest turn failed or was stopped.
 	'last_turn_failed',
@@ -441,7 +442,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 			const stamp = new Date().toISOString();
 			noteLocalRowStamp(doneSessionId, stamp);
 			const patched = mergeSessionPatch(doneSessionId, { updated_at: stamp });
-			if (!patched) scheduleSessionsReload();
+			// Open but not in the sidebar: a key's chat, whose wake-up and running
+			// work are pushed to its own user and not to us.
+			if (!patched) scheduleSessionsReload(isActiveSession);
 		}
 	}
 

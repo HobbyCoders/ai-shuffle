@@ -35,6 +35,8 @@ function phaseOf(status: SessionCardStatus): Phase | null {
 		case 'working':
 		case 'queued':
 		case 'parked':
+		// Its reply is not the last word: the chat picks the work up again.
+		case 'scheduled':
 		case 'needs_permission':
 		case 'has_question':
 			return 'running';

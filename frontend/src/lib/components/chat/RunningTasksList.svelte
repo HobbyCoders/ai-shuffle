@@ -57,6 +57,7 @@
 	import {
 		ChevronLeft,
 		ArrowRightLeft,
+		AlarmClock,
 		Bot,
 		ChevronDown,
 		CircleCheck,
@@ -76,7 +77,7 @@
 		X
 	} from 'lucide-svelte';
 	import { activeSession, streamingSessions, type ActiveSessionState } from '$lib/stores/active-session';
-	import { sessions } from '$lib/stores/app-data.svelte';
+	import { apiUserSessions, appData, sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
@@ -85,10 +86,12 @@
 	import { chatAnswer, watchChats } from '$lib/stores/watch-chats';
 	import { refreshWorkerPresence, watchWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { usageTargetDeviceName } from '$lib/stores/usage-target';
-	import { stopSession, stopSessionTask } from '$lib/api/sessions';
+	import { cancelSessionWakeup, stopSession, stopSessionTask } from '$lib/api/sessions';
 	import { backgroundActivity } from '$lib/api/background-activity';
 	import { cancelLimitResume } from '$lib/api/limit-resume';
 	import { pausedLabel, pausedWorkers } from './limit-resume';
+	import { openChatRow, scheduledWake } from './stoppable-work';
+	import { wakeWord } from '$lib/components/layout/session-card-data';
 	import { notify } from '$lib/stores/notifications';
 	import { visitSession } from '$lib/services/session-navigation';
 	import { buildShell } from '$lib/utils/platform';
@@ -180,6 +183,7 @@
 	}
 	/** Inline rows shown before the list caps its height and offers Show all. */
 	const INLINE_CAP = 6;
+	const WAKE_NAME = 'Scheduled wake-up';
 	const titleId = $props.id();
 
 	// ── Data (store-backed, no copies) ────────────────────────────────────────
@@ -197,6 +201,9 @@
 	});
 	// Keep the owner's watches fresh while this list is mounted.
 	$effect(() => watches.track());
+
+	/** The live clock (ticked below), for elapsed times and the wake-up's label. */
+	let now = $state(Date.now());
 
 	// ── UI state ──────────────────────────────────────────────────────────────
 	let filter = $state<RunFilter>('all');
@@ -223,6 +230,8 @@
 	// starting or ending never reopens a list they collapsed.
 	const inlineOpen = $derived($runningTasksOpen);
 	const toggleInline = () => runningTasksOpen.set(!runningTasksOpen.current);
+	/** The wake-up being cancelled (its time), until the chat's row drops it. */
+	let cancellingWake = $state<string | null>(null);
 	let ownSheetOpen = $state(false);
 	/** The last stop failure, shown inside the open sheet, which covers the banner. */
 	let sheetStopError = $state<string | null>(null);
@@ -255,6 +264,7 @@
 		movingWatch = null;
 		prefOpen = null;
 		prefError = null;
+		cancellingWake = null;
 		ownSheetOpen = false;
 		sheetStopError = null;
 	}
@@ -266,6 +276,16 @@
 	const paused = $derived(pausedWorkers(messages));
 	const counts = $derived(countRows(rows));
 	const hasRunning = $derived(counts.running > 0);
+	// A wake-up is not running work: it has a row, never a place in the counts.
+	const chatRow = $derived(openChatRow(sessionId, $sessions, $apiUserSessions));
+	const wakeAt = $derived(bound && !$streamingSessions?.has(sessionId!)
+		? scheduledWake({ sessionId: sessionId!, isStreaming: $activeSession.sessionId === sessionId && $activeSession.isStreaming, activeTasks: tasks }, chatRow)
+		: null);
+	const wakeCount = $derived(wakeAt ? 1 : 0);
+	const wakeShown = $derived(!!wakeAt && filter === 'all' && WAKE_NAME.toLowerCase().includes(query.trim().toLowerCase()));
+	$effect(() => {
+		if (cancellingWake && cancellingWake !== wakeAt) untrack(() => (cancellingWake = null));
+	});
 	const shown = $derived(visibleRows(rows, filter, query));
 	const groups = $derived(groupRows(shown));
 	const stopScope = $derived(stoppableRows(shown));
@@ -295,10 +315,10 @@
 	 * a watch live in another chat, this chat shows no Watches group at all.
 	 */
 	const prefOnly = $derived(!hasRunning && accountLiveWatches === 0 && !!$watches.preferredWorkerId);
-	/** Something to show: running work, a watch that is not stopped, or the preference. */
-	const hasContent = $derived(hasRunning || liveWatches > 0 || prefOnly);
+	/** Something to show: running work, a wake-up, a watch that is not stopped, or the preference. */
+	const hasContent = $derived(hasRunning || !!wakeAt || liveWatches > 0 || prefOnly);
 	$effect(() => { listed = variant === 'inline' && hasContent; });
-	const allRowCount = $derived(rows.length + watchRows.length);
+	const allRowCount = $derived(rows.length + wakeCount + watchRows.length);
 	/** The watch list has never loaded: an empty list here is unknown, not "none". */
 	const watchesUnknown = $derived($watches.error && !$watches.fetched);
 	// ── Placement (#565): the worker directory, shared with the runner pickers.
@@ -310,18 +330,18 @@
 	const showPreference = $derived(multiWorker || !!$watches.preferredWorkerId);
 	const inlineLineCount = $derived(
 		rows.reduce((n, r) => n + 1 + (r.type === 'swarm' && expanded[r.key] ? r.members.length : 0), 0) +
-			watchRows.length
+			wakeCount + watchRows.length
 	);
-	/** "2 agents · 1 shell task · 1 watch", or just the watches. */
+	/** "2 agents · 1 shell task · Wakes 3:00 PM · 1 watch", or just what there is. */
 	const fullSummary = $derived(
-		[counts.running ? countSummary(counts) : '', watchSummary(watchRows)].filter(Boolean).join(' · ') ||
+		[counts.running ? countSummary(counts) : '', wakeAt ? wakeWord(wakeAt, now) : '', watchSummary(watchRows)].filter(Boolean).join(' · ') ||
 			(watchesUnknown ? 'No tasks running · watches unavailable' : 'Nothing running')
 	);
 	const headLabel = $derived(
-		counts.running ? plural(counts.running, 'running task') : prefOnly ? 'Watches' : watchCount(liveWatches)
+		counts.running ? plural(counts.running, 'running task') : wakeAt ? WAKE_NAME : prefOnly ? 'Watches' : watchCount(liveWatches)
 	);
 	const headSub = $derived(
-		counts.running
+		counts.running || wakeAt
 			? fullSummary
 			: prefOnly
 				? `New watches: ${preference.label}`
@@ -369,12 +389,11 @@
 	});
 
 	// ── Live clock ────────────────────────────────────────────────────────────
-	let now = $state(Date.now());
 	let timer: ReturnType<typeof setInterval> | null = null;
 	const sheetVisible = $derived(variant === 'sheet' || variant === 'page' || ownSheetOpen);
 	const onScreen = $derived(sheetVisible || (variant === 'inline' && inlineOpen));
 	// Elapsed times tick each second; a watch's "Fired 5m ago" needs far less.
-	const tickMs = $derived(!onScreen ? 0 : hasRunning ? 1000 : watchRows.length ? 30_000 : 0);
+	const tickMs = $derived(!onScreen ? 0 : hasRunning ? 1000 : wakeAt || watchRows.length ? 30_000 : 0);
 	let timerMs = 0;
 	$effect(() => {
 		const ms = tickMs;
@@ -485,6 +504,28 @@
 			const detail = (error as { detail?: unknown } | null)?.detail;
 			return { ok: false, message: typeof detail === 'string' && detail ? `Couldn't stop the chat. ${detail}` : undefined };
 		}
+	}
+
+	/** Cancel the wake-up shown, and only that: the chat's Stop would also drop
+	 *  its other wake-ups and the notes held for its next turn. */
+	async function cancelWake() {
+		const chat = sessionId;
+		if (!chat || !wakeAt || cancellingWake || !canAct()) return;
+		cancellingWake = wakeAt;
+		const parkedElsewhere = chatRow?.remote_runtime_state === 'parked';
+		try {
+			// The answer says what the chat waits for now. The push may not reach
+			// us: a key's chat reports to its own user.
+			const { has_running_tasks, next_wake_at } = await cancelSessionWakeup(chat, wakeAt);
+			// A paired worker's chat that waits for nothing any more is not parked:
+			// left so, it would offer Stop.
+			const rests = parkedElsewhere && !has_running_tasks && !next_wake_at;
+			appData.mergeSessionPatch(chat, { has_running_tasks, next_wake_at, ...(rests && { remote_runtime_state: 'idle' as const }) });
+		} catch (error) {
+			const detail = (error as { detail?: unknown } | null)?.detail;
+			stopFailed(`Couldn't cancel the wake-up. ${typeof detail === 'string' && detail ? detail : 'Try again.'}`, chat);
+		}
+		if (sessionId === chat) cancellingWake = null;
 	}
 
 	/**
@@ -716,7 +757,7 @@
 	// Opened with only the preference to show: start on Watches, where it is.
 	let filterTouched = false;
 	$effect(() => {
-		if (sheetVisible && prefOnly && filter === 'all' && !query) untrack(() => {
+		if (sheetVisible && prefOnly && !wakeAt && filter === 'all' && !query) untrack(() => {
 			if (!filterTouched) filter = 'watches';
 		});
 	});
@@ -869,7 +910,7 @@
 		...(watchRows.length || filter === 'watches' || showPreference ? [{ id: 'watches' as const, label: 'Watches' }] : [])
 	]);
 	const filterCount = (id: RunFilter) =>
-		id === 'all' ? counts.running + liveWatches : id === 'agents' ? counts.agents : id === 'shell' ? counts.shell : liveWatches;
+		id === 'all' ? counts.running + wakeCount + liveWatches : id === 'agents' ? counts.agents : id === 'shell' ? counts.shell : liveWatches;
 	const emptyMessage = $derived(
 		query.trim()
 			? `No task matches “${query.trim()}”`
@@ -1314,6 +1355,31 @@
 	{/if}
 {/snippet}
 
+<!-- ── The wake-up a resting chat waits for ─────────────────────────────── -->
+{#snippet wakeGroup(size: 'compact' | 'roomy')}
+	{#if wakeAt}
+		<section class="group" aria-labelledby="{titleId}-wake-{size}">
+			<h3 class="group-head" id="{titleId}-wake-{size}"><span>Scheduled</span> <span class="group-count">1</span></h3>
+			<ul class="rows" role="list">
+				<li class="row size-{size}" data-row="wake">
+					<div class="row-inner">
+						<span class="row-icon" aria-hidden="true"><AlarmClock size={size === 'roomy' ? 16 : 13} strokeWidth={1.8} /></span>
+						<span class="row-name"><span class="name-text">{WAKE_NAME}</span></span>
+						<span class="row-meta"><b class="meta-time" title={new Date(wakeAt).toLocaleString()}>{wakeWord(wakeAt, now)}</b></span>
+						<span class="row-actions">
+							{#if cancellingWake}
+								<span class="icon-btn stop busy" role="status" aria-label="Cancelling the wake-up"><LoaderCircle size={size === 'roomy' ? 17 : 13} class="spin" /></span>
+							{:else if chatRow?.controllable !== false}
+								<button type="button" class="icon-btn stop" title="Cancel wake-up" aria-label="Cancel wake-up" disabled={!$actionsAllowed} onclick={cancelWake}><X size={size === 'roomy' ? 18 : 13} strokeWidth={2.5} /></button>
+							{/if}
+						</span>
+					</div>
+				</li>
+			</ul>
+		</section>
+	{/if}
+{/snippet}
+
 {#snippet groupView(label: string, list: RunRow[], size: 'compact' | 'roomy', groupId: string)}
 	{#if list.length}
 		<section class="group" aria-labelledby="{titleId}-{groupId}-{size}">
@@ -1419,7 +1485,7 @@
 				<button type="button" class="link" onclick={() => watches.refresh()}>Retry</button>
 			</p>
 		{/if}
-		{#if shown.length === 0 && shownWatches.length === 0}
+		{#if shown.length === 0 && !wakeShown && shownWatches.length === 0}
 			<div class="rt-empty">
 				{#if confirmedEmpty}<CircleCheck size={28} aria-hidden="true" />{/if}
 				<p>{emptyMessage}</p>
@@ -1431,6 +1497,7 @@
 		{:else}
 			{@render groupView('Agents', groups.agents, 'roomy', 'agents')}
 			{@render groupView('Shell', groups.shell, 'roomy', 'shell')}
+			{#if wakeShown}{@render wakeGroup('roomy')}{/if}
 			{@render watchGroup(shownWatches, 'roomy')}
 		{/if}
 		{#if showFinished && sessionId}
@@ -1467,7 +1534,7 @@
 				{#if hasRunning}
 					<StateIcon state="active" size={14} />
 				{:else}
-					<span class="watch-mark" aria-hidden="true"><Eye size={12} strokeWidth={2} /></span>
+					<span class="watch-mark" aria-hidden="true">{#if wakeAt}<AlarmClock size={12} strokeWidth={2} />{:else}<Eye size={12} strokeWidth={2} />{/if}</span>
 				{/if}
 				<span class="inline-label">{headLabel}</span>
 				<span class="inline-sub">{headSub}</span>
@@ -1496,6 +1563,7 @@
 			<div class="inline-body" class:capped={inlineLineCount > INLINE_CAP}>
 				{@render groupView('Agents', inlineGroups.agents, 'compact', 'agents')}
 				{@render groupView('Shell', inlineGroups.shell, 'compact', 'shell')}
+				{@render wakeGroup('compact')}
 				{@render watchGroup(watchRows, 'compact')}
 				{#if prefOnly}
 					<!-- No watch is live, but where new ones run is set: keep it changeable. -->

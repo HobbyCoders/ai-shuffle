@@ -102,6 +102,7 @@ def create_schema(cursor) -> None:
             session_id TEXT PRIMARY KEY,
             owner_device_id TEXT NOT NULL,
             state TEXT NOT NULL,
+            next_wake_at TEXT,
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
     """)
@@ -398,6 +399,7 @@ def _ensure_columns(cursor) -> None:
                 ("network_session_active", "local_revision", "BIGINT NOT NULL DEFAULT 0"),
                 ("network_session_active", "local_revision_epoch", "TEXT NOT NULL DEFAULT ''"),
                 ("network_session_active", "snoozed_until", "TEXT"),
+                ("network_session_runtime", "next_wake_at", "TEXT"),
                 ("sync_records", "quorum_free_hash", "TEXT"),
                 ("network_transcript_backfill_state", "generation", "BIGINT NOT NULL DEFAULT 1"),
                 ("network_transcript_backfill_state", "stalled_since", "BIGINT"))

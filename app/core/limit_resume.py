@@ -1314,29 +1314,37 @@ async def _resume_chat(row: Dict[str, Any], meta: Dict[str, Any]) -> Optional[st
 # ─── Cancel ─────────────────────────────────────────────────────────────────
 
 
-def pending(session_id: str) -> Optional[Dict[str, Any]]:
-    """The session's scheduled resume (``{"fire_at", ...meta}``), or None. Sync."""
+def pending(session_id: str, wakeup_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The session's scheduled resume (``{"fire_at", ...meta}``), or None: the
+    first one due, or the one with ``wakeup_id``. Sync."""
     from app.db import wakeups as wakeups_db
 
     rows = wakeups_db.get_session_wakeups(session_id, LIMIT_RESUME_SOURCE)
+    if wakeup_id is not None:
+        rows = [row for row in rows if row.get("id") == wakeup_id]
     if not rows:
         return None
     row = rows[0]
     return {**meta_of(row), "fire_at": float(row.get("fire_at") or 0.0), "wakeup_id": row.get("id")}
 
 
-async def cancel(session_id: str, *, authorize_once: Optional[Callable[[], None]] = None) -> bool:
+async def cancel(session_id: str, *, authorize_once: Optional[Callable[[], None]] = None,
+                 wakeup_id: Optional[str] = None) -> bool:
     async with _lock(session_id):
-        return await _cancel(session_id, authorize_once=authorize_once)
+        return await _cancel(session_id, authorize_once=authorize_once, wakeup_id=wakeup_id)
 
 
-async def _cancel(session_id: str, *, authorize_once: Optional[Callable[[], None]] = None) -> bool:
+async def _cancel(session_id: str, *, authorize_once: Optional[Callable[[], None]] = None,
+                  wakeup_id: Optional[str] = None) -> bool:
     """Cancel ``session_id``'s scheduled resume, or that of the paused worker
-    with this id. Returns whether one was pending."""
+    with this id. Returns whether one was pending. ``wakeup_id`` cancels that
+    resume only: a key's chat can hold the owner's and the key's own."""
     from app.core import wakeup_service
     from app.db.async_database import run_sync
 
-    current = await run_sync(pending, session_id)
+    current = await run_sync(pending, session_id, wakeup_id)
+    if current is None and wakeup_id is not None:
+        return False  # it fired or went while we waited for the lock
     if current is None:
         # The timer may have claimed its durable row and be waiting for our
         # lock. Cancel that opt-in in the durable log before fire can proceed.
@@ -1347,8 +1355,11 @@ async def _cancel(session_id: str, *, authorize_once: Optional[Callable[[], None
     # wake. Ordinary automatic resumes and paused workers keep their old auth.
     if (current or {}).get("once") and authorize_once is not None:
         authorize_once()
-    removed = await wakeup_service.cancel_session_wakeups_async(session_id, LIMIT_RESUME_SOURCE)
-    if not removed and not (current or {}).get("once"):
+    if wakeup_id is not None:
+        if not await wakeup_service.cancel_named_wakeups_async(session_id, [wakeup_id], []):
+            return False
+    elif (not await wakeup_service.cancel_session_wakeups_async(session_id, LIMIT_RESUME_SOURCE)
+          and not (current or {}).get("once")):
         return False
     owner = (current or {}).get("owner")
     await _record(session_id, _STATUS_CANCELLED, {

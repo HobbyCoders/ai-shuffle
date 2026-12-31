@@ -204,3 +204,60 @@ def test_the_owners_idle_summary_overrides_a_failure_kept_on_the_mirror(workers)
             _annotate_cluster_fields(rows)
     assert rows[0]["remote_runtime_state"] == "idle"
     assert rows[0]["last_turn_failed"] is False
+
+
+def test_a_mirror_learns_when_a_waiting_chat_wakes_and_forgets_it_after(workers):
+    import time
+    from datetime import datetime, timezone
+
+    from app.db import wakeups
+
+    a, b = workers("wake-owner"), workers("wake-viewer")
+    with a.active():
+        engine.create_network("Wakes")
+    join(a, b)
+    with a.active():
+        database.create_session(session_id="waits", profile_id="default", title="Waits", is_active=True)
+
+    def on_mirror():
+        with a.active():
+            catalog.publish_owned()
+            assert session_runtime.publish_owned(engine.context()) == 0  # quiet states do not churn
+        converge([a, b])
+        with b.active():
+            rows = [dict(database.get_session("waits"))]
+            with patch.object(database, "get_installs_map", return_value={
+                a.device_id: {"device_name": "Owner", "online": True, "approved": True},
+            }):
+                _annotate_cluster_fields(rows)
+            return rows[0]["remote_runtime_state"], rows[0]["next_wake_at"]
+
+    def iso(at):
+        return datetime.fromtimestamp(at, timezone.utc).isoformat()
+
+    first = float(int(time.time()) + 600)
+    with a.active():
+        wakeups.create_wakeup(id="wake", session_id="waits", prompt="Check", fire_at=first, source="schedule_wakeup")
+    assert on_mirror() == ("parked", iso(first))
+    # Moved without a change of state: the new time still travels.
+    a.sql("UPDATE pending_wakeups SET fire_at = ? WHERE id = 'wake'", (first + 60,))
+    assert on_mirror() == ("parked", iso(first + 60))
+    # Work that runs now outranks the wake, and the time is taken back.
+    with a.active():
+        background_tasks.upsert_background_task({"task_id": "shell", "session_id": "waits",
+                                                 "kind": "shell", "status": "running"})
+    assert on_mirror() == ("parked", None)
+    a.sql("DELETE FROM background_tasks")
+    a.sql("DELETE FROM pending_wakeups")
+    assert on_mirror() == ("idle", None)
+
+
+def test_a_summary_without_a_wake_is_the_record_an_older_worker_signs():
+    from app.network import policy
+
+    coll = policy.COLLECTIONS["session_runtime"]
+    row = {"session_id": "s", "owner_device_id": "d", "state": "idle", "updated_at": "t"}
+    assert coll.serialize_hook({**row, "next_wake_at": None}) == row
+    assert engine.content_hash(coll, row) == engine.content_hash(coll, {**row, "next_wake_at": None})
+    # And a record from one clears a time kept here.
+    assert coll.materialize_hook(dict(row))["next_wake_at"] is None

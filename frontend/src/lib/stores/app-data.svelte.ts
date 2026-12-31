@@ -10,7 +10,7 @@
 
 import type { Session, Profile, PaginatedSessions, CursorPaginatedSessions, SessionSearchResult } from '$lib/api/client';
 import { feedController } from './session/v2/feed-controller';
-import { api, searchSessionsPaginated, renameSession as apiRenameSession, setSessionActive as apiSetSessionActive } from '$lib/api/client';
+import { api, isApiError, searchSessionsPaginated, renameSession as apiRenameSession, setSessionActive as apiSetSessionActive } from '$lib/api/client';
 import { listClusterProjects, type ClusterProject } from '$lib/api/installs';
 import { refreshProjectsOverviewIfUsed } from './projects-overview';
 import type { Project } from './types';
@@ -905,21 +905,58 @@ async function searchSessionsInternal(query: string) {
 	}
 }
 
+/**
+ * `open`'s row, read by itself when it can be an API user's chat past `page`
+ * (the newest 100): its scheduled wake-up is shown from this row. Null when a
+ * list has the chat, or when it is gone, the owner's, or hidden from lists.
+ */
+async function apiUserSessionBeyond(page: PaginatedSessions, open: string | null): Promise<Session | null> {
+	if (!open || [...page.items, ..._state.sessions].some(row => row.id === open)) return null;
+	const held = _state.apiUserSessions.find(row => row.id === open);
+	// A held row is always read: even a complete page can be older than it. While the
+	// owner's list still loads, the chat may be on it: the page looks again after boot.
+	if (!held && (!page.has_more || _state.sessionListStatus === 'loading')) return null;
+	try {
+		const { messages: _messages, ...row } = await api.get<Session & { messages?: unknown }>(
+			`/sessions/${encodeURIComponent(open)}?message_limit=1`
+		);
+		return row.api_user_id && !row.hidden && !row.is_worker ? row : null;
+	} catch (e) {
+		if (isApiError(e) && e.status === 404) return null;
+		console.error('Failed to read the open API user session:', e);
+		return _state.apiUserSessions.find(row => row.id === open) ?? null;
+	}
+}
+
 async function loadApiUserSessionsInternal() {
 	_update(s => ({ ...s, apiUserSessionsLoading: true }));
 	try {
-		const result = await api.get<PaginatedSessions>(
+		const page = await api.get<PaginatedSessions>(
 			`/sessions/paginated?limit=100&offset=0&api_users_only=true&admin_only=false`
 		);
+		let open: string | null;
+		let beyond: Session | null;
+		// Another chat opened during the read: list that one, not the one left.
+		do {
+			open = activeSession.current.sessionId;
+			beyond = await apiUserSessionBeyond(page, open);
+		} while (activeSession.current.sessionId !== open);
 		_update(s => ({
 			...s,
-			apiUserSessions: result.items,
+			apiUserSessions: beyond ? [...page.items, beyond] : page.items,
 			apiUserSessionsLoading: false,
 		}));
 	} catch (e) {
 		console.error('Failed to load API user sessions:', e);
 		_update(s => ({ ...s, apiUserSessionsLoading: false }));
 	}
+}
+
+/** An open chat that neither list has can be an API user's: newer than the last load, or past its page. */
+async function listOpenApiUserSessionInternal() {
+	const open = activeSession.current.sessionId;
+	if (!open || [..._state.sessions, ..._state.apiUserSessions].some(row => row.id === open)) return;
+	await loadApiUserSessionsInternal();
 }
 
 /** The catalog as it stands once this worker's clone `projectId` is gone. */
@@ -1215,6 +1252,10 @@ export const appData = {
 		await loadApiUserSessionsInternal();
 	},
 
+	async listOpenApiUserSession() {
+		await listOpenApiUserSessionInternal();
+	},
+
 	async deleteSession(sessionId: string) {
 		// Optimistic removal: the row leaves at once, and only it comes back if the
 		// server refuses.
@@ -1248,7 +1289,7 @@ export const appData = {
 
 	/** Merge a server-pushed field patch (e.g. is_active from a
 	 *  user_session_updated WS event) into the matching row without a refetch.
-	 *  Returns true when a row was found and updated. */
+	 *  Returns true when a sidebar row was found and updated. */
 	mergeSessionPatch(sessionId: string, patch: Partial<Session>): boolean {
 		let found = false;
 		_update(s => ({
@@ -1258,6 +1299,10 @@ export const appData = {
 				found = true;
 				return { ...x, ...patch };
 			}),
+			// A key's chat is not in the sidebar, but its open view reads this row.
+			apiUserSessions: s.apiUserSessions.some(x => x.id === sessionId)
+				? s.apiUserSessions.map(x => (x.id === sessionId ? { ...x, ...patch } : x))
+				: s.apiUserSessions,
 		}));
 		notePushedFields(sessionId, patch);
 		if (found) {

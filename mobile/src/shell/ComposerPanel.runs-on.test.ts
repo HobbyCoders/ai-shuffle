@@ -30,6 +30,7 @@ vi.mock('$lib/stores/app-data.svelte', () => {
 	return {
 		projects: writable([{ id: 'project', name: 'ai-shuffle' }]),
 		clusterProjects: writable([]),
+		apiUserSessions: writable([]),
 		sessions,
 		appData: { loadSessions: vi.fn() }
 	};

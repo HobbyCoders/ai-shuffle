@@ -341,9 +341,87 @@ async def test_armed_wake_counts_as_running_work_until_cancelled(mock_db, monkey
     assert published == [[sid], [sid]]
 
 
+async def test_next_wake_at_is_set_only_while_the_wake_is_all_the_chat_waits_on(mock_db):
+    import time
+    from datetime import datetime, timezone
+
+    from app.db import background_tasks, database
+    from app.db import wakeups as wdb
+
+    def presence():
+        row = background_tasks.get_running_task_presence(["s"])["s"]
+        return row["has_running_tasks"], row["next_wake_at"]
+
+    def wake(id, fire_at):
+        wdb.create_wakeup(id=id, session_id="s", prompt="check", fire_at=fire_at, source="schedule_wakeup")
+
+    def task(status):
+        background_tasks.upsert_background_task(
+            {"task_id": "shell", "session_id": "s", "kind": "shell", "status": status})
+
+    database.create_session(session_id="s", profile_id="default")
+    assert presence() == (False, None)
+    soon = float(int(time.time()) + 600)
+    wake("later", soon + 600)
+    wake("first", soon)
+    assert presence() == (True, datetime.fromtimestamp(soon, timezone.utc).isoformat())
+    # Something runs now, so the chat is not just waiting for the time.
+    task("running")
+    assert presence() == (True, None)
+    task("completed")
+    assert presence()[1] is not None
+    # A wake that is due is about to start its turn.
+    wake("due", time.time() - 1)
+    assert presence() == (True, None)
+
+
 # ---------------------------------------------------------------------------
 # session deletion tidies up
 # ---------------------------------------------------------------------------
+
+async def test_cancelling_the_shown_wake_leaves_the_rest_of_the_chat_pending(mock_db):
+    from app.core import wakeup_service
+    from app.db import background_tasks, database, wakeups
+
+    sid = "s-one-of-three"
+    database.create_session(session_id=sid, profile_id="default")
+    now = time.time()
+    wakeups.create_wakeup(id="shown", session_id=sid, prompt="check", fire_at=now + 600)
+    wakeups.create_wakeup(id="later", session_id=sid, prompt="deliver", fire_at=now + 900,
+                          source="generation_done:job")
+    wakeups.create_wakeup(id="held", session_id=sid, prompt="a peer's note",
+                          fire_at=wakeup_service.NEVER_FIRE_AT, source=wakeup_service.HELD_PEER_SOURCE)
+
+    def pending():
+        return [w["id"] for w in wakeups.get_session_wakeups(sid)]
+
+    # One that has moved since is not the one shown: nothing is cancelled.
+    assert await wakeup_service.cancel_waiting_wake(sid, now + 300) is False
+    # Nor can the held note be named: it is not a wake-up.
+    assert await wakeup_service.cancel_waiting_wake(sid, wakeup_service.NEVER_FIRE_AT) is False
+    assert pending() == ["shown", "later", "held"]
+
+    shown = background_tasks.get_running_task_presence([sid])[sid]["next_wake_at"]
+    from datetime import datetime
+    assert await wakeup_service.cancel_waiting_wake(sid, datetime.fromisoformat(shown).timestamp()) is True
+    assert pending() == ["later", "held"]
+    # The chat now waits for the next one.
+    assert background_tasks.get_running_task_presence([sid])[sid]["next_wake_at"] > shown
+
+
+async def test_repeating_a_wake_ups_cancel_leaves_the_one_due_right_after(mock_db):
+    from app.core import wakeup_service
+    from app.db import database, wakeups
+
+    database.create_session(session_id="s-close", profile_id="default")
+    due = time.time() + 600
+    wakeups.create_wakeup(id="shown", session_id="s-close", prompt="check", fire_at=due)
+    wakeups.create_wakeup(id="next", session_id="s-close", prompt="check", fire_at=due + 0.5)
+    shown = wakeups.shown_time(due).timestamp()
+    assert await wakeup_service.cancel_waiting_wake("s-close", shown) is True
+    assert await wakeup_service.cancel_waiting_wake("s-close", shown) is False
+    assert [w["id"] for w in wakeups.get_session_wakeups("s-close")] == ["next"]
+
 
 async def test_session_delete_drops_pending_wakeups(mock_db):
     from app.core import wakeup_service
