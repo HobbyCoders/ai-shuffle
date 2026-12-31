@@ -225,7 +225,7 @@ class FileCacheCeiling:
         self._next_pass = self._soonest = self._next_report = self._cost_since = self._followed = clock()
         self._given_back = self._cost = 0
         self._left = 0  # of the database, after the last pass
-        self._helped = True  # whether that pass gave some back, or found more that may go
+        self._helped = True  # whether that pass gave a good part back, or found more that may go
         self._lowest = math.inf  # of the container's cache since the last pass
         self._wait = INTERVAL_SECONDS
 
@@ -289,47 +289,53 @@ class FileCacheCeiling:
         now, looked = self._clock(), -math.inf
         self._compare(seen, now)
         pieces, freed, in_use = self._pieces, 0, False
-        # With what cannot go yet, as it is being written: it is memory too. But what is
-        # in use must not go in its place.
+        # With what cannot go yet, as it is being written: it is memory too.
         total = sum(piece.cached for piece in pieces.values())
-        stuck = sum(piece.cached for piece in pieces.values() if not piece.clean)
+        # But what is in use must not go in its place. So this is without it, and without
+        # what stayed when its turn came.
+        todo = {key: pieces[key].clean for key in seen if pieces[key].clean}
         # A little below the ceiling, so that small steps follow and not one every pass.
         step = self._ceiling // 16
         # First what costs the least reading for the memory it frees, and of that what
         # was not read for longest.
-        for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
+        for key in sorted(todo, key=lambda key: (
                 pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
             piece, now = pieces[key], self._clock()  # it may be a later part of this pass
             if total > self._ceiling and now - looked > PASS_SECONDS:
                 # The look may have taken many parts, and some of what it found be gone.
-                total = freed + self._still_there(seen)
+                current = self._still_there(seen)
+                total = freed + sum(cached for cached, _ in current.values())
+                todo = {key: current[key][1] for key in todo}
                 now = looked = self._clock()
             wanted = min(total - self._ceiling + step, PASS_BYTES) if total > self._ceiling else 0
             if now - self._cost_since >= INTERVAL_SECONDS:
                 self._cost, self._cost_since = 0, now
-            above = total - freed - stuck > self._limit
-            if self._cost + piece.again > (READ_AGAIN_ABOVE_BYTES if above else READ_AGAIN_BYTES):
+            above = sum(todo.values()) > self._limit
+            if piece.again and self._cost + piece.again > (READ_AGAIN_ABOVE_BYTES if above else READ_AGAIN_BYTES):
                 in_use = True
                 break
             if freed >= wanted or freed + piece.cached > PASS_BYTES:
                 break
             if given := self._drop(key, now):
                 freed, self._cost = freed + given, self._cost + piece.again
+            del todo[key]
             yield
         left = total - freed
-        self._helped, self._left = freed > 0 or total >= self._left + step and not in_use, left
+        self._helped, self._left = freed >= step or total >= self._left + step and not in_use, left
         # At once while that helps: not when what is left is in use or being written.
-        self._wait = (0 if left - stuck > self._limit and freed >= step and not in_use
+        self._wait = (0 if sum(todo.values()) > self._limit and freed >= step and not in_use
                       else _QUIET_SECONDS if total < self._ceiling // 2 else INTERVAL_SECONDS)
         self._note(freed, left, left > self._ceiling and in_use, now)
 
-    def _still_there(self, seen: dict[tuple[str, int], tuple[int, int]]) -> int:
-        """How much of what the look found. Only the files that had something cached, so
+    def _still_there(self, seen: dict[tuple[str, int], tuple[int, int]]) -> dict[tuple[str, int], tuple[int, int]]:
+        """What is left of what the look found. Only the files that had something cached, so
         this is quick where walking the whole database is not, and is done in one go."""
         current: dict[tuple[str, int], tuple[int, int]] = {}
         for path in dict.fromkeys(path for path, _ in seen):
             self._look_at(path, current)
-        return sum(min(cached, current.get(key, (0, 0))[0]) for key, (cached, _) in seen.items())
+        gone = 0, 0
+        return {key: (min(cached, current.get(key, gone)[0]), min(clean, current.get(key, gone)[1]))
+                for key, (cached, clean) in seen.items()}
 
     def _look_at(self, path: str, seen: dict[tuple[str, int], tuple[int, int]]) -> None:
         # PostgreSQL may remove or shorten a file at any moment.

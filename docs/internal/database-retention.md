@@ -61,10 +61,12 @@ matters, and these options do not promise zero I/O or zero index-lock contention
 Session SQL budgets and pooled autocommit state are restored on success/failure.
 Both rest between their reads (`vacuum_cost_delay`, `app/db/sql_timeouts.py`), so that
 they do not fill the file cache faster than it is given back. `VACUUM` reads 70-120 MB/s then, and
-changes at most 16 MB/s. Each table has an hour, so one with a lot to clean, as after the first
-packing passes, neither runs out of time nor keeps the others from theirs. Meanwhile an index
+changes at most 16 MB/s. Each table has an hour at most, so one with a lot to clean, as after the
+first packing passes, does not keep the others from their turn. That is a limit and no promise: a
+table that needs longer is stopped there, and the next pass tries again. Meanwhile an index
 build on that table waits for a later pass, and the table rebuild for the end; reads and writes
-go on. An app stop ends the statement in progress.
+go on. When the app stops, no further table is begun; the statement in progress ends when the
+connections are closed.
 When enough of a table is free space, the same maintenance pass then gives it back
 to the disk; see [Giving free space back to the disk](#giving-free-space-back-to-the-disk).
 

@@ -52,9 +52,10 @@ class World:
             real_close(fd)
 
         def advise(fd, offset, length, advice):
-            if advice == os.POSIX_FADV_DONTNEED and self.cached.get(names[fd], 0) > self.kept:
+            stays = max(self.kept, self.dirty.get(names[fd], 0))
+            if advice == os.POSIX_FADV_DONTNEED and self.cached.get(names[fd], 0) > stays:
                 self.given.append(names[fd])
-                self.cached[names[fd]] = self.kept
+                self.cached[names[fd]] = stays
 
         monkeypatch.setattr(page_cache, "PIECE_BYTES", 1024**4)  # every file is one piece here
         monkeypatch.setattr(page_cache.os, "open", opening)
@@ -387,6 +388,22 @@ def test_what_is_being_written_does_not_cost_what_is_in_use_its_place(world: Wor
     assert sum(read) <= 11 * page_cache.READ_AGAIN_BYTES
 
 
+def test_nor_does_what_was_not_on_disk_yet_when_the_rest_of_it_went(world: World) -> None:
+    hot = _hot_at_the_floor(world, 16)  # 512 MB, all that the bound allows
+    for index in range(32):
+        world.file(f"read-{index:02}", 32)
+        world.dirty[f"read-{index:02}"] = 3 * MB
+    given = world.step()
+    assert len(given) >= 32 and len(set(given) & set(hot)) * 32 <= 64
+
+
+def test_what_costs_no_reading_goes_whatever_was_spent(world: World) -> None:
+    _known_in_use(world)  # below the bound now, after a time above it 14 seconds ago
+    world.bound._cost, world.bound._cost_since = page_cache.READ_AGAIN_ABOVE_BYTES, world.now + 1
+    world.file("scan", 40)
+    assert world.step() == ["scan"]
+
+
 def test_more_in_use_than_the_bound_is_not_read_again_at_any_rate(world: World) -> None:
     hot = _hot_at_the_floor(world, 20)  # 640 MB
     read = _read_every_second(world, hot, 150)
@@ -441,6 +458,23 @@ def test_growth_that_is_not_the_databases_is_looked_into_at_the_slow_pace(
     for _ in range(15):
         world.step(1)
     assert world.total() <= page_cache.FLOOR_BYTES and peak <= 320 * MB + 15 * 100 * MB
+
+
+def test_a_trickle_to_give_back_does_not_make_for_one_slow_look_after_the_other(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hot = _hot_at_the_floor(world, 15)
+    clock = itertools.count(step=0.05)  # a look takes a second or more
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
+    looks = 0
+    for second in range(300):
+        world.others += 100 * MB  # a build
+        world.file(f"new-{second:03}", 1)
+        looks += _looks(world)
+        world.cached.update(dict.fromkeys(hot, 32 * MB))
+    # Per 15 seconds: one that gives back what may go of the hot ones, the one that follows
+    # it, and one after that one's rest.
+    assert 1 <= looks <= 3 * 300 // INTERVAL_SECONDS
 
 
 def _known_in_use(world: World) -> list[str]:
@@ -506,7 +540,7 @@ def test_a_budget_window_that_ends_during_the_measurement_is_over(
     world.bound._cost, world.bound._cost_since = 0, world.now + 1  # 14 seconds old at the next pass
     measured = world.bound._still_there
 
-    def slowly(*args) -> int:
+    def slowly(*args) -> dict:
         world.now += 2
         return measured(*args)
 
