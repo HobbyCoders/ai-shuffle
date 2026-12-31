@@ -1,4 +1,5 @@
 import subprocess
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -18,7 +19,7 @@ def target(monkeypatch, tmp_path):
     sessions = [{'id': 'busy', 'project_id': 'legacy', 'project_v2_id': 'pv2', 'branch': 'feature'}]
     monkeypatch.setattr(activity, 'get_checkouts_by_path', lambda _: [{'project_id': 'pv2'}])
     monkeypatch.setattr(activity, 'resolve_project_v2', lambda _: {'id': 'pv2'})
-    listing = Mock(side_effect=lambda *args: sessions)
+    listing = Mock(side_effect=lambda *args, columns: sessions)
     monkeypatch.setattr(activity, 'list_sessions_for_cleanup', listing)
     monkeypatch.setattr(activity, '_live_session_ids', lambda: {'busy'})
     monkeypatch.setattr(activity.task_registry, 'has_active_background_work', lambda _: False)
@@ -31,7 +32,7 @@ def test_same_branch_different_directory_is_busy(target):
     here, _, _, listing = target
     assert activity.busy_git_target_sessions('legacy', here) == ['busy']
     # Only sessions that can be active are read, never the whole project.
-    listing.assert_called_with('legacy', 'pv2', {'busy'})
+    listing.assert_called_with('legacy', 'pv2', {'busy'}, columns=activity._CANDIDATE_COLUMNS)
 
 def test_late_linked_folder_reads_sessions_of_both_identities(target, monkeypatch):
     here, _, _, listing = target
@@ -40,7 +41,7 @@ def test_late_linked_folder_reads_sessions_of_both_identities(target, monkeypatc
     monkeypatch.setattr(activity, 'get_checkouts_by_path',
                         lambda _: [{'project_id': 'pv2'}, {'project_id': 'local:legacy'}])
     assert activity.busy_git_target_sessions('legacy', here) == ['busy']
-    listing.assert_called_with('legacy', ['pv2', 'local:legacy'], {'busy'})
+    listing.assert_called_with('legacy', ['pv2', 'local:legacy'], {'busy'}, columns=activity._CANDIDATE_COLUMNS)
 
 def test_same_directory_different_branch_metadata_is_busy(target, monkeypatch):
     here, _, sessions, _ = target
@@ -68,9 +69,10 @@ def test_project_listing_reads_only_possibly_active_sessions(mock_db):
     cursor = mock_db.cursor()
     cursor.execute("UPDATE sessions SET project_v2_id='pv2' WHERE id IN ('live', 'finished')")
     mock_db.commit()
-    assert {row['id'] for row in list_sessions_for_cleanup('legacy', 'pv2')} == {'live', 'finished'}
-    assert [row['id'] for row in list_sessions_for_cleanup('legacy', 'pv2', {'live', 'elsewhere'})] == ['live']
-    assert list_sessions_for_cleanup('legacy', 'pv2', set()) == []
+    listed = partial(list_sessions_for_cleanup, 'legacy', 'pv2', columns=('id',))
+    assert {row['id'] for row in listed()} == {'live', 'finished'}
+    assert listed({'live', 'elsewhere'}) == [{'id': 'live'}]
+    assert listed(set()) == []
 
 def test_background_work_without_model_lease_is_busy(target, monkeypatch):
     monkeypatch.setattr(activity, '_live_session_ids', lambda: set())

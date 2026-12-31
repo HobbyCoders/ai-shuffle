@@ -972,7 +972,7 @@ async def test_release_checkout_closes_idle_siblings_and_runtime_cwds(monkeypatc
     target = tmp_path / "checkout"
     target.mkdir()
     monkeypatch.setattr(checkouts, "get_checkouts_by_path", lambda p: [{"project_id": "v2"}])
-    monkeypatch.setattr(sessions, "list_sessions_for_cleanup", lambda *a: [
+    monkeypatch.setattr(sessions, "list_sessions_for_cleanup", lambda *a, columns: [
         {"id": "idle"}, {"id": "unrelated"},
     ])
     monkeypatch.setattr(project_resolver, "resolve_existing_cwd", lambda s:

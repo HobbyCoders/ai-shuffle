@@ -1809,7 +1809,7 @@ def list_sessions_listing_pr(pr_number: int, pr_url: Optional[str] = None) -> li
 def list_sessions_for_cleanup(project_id: str,
                               project_v2_id: Optional[str | Iterable[str]] = None,
                               session_ids: Optional[Iterable[str]] = None, *,
-                              columns: tuple[str, ...] = ("*",)) -> list:
+                              columns: tuple[str, ...]) -> list:
     """All potential checkout users, including hidden workers and older sessions.
 
     Unlike the sidebar list, this safety query has no page or install filter.
@@ -1818,7 +1818,9 @@ def list_sessions_for_cleanup(project_id: str,
     linked late keeps its placeholder, #802).
     ``session_ids`` narrows it to those sessions (an activity check that
     already knows which sessions can be active); empty reads nothing.
-    ``columns`` names the only session columns the caller uses.
+    ``columns`` names every session column the caller and the helpers it passes
+    the rows to use. It has no default: a whole row carries large JSON columns,
+    and a long-used project has thousands of rows.
     """
     v2_ids = ([project_v2_id] if isinstance(project_v2_id, str)
               else sorted(set(project_v2_id or ()))) or [project_id]

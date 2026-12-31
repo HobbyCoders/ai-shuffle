@@ -801,12 +801,15 @@ class WorktreeManager:
         sessions whose legacy project/worktree IDs belong to another worker.
         """
         from app.core.checkout_manager import _dir_is_worktree, _resolve_checkout_path
-        from app.core.project_resolver import resolve_existing_cwd
+        from app.core.project_resolver import CWD_COLUMNS, resolve_existing_cwd
         from app.db.sessions import list_sessions_for_cleanup
-        from app.network.control import owner_of
+        from app.network.control import OWNER_COLUMNS, owner_of
 
+        # The response's session fields (SessionInfo, which session_filter also
+        # reads), then what decides each session's owner and folder.
+        columns = ("id", "title", "status", "updated_at", *OWNER_COLUMNS, *CWD_COLUMNS)
         sessions_by_path = {}
-        for session in list_sessions_for_cleanup(project_id, project_id):
+        for session in list_sessions_for_cleanup(project_id, project_id, columns=columns):
             if owner_of(session) is not None:
                 continue
             if session_filter is not None and not session_filter(session):

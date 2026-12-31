@@ -166,6 +166,10 @@ async def panel_read(kind: str, peer_id: str, read, on_changed=None, *, max_age=
     return await asyncio.shield(task)
 
 
+# Every session column owner_of reads. A row without them counts as ours.
+OWNER_COLUMNS = ("owner_device_id", "instance_id")
+
+
 def owner_of(session_row: Dict[str, Any]) -> Optional[str]:
     """The device id that executes this session, or None when it is ours."""
     ctx = engine.context()
