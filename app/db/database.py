@@ -4083,6 +4083,31 @@ def _prune_notifications_cap(cap, *, stop=None):
 
 
 @background_database_work
+def _vacuum_tables(cursor: Any, options: str, stop: Optional[Event]) -> list[str]:
+    """VACUUM one table after the other, small ones first; what failed.
+
+    One statement for the whole database would have one time limit for all of it: a
+    table with a lot to clean would keep those after it from their turn, every time.
+    """
+    # As a VACUUM without a name does: TOAST tables come with theirs.
+    cursor.execute("SELECT oid::regclass::text AS name FROM pg_class WHERE relkind IN ('r', 'm') "
+                   "AND relpersistence <> 't' ORDER BY relpages, oid")
+    failed = []
+    for name in [row["name"] for row in cursor.fetchall()]:
+        if stop is not None and stop.is_set():
+            break
+        try:
+            cursor.execute(f"VACUUM ({options}) {name}")
+        except psycopg2.errors.UndefinedTable:
+            pass  # dropped meanwhile
+        except psycopg2.Error as e:
+            logger.warning("VACUUM of %s failed: %s", name, e)
+            failed.append(f"{name}: {e}".strip())
+            if cursor.connection.closed:
+                break
+    return failed
+
+
 def run_database_maintenance(
     skip_vacuum: bool = False, *, stop: Optional[Event] = None,
 ) -> dict[str, Any]:
@@ -4223,8 +4248,8 @@ def run_database_maintenance(
                 # table that stays locked fails ANALYZE for all; this skips only that one.
                 if results["analyze"] != "ok" and not skip_vacuum:
                     options += ", ANALYZE"
-                vacuum_cursor.execute(f"VACUUM ({options})")
-            results["vacuum"] = "ok"
+                failed = _vacuum_tables(vacuum_cursor, options, stop)
+            results["vacuum"] = f"error: {'; '.join(failed)}" if failed else "ok"
         finally:
             # Cleanup belongs only to this checkout, even if initialization
             # failed before creating a cursor. Never reuse ANALYZE's cursor.

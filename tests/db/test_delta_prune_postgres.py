@@ -217,6 +217,82 @@ def test_statistics_of_a_locked_table_are_waited_for_and_never_cost_the_others_t
         assert {row["tablename"] for row in cur.fetchall()} == ({"locked", "unlocked"} if released else {"unlocked"})
 
 
+@pytest.fixture
+def vacuumed(pg, monkeypatch):
+    """Tables with old rows, small ones around a large one, and which of them a
+    VACUUM has been through since."""
+    connect, open_connection = pg
+    large, small = "vacuumed_large", ["vacuumed_1", "vacuumed_2", "vacuumed_3"]
+
+    def drop():
+        for table in (large, *small):
+            conn.cursor().execute(f"DROP TABLE IF EXISTS {table}")
+
+    with connect() as conn:
+        drop()
+        for table in (small[0], large, *small[1:]):  # one row on each page
+            conn.cursor().execute(f"CREATE TABLE {table} (x text) WITH (fillfactor = 10, autovacuum_enabled = off)")
+            conn.cursor().execute(f"INSERT INTO {table} SELECT repeat('x', 900) FROM generate_series(1, %s)",
+                                  (6000 if table == large else 20,))
+    with connect() as conn:
+        for table in (large, *small):
+            conn.cursor().execute(f"DELETE FROM {table}")
+    monkeypatch.setattr(database, "get_db", connect)
+    monkeypatch.setattr(database, "exempt_from_start_pressure", lambda conn: None)
+    monkeypatch.setattr(retention, "mutate_batches", lambda *a, **k: 0)
+    monkeypatch.setattr(database, "_prune_notifications_cap", lambda *a, **k: 0)
+    monkeypatch.setattr(table_rebuild, "run_pass", lambda **k: {"result": "nothing to do"})
+
+    def run(cursor_factory=RealDictCursor, **kwargs):
+        def connection():
+            conn = open_connection()
+            conn.cursor_factory = cursor_factory
+            return conn
+        monkeypatch.setattr(database, "get_connection", connection)
+        result = database.run_database_maintenance(**kwargs)["vacuum"]
+        with connect() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT relname FROM pg_stat_user_tables WHERE last_vacuum IS NOT NULL AND relname = ANY(%s)",
+                        ([large, *small],))
+            return result, {row["relname"] for row in cur.fetchall()}
+
+    yield large, set(small), run
+    with connect() as conn:
+        drop()
+
+
+def test_a_table_over_its_time_limit_costs_no_other_table_its_turn(vacuumed):
+    large, small, run = vacuumed
+
+    class ShortLimit(RealDictCursor):
+        def execute(self, query, params=None):
+            # The large table takes 3 seconds then, and the others next to nothing.
+            query = {"SET statement_timeout": "SET statement_timeout = '1s'",
+                     "SET vacuum_cost_delay": "SET vacuum_cost_delay = '100ms'"}.get(str(query).split(" =")[0], query)
+            return super().execute(query, params)
+
+    result, done = run(ShortLimit)
+    assert done == small
+    assert result.startswith("error: ") and large in result and not any(table in result for table in small)
+    result, done = run()
+    assert result == "ok" and done == {large, *small}
+
+
+def test_an_app_stop_ends_the_cleaning_between_two_tables(vacuumed):
+    large, small, run = vacuumed
+    stop, started = threading.Event(), []
+
+    class Stopping(RealDictCursor):
+        def execute(self, query, params=None):
+            if str(query).startswith("VACUUM"):
+                started.append(query)
+                stop.set()
+            return super().execute(query, params)
+
+    _, done = run(Stopping, stop=stop)
+    assert len(started) == 1 and large not in done
+
+
 @pytest.mark.parametrize("streaming", [True, False])
 def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, streaming):
     connect, open_connection = pg
@@ -229,8 +305,8 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
             return cur.fetchone()["analyze_count"]
 
     def pace(cur):
-        cur.execute("SELECT current_setting('vacuum_cost_delay') AS pace")
-        return cur.fetchone()["pace"]
+        cur.execute("SELECT current_setting('vacuum_cost_delay') AS pace, current_setting('vacuum_cost_limit') AS step")
+        return tuple(cur.fetchone().values())
 
     sampled, paces = samplings(), []
     queries, returned = [], []
@@ -244,6 +320,13 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
 
     vacuum_connection = open_connection()
     vacuum_connection.cursor_factory = Cursor
+    def analyze_timeouts(cur):
+        sql_timeouts.analyze_timeouts(cur)
+        assert pace(cur) == ("2ms", "200")
+        analyzed.append(cur)
+
+    analyzed = []
+    monkeypatch.setattr(database, "analyze_timeouts", analyze_timeouts)
     # No process-global pool or production database is consulted by this test.
     monkeypatch.setattr(database, "get_db", connect)
     monkeypatch.setattr(database, "get_connection", lambda: vacuum_connection)
@@ -270,8 +353,8 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
         result = database.run_database_maintenance(skip_vacuum=streaming)
         assert result["vacuum"] == "ok"
         assert returned == [False]
-        assert paces == [sql_timeouts._VACUUM_PACE]
-        vacuum = next(q for q in queries if q.startswith("VACUUM"))
+        assert analyzed and set(paces) == {("5ms", "200")}
+        vacuum = next(q for q in queries if q.startswith("VACUUM") and "fluid_session_events" in q)
         assert "TRUNCATE FALSE" in vacuum and "SKIP_LOCKED" in vacuum and "PARALLEL 0" in vacuum
         assert samplings() == sampled + 1  # reading the tables twice for it costs about 1 GB
         assert "FULL" not in vacuum
@@ -333,8 +416,8 @@ def test_vacuum_failure_never_uses_released_analyze_cursor(pg, cluster, monkeypa
     pool = base._RetainingThreadedConnectionPool(
         1, 1, reserved=0, host="127.0.0.1", port=cluster["port"], user=cluster["user"],
         password=cluster["password"], dbname=cluster["database"],
-        connection_factory=FaultConnection, cursor_factory=FaultCursor,
-        options="-c statement_timeout=30s -c lock_timeout=30s",
+        connection_factory=FaultConnection, cursor_factory=FaultCursor,  # an install with a pace of its own
+        options="-c statement_timeout=30s -c lock_timeout=30s -c vacuum_cost_delay=1ms -c vacuum_cost_limit=50",
     )
 
     def vacuum_checkout():
@@ -367,8 +450,10 @@ def test_vacuum_failure_never_uses_released_analyze_cursor(pg, cluster, monkeypa
             cur.execute("SELECT current_setting('statement_timeout') AS statement, "
                         "current_setting('lock_timeout') AS lock, "
                         "current_setting('vacuum_cost_delay') AS pace, "
+                        "current_setting('vacuum_cost_limit') AS step, "
                         "current_setting('max_parallel_maintenance_workers') AS workers")
-            assert cur.fetchone() == {"statement": "30s", "lock": "30s", "pace": "0", "workers": "2"}
+            assert cur.fetchone() == {"statement": "30s", "lock": "30s", "pace": "1ms", "step": "50",
+                                      "workers": "2"}
             conn.rollback()
     finally:
         state["armed"] = False

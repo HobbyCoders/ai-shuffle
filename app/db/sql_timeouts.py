@@ -32,17 +32,23 @@ def transcript_decode_timeouts(cursor: Any) -> None:
         cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '5min'")
 
 
+# At full speed ANALYZE and VACUUM read 200-500 MB/s, faster than app/core/page_cache.py
+# can empty the cache. So PostgreSQL rests this long after each 100 pages read or 10
+# changed. VACUUM: 70-120 MB/s, or 16 MB/s where every page changes. ANALYZE: 50 MB/s;
+# it reads far less, and holds all its table locks until it ends.
+_ANALYZE_PACE, _VACUUM_PACE = "2ms", "5ms"
+_PACE_STEP = 200  # PostgreSQL's default, which these are for
+# For one table. At its pace that is enough to change 55 GB.
+_VACUUM_LIMIT = "1h"
+
+
 def analyze_timeouts(cursor: Any) -> None:
     """Statistics may scan a large database, but must not wait indefinitely."""
     if isinstance(cursor, psycopg2.extensions.cursor):
+        cursor.execute(f"SET LOCAL vacuum_cost_delay = '{_ANALYZE_PACE}'")
+        cursor.execute(f"SET LOCAL vacuum_cost_limit = {_PACE_STEP}")
         cursor.execute("SET LOCAL statement_timeout = '5min'")
         cursor.execute("SET LOCAL lock_timeout = '30s'")
-
-
-# At full speed VACUUM reads 500 MB/s and more, faster than app/core/page_cache.py can
-# empty the cache. So PostgreSQL rests this long after each 100 pages read or 10 changed:
-# 70-120 MB/s. ANALYZE reads far less, and holds all its table locks until it ends.
-_VACUUM_PACE = "5ms"
 
 
 @contextmanager
@@ -56,19 +62,22 @@ def vacuum_timeouts(cursor: Any) -> Iterator[None]:
         yield
         return
     cursor.execute("SELECT current_setting('statement_timeout') AS statement, "
-                   "current_setting('lock_timeout') AS lock, current_setting('vacuum_cost_delay') AS pace")
+                   "current_setting('lock_timeout') AS lock, current_setting('vacuum_cost_delay') AS pace, "
+                   "current_setting('vacuum_cost_limit') AS step")
     row = cursor.fetchone()
-    previous = (row["statement"], row["lock"], row["pace"]) if isinstance(row, Mapping) else tuple(row)
+    previous = (row["statement"], row["lock"], row["pace"], row["step"]) if isinstance(row, Mapping) else tuple(row)
     try:
-        cursor.execute("SET statement_timeout = '15min'")
+        cursor.execute(f"SET statement_timeout = '{_VACUUM_LIMIT}'")
         cursor.execute("SET lock_timeout = '30s'")
         cursor.execute(f"SET vacuum_cost_delay = '{_VACUUM_PACE}'")
+        cursor.execute(f"SET vacuum_cost_limit = {_PACE_STEP}")
         yield
     finally:
         try:
             cursor.execute("SELECT set_config('statement_timeout', %s, false), "
                            "set_config('lock_timeout', %s, false), "
-                           "set_config('vacuum_cost_delay', %s, false)", previous)
+                           "set_config('vacuum_cost_delay', %s, false), "
+                           "set_config('vacuum_cost_limit', %s, false)", previous)
         except Exception:
             cursor.connection.close()
             raise
