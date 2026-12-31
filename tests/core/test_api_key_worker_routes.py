@@ -38,6 +38,7 @@ ALLOWED_ROUTES = {
     "POST /api/v1/session/{session_id}/interrupt": "Stop",
     "POST /api/v1/sessions/{session_id}/tasks/{task_id}/stop": "Stop of one background task",
     "POST /api/sessions/{session_id}/swarms/{swarm_id}/cancel": "Stop of a Swarm",
+    "POST /api/v1/sessions/{session_id}/wakeup/cancel": "Stop of one wake-up; the chat's Stop drops them all",
     "POST /api/v1/sessions/{session_id}/fork": "the copy is the key's own",
     "POST /api/v1/network/sessions/{session_id}/fork-here": "the copy is the key's own",
     "POST /api/v1/logs/client-error": "a report about the page; it changes no chat",
