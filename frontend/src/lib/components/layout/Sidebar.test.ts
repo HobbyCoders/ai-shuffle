@@ -63,7 +63,7 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 	projectCatalogReady: mocks.projectCatalogReady,
 	clusterCatalogIncomplete: mocks.clusterCatalogIncomplete,
 	sessionsHasMore: mocks.sessionsHasMore,
-	settledTotal: { subscribe: (run: (count: number) => void) => mocks.sessions.subscribe(rows => run(rows.filter((row: any) => !row.hidden && !row.is_active && row.status !== 'archived').length)) },
+	settledTotal: { subscribe: (run: (count: number) => void) => mocks.sessions.subscribe(rows => run(rows.filter((row: any) => !row.hidden && !row.is_active && !row.snoozed_until && row.status !== 'archived').length)) },
 	sessionsLoadingMore: mocks.sessionsLoadingMore,
 	sessionListStatus: mocks.sessionListStatus,
 	appData: {
@@ -1355,7 +1355,7 @@ describe('A row the user is on keeps its section', () => {
 		open('two');
 		await tick();
 		await tick();
-		expect(scrollBy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 900 + 63 + 88 - 400 }));
+		expect(scrollBy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 900 + 63 + 92 - 400 }));
 		mocks.sessions.set([chat('one', 1), chat('two', 2, { turn_count: 4 })]);
 		await tick();
 		await tick();
@@ -1552,6 +1552,35 @@ describe('Sidebar Snoozed lane', () => {
 		expect(cardIds(document.querySelector('[data-group="settled"]')!)).toEqual(['settled']);
 	});
 
+	it('is held at the foot of the list, straight above Settled', async () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+		mocks.sessions.set([
+			session('active', 'Active chat', 'visible-project', true),
+			snoozed('soon', 'Soon snooze', 30),
+			session('settled', 'Settled chat', 'visible-project', false),
+		]);
+		render(Sidebar, sidebarProps);
+		const list = document.querySelector('.list')!;
+		const feet = () => [...list.querySelectorAll(':scope > .foot')].map((foot) => foot.textContent?.trim());
+		expect(feet()).toEqual(['Snoozed 1', 'Settled 1']);
+		expect(list.classList).toContain('feet-shown');
+
+		// The chat is in view, well above the Settled line, so one click closes the lane.
+		vi.spyOn(list.querySelector('.settled-foot')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 0, 40));
+		await fireEvent.click(screen.getByRole('button', { name: /^Snoozed/ }));
+		expect(snoozedIds()).toEqual([]);
+		expect(list.querySelector('.snoozed-foot')!.nextElementSibling).toBe(list.querySelector('.settled-foot'));
+
+		// With no settled chat it stands on the bar itself.
+		mocks.sessions.set([snoozed('soon', 'Soon snooze', 30)]);
+		await tick();
+		expect(list.querySelector('.snoozed-foot')!.classList).not.toContain('lifted');
+		// An empty Settled line would still draw its fade over the last snoozed chat.
+		expect(list.querySelector('.settled-foot')).toBeNull();
+		expect(list.classList).toContain('foot-shown');
+		expect(list.classList).not.toContain('feet-shown');
+	});
+
 	it('moves a row back to Active on its own the moment its time passes', async () => {
 		vi.useFakeTimers({ now: NOW });
 		mocks.sessions.set([snoozed('soon', 'Soon snooze', 1), session('settled', 'Settled chat', 'visible-project', false)]);
@@ -1581,6 +1610,54 @@ describe('Sidebar Snoozed lane', () => {
 
 // Each test renders the full sidebar and clicks through a multi-page run; the
 // default 5 s budget is too tight when the whole suite shares the CPU.
+describe('A click on the open Settled line', () => {
+	const settledHead = () => screen.getByRole('button', { name: /^Settled/ });
+	/** Lay the list out with its foot at 600px and `bottoms` for what matches; everything else is at 0. */
+	function layOut(bottoms: Record<string, number>) {
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			const at = this.matches('.list') ? 600 : Object.entries(bottoms).find(([selector]) => this.matches(selector))?.[1] ?? 0;
+			return new DOMRect(0, at, 0, 0);
+		});
+		const scrollBy = vi.fn();
+		Object.assign(document.querySelector('.list')!, { scrollBy });
+		return scrollBy;
+	}
+	afterEach(() => vi.restoreAllMocks());
+
+	it('closes it when a folded project shows, however far down the first chat lies', async () => {
+		groupByProject();
+		mocks.projects.set([{ id: 'alpha', name: 'alpha' }, { id: 'beta', name: 'Beta' }]);
+		mocks.sessions.set([
+			session('a1', 'Chat a1', 'alpha', false, false, { project_name: 'alpha' }),
+			session('b1', 'Chat b1', 'beta', false, false, { project_name: 'Beta' }),
+		]);
+		render(Sidebar, sidebarProps);
+		await fireEvent.click([...document.querySelectorAll('[data-group="settled"] .proj-head')].find((el) => el.textContent?.includes('alpha'))!);
+		expect(cardIds(document.querySelector('[data-group="settled"]')!)).toEqual(['b1']);
+
+		const scrollBy = layOut({ '.proj-head': 300, '[data-session-card]': 900 });
+		await fireEvent.click(settledHead());
+		expect(settledHead().getAttribute('aria-expanded')).toBe('false');
+		expect(scrollBy).not.toHaveBeenCalled();
+	});
+
+	it('brings up the button for older chats when that is all it holds', async () => {
+		mocks.sessions.set([session('active', 'Active chat', 'visible-project', true)]);
+		mocks.sessionsHasMore.set(true);
+		render(Sidebar, sidebarProps);
+		expect(document.querySelector('[data-group="settled"]')).toBeNull();
+
+		const scrollBy = layOut({ '.shelf': 900 });
+		await fireEvent.click(settledHead());
+		expect(settledHead().getAttribute('aria-expanded')).toBe('true');
+		expect(scrollBy).toHaveBeenCalledOnce();
+
+		layOut({ '.shelf': 500 });
+		await fireEvent.click(settledHead());
+		expect(settledHead().getAttribute('aria-expanded')).toBe('false');
+	});
+});
+
 describe('Sidebar before the first session list arrives', () => {
 	it('says it is loading, not "No chats yet", until a list commits', async () => {
 		mocks.sessions.set([]);

@@ -11,6 +11,12 @@ import * as markdown from '$lib/utils/chat-markdown';
 import { sanitizeHtml } from '$lib/utils/sanitize';
 import { isHighlightReady } from '$lib/utils/shiki';
 import AssistantMessage, { finishedMessageCache } from './AssistantMessage.svelte';
+// The highlighter's core, loaded with this file: on a busy CI runner its first
+// load alone can outlast a test's wait. Grammars still load on demand.
+import 'shiki/core';
+import 'shiki/engine/javascript';
+import 'shiki/themes/github-dark-default.mjs';
+import 'shiki/themes/github-light-default.mjs';
 
 beforeEach(() => {
 	// Few cores: no typewriter, so each rerender shows exactly the text it was given.
