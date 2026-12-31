@@ -10,6 +10,7 @@ the importing file defines a ``cluster`` fixture that ``pg`` connects to.
 """
 from contextlib import contextmanager
 import os
+import time
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -60,6 +61,21 @@ def pg_schema():
     finally:
         history_indexing._volumes = measure_volumes
         base.close_pool()
+
+
+def build_search_indexes(seconds: float = 20) -> None:
+    """Build the indexes of ``search_index`` for a test that needs them.
+
+    One pass gives up when a table is locked for 250 ms, as by an autovacuum that
+    earlier tests gave rise to, and leaves the rest to a later pass, as in the app.
+    """
+    from app.db import search_index
+
+    deadline = time.monotonic() + seconds
+    while not search_index.run_pass():
+        assert time.monotonic() < deadline, f"no pass could build the search indexes in {seconds} s"
+        time.sleep(0.05)
+    assert search_index.ready()
 
 
 @pytest.fixture
