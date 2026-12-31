@@ -905,6 +905,14 @@ async function searchSessionsInternal(query: string) {
 	}
 }
 
+/** One chat's list row, read by its ID. */
+async function readSessionRow(sessionId: string): Promise<Session> {
+	const { messages: _messages, ...row } = await api.get<Session & { messages?: unknown }>(
+		`/sessions/${encodeURIComponent(sessionId)}?message_limit=1`
+	);
+	return row;
+}
+
 /**
  * The open API user's chat, read by itself when `page` (the newest 100) leaves
  * it out: its scheduled wake-up is shown from this row. Null when the page has
@@ -915,14 +923,28 @@ async function openApiUserSessionBeyond(page: Session[]): Promise<Session | null
 	const held = _state.apiUserSessions.find(row => row.id === open);
 	if (!held || page.some(row => row.id === open)) return null;
 	try {
-		const { messages: _messages, ...row } = await api.get<Session & { messages?: unknown }>(
-			`/sessions/${encodeURIComponent(held.id)}?message_limit=1`
-		);
-		return row;
+		return await readSessionRow(held.id);
 	} catch (e) {
 		if (isApiError(e) && e.status === 404) return null;
 		console.error('Failed to refresh the open API user session:', e);
 		return held;
+	}
+}
+
+/**
+ * After the first loads: a chat this tab restored that neither list has can be
+ * an API user's past the newest 100. Listing it shows its scheduled wake-up,
+ * and from then on every refresh keeps it current.
+ */
+async function loadRestoredApiUserSessionInternal() {
+	const open = activeSession.current.sessionId;
+	const listed = () => [..._state.sessions, ..._state.apiUserSessions].some(row => row.id === open);
+	if (!open || listed()) return;
+	try {
+		const row = await readSessionRow(open);
+		if (row.api_user_id && !listed()) _update(s => ({ ...s, apiUserSessions: [...s.apiUserSessions, row] }));
+	} catch (e) {
+		if (!isApiError(e) || e.status !== 404) console.error('Failed to load the restored session:', e);
 	}
 }
 
@@ -1235,6 +1257,10 @@ export const appData = {
 
 	async loadApiUserSessions() {
 		await loadApiUserSessionsInternal();
+	},
+
+	async loadRestoredApiUserSession() {
+		await loadRestoredApiUserSessionInternal();
 	},
 
 	async deleteSession(sessionId: string) {

@@ -26,7 +26,7 @@ vi.mock('$lib/stores/app-data.svelte', async () => {
  return {
   profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null), clusterProjects: writable([]), projectCatalogReady: writable(false), clusterCatalogIncomplete: writable(false),
   appData: { current: { profiles: [], profilesLoaded: true, sessions: [] }, loadProfiles: mocks.load, loadSessions: mocks.load,
-   loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load },
+   loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load, loadRestoredApiUserSession: mocks.load },
  };
 });
 vi.mock('$lib/stores/layout.svelte', async () => {

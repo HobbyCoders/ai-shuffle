@@ -402,6 +402,7 @@
 		// Sessions were just loaded — seed the board-refresh debounce so the first
 		// board render / focus event doesn't immediately refetch the same list.
 		_lastBoardRefresh = Date.now();
+		void appData.loadRestoredApiUserSession();
 
 		// Persisted profile may point to an ID that no longer exists
 		// (deleted on another device / tab). Reconcile against the freshly
