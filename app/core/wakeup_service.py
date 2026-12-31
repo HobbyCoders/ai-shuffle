@@ -742,9 +742,7 @@ async def cancel_waiting_wake(
     A usage-limit resume is cancelled as its own control does it, so the chat's
     log says so; ``authorize_once`` as in :func:`app.core.limit_resume.cancel`.
     """
-    armed = await asyncio.to_thread(wakeups_db.armed_wakes, session_id)
-    # Exactly the time shown: a repeated cancel must not take a wake due just after.
-    wake = next((w for w in armed if wakeups_db.shown_time(w["fire_at"]).timestamp() == wake_at), None)
+    wake = await asyncio.to_thread(wakeups_db.armed_wake_shown_at, session_id, wake_at)
     if wake is None:
         return False
     if wake["source"] == LIMIT_RESUME_SOURCE:

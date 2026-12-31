@@ -81,14 +81,16 @@ def _armed_wakes_of(session_column: str) -> str:
     )
 
 
-def armed_wakes(session_id: str) -> List[Dict[str, Any]]:
-    """The wakes :func:`armed_wake_sql` counts for one chat, first due first
-    (``id``, ``source``, ``fire_at``)."""
+def armed_wake_shown_at(session_id: str, wake_at: float) -> Optional[Dict[str, Any]]:
+    """The first wake :func:`armed_wake_sql` counts for the chat that is due at
+    exactly the time shown (``id``, ``source``, ``fire_at``), or None: a repeated
+    cancel must not take a wake due just after."""
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(f"SELECT w.id, w.source, w.fire_at {_armed_wakes_of('%s')} ORDER BY w.fire_at ASC",
                        (session_id,))
-        return rows_to_list(list(cursor.fetchall() or []))
+        rows = rows_to_list(list(cursor.fetchall() or []))
+    return next((row for row in rows if shown_time(row["fire_at"]).timestamp() == wake_at), None)
 
 
 def shown_time(fire_at: float) -> datetime:
