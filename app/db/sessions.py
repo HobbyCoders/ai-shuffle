@@ -2938,10 +2938,11 @@ def _search_settings(cursor) -> None:
     Read ahead: a phrase is in thousands of pages all over the search table, and the
     file cache is too small to keep them (app/core/page_cache.py). By default
     PostgreSQL waits for one after the other. Asking for 128 at a time more than
-    halved the time per MB on an SSD. Not every system can do this (Windows), and
-    there the most allowed is 0."""
+    halved the time per MB on an SSD. A PostgreSQL that cannot do this (on Windows and
+    macOS) refuses any value but 0. Only its default says so: 0 there, 1 elsewhere."""
     cursor.execute("SELECT set_config('jit', 'off', true) AS jit, "
-                   "set_config(name, greatest(setting::int, least(128, max_val::int))::text, true) AS read_ahead "
+                   "set_config(name, CASE WHEN boot_val::int = 0 THEN setting "
+                   "ELSE greatest(setting::int, least(128, max_val::int))::text END, true) AS read_ahead "
                    "FROM pg_settings WHERE name = 'effective_io_concurrency'")
 
 

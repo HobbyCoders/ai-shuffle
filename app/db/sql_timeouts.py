@@ -46,7 +46,7 @@ _VACUUM_LIMIT = "1h"
 def write_soon(cursor: Any, transaction_only: bool = True) -> None:
     """Ask the system to start writing out each 256 kB that this connection writes: the cache
     can let go of a page only when it is on the disk. For background work that changes a
-    lot. Not every system can do this (Windows), and there the most allowed is 0."""
+    lot. PostgreSQL takes the setting on every system; on Windows it does nothing."""
     cursor.execute("SELECT set_config('backend_flush_after', least(256, max_val::int * 8)::text || 'kB', %s) "
                    "FROM pg_settings WHERE name = 'backend_flush_after'", (transaction_only,))
 

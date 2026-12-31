@@ -111,6 +111,11 @@ def _settings_of(cur):
 def test_a_search_reads_ahead_and_its_connection_does_not_keep_that(monkeypatch, search, usual, during):
     _write(("one", {"role": "user", "content": [{"kind": "text", "text": "a zebra crossing"}]}))
     _backfill_all()
+    with base.get_db() as conn:
+        cur = base.get_cursor(conn)
+        cur.execute("SELECT boot_val FROM pg_settings WHERE name = 'effective_io_concurrency'")
+        if cur.fetchone()["boot_val"] == "0":
+            pytest.skip("this PostgreSQL cannot read ahead")
     real, seen = sessions._search_settings, []
 
     def spy(cursor):
@@ -134,9 +139,10 @@ def test_a_search_reads_ahead_and_its_connection_does_not_keep_that(monkeypatch,
 def test_a_system_that_cannot_read_ahead_is_not_asked_to():
     with base.get_db() as conn:
         cur = base.get_cursor(conn)
-        # As PostgreSQL reports it on Windows. A temporary table comes before the real view.
-        cur.execute("CREATE TEMP TABLE pg_settings ON COMMIT DROP AS "
-                    "SELECT 'effective_io_concurrency' AS name, '0' AS setting, '0' AS max_val")
+        # As PostgreSQL 16 reports it on Windows and macOS, where it refuses the 1000 it names.
+        # A temporary table comes before the real view.
+        cur.execute("CREATE TEMP TABLE pg_settings ON COMMIT DROP AS SELECT "
+                    "'effective_io_concurrency' AS name, '0' AS setting, '0' AS boot_val, '1000' AS max_val")
         cur.execute("SET LOCAL effective_io_concurrency = 0")
         sessions._search_settings(cur)
         assert _settings_of(cur)[1] == ("off", 0)
