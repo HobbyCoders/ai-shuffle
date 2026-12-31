@@ -63,7 +63,7 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 	projectCatalogReady: mocks.projectCatalogReady,
 	clusterCatalogIncomplete: mocks.clusterCatalogIncomplete,
 	sessionsHasMore: mocks.sessionsHasMore,
-	settledTotal: { subscribe: (run: (count: number) => void) => mocks.sessions.subscribe(rows => run(rows.filter((row: any) => !row.hidden && !row.is_active && row.status !== 'archived').length)) },
+	settledTotal: { subscribe: (run: (count: number) => void) => mocks.sessions.subscribe(rows => run(rows.filter((row: any) => !row.hidden && !row.is_active && !row.snoozed_until && row.status !== 'archived').length)) },
 	sessionsLoadingMore: mocks.sessionsLoadingMore,
 	sessionListStatus: mocks.sessionListStatus,
 	appData: {
@@ -1550,6 +1550,31 @@ describe('Sidebar Snoozed lane', () => {
 		expect(snoozedIds()).toEqual(['soon', 'late']);
 		expect(cardFrame('Soon snooze').textContent).toMatch(/until /);
 		expect(cardIds(document.querySelector('[data-group="settled"]')!)).toEqual(['settled']);
+	});
+
+	it('is held at the foot of the list, straight above Settled', async () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+		mocks.sessions.set([
+			session('active', 'Active chat', 'visible-project', true),
+			snoozed('soon', 'Soon snooze', 30),
+			session('settled', 'Settled chat', 'visible-project', false),
+		]);
+		render(Sidebar, sidebarProps);
+		const list = document.querySelector('.list')!;
+		const feet = () => [...list.querySelectorAll(':scope > .foot')].map((foot) => foot.textContent?.trim());
+		expect(feet()).toEqual(['Snoozed 1', 'Settled 1']);
+		expect(list.classList).toContain('feet-shown');
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Snoozed/ }));
+		expect(snoozedIds()).toEqual([]);
+		expect(list.querySelector('.snoozed-foot')!.nextElementSibling).toBe(list.querySelector('.settled-foot'));
+
+		// With no settled chat it stands on the bar itself.
+		mocks.sessions.set([snoozed('soon', 'Soon snooze', 30)]);
+		await tick();
+		expect(list.querySelector('.snoozed-foot')!.classList).not.toContain('lifted');
+		expect(list.classList).toContain('foot-shown');
+		expect(list.classList).not.toContain('feet-shown');
 	});
 
 	it('moves a row back to Active on its own the moment its time passes', async () => {

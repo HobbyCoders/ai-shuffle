@@ -46,7 +46,7 @@
 	 * Desktop: a top row (hide, what the list shows, Away, notifications), the
 	 * owner's agent on its own card, then a headline that counts and the rows:
 	 * needs you, working, new replies, the rest, with a gap between them and no
-	 * headers, then Snoozed and Settled. The Ask bar at the foot holds the menu, New chat and
+	 * headers, then Snoozed and Settled, held just above the Ask bar. The bar holds the menu, New chat and
 	 * search. Rows carry no button that answers a chat.
 	 *
 	 * Rows follow the inbox model. Swipe left settles an active session (or
@@ -242,20 +242,22 @@
 	const groupedByProject = $derived(!platform.isMobile && !!collapsedGroups[GROUPED]);
 	/** A project's fold key inside a lane. */
 	const projectFold = (lane: string, key: string) => `project:${lane}:${key}`;
+	let snoozedFoot = $state<HTMLElement>();
 	let settledFoot = $state<HTMLElement>();
-	/** Settled waits above the bar while its rows lie below the fold: opening it
-	 *  brings them up, and so does a click when it is open down there already. */
-	async function toggleSettled() {
+	/** Snoozed and Settled wait above the bar while their rows lie below the fold:
+	 *  opening one brings them up, and so does a click when it is open down there already. */
+	async function toggleFoot(key: 'snoozed' | 'settled') {
+		const foot = key === 'snoozed' ? snoozedFoot : settledFoot;
 		const below = () => {
-			const first = settledFoot?.nextElementSibling;
-			return first && settledFoot ? first.getBoundingClientRect().top - settledFoot.getBoundingClientRect().bottom : 0;
+			const first = foot?.nextElementSibling;
+			return first && foot ? first.getBoundingClientRect().top - foot.getBoundingClientRect().bottom : 0;
 		};
-		const open = !collapsedGroups.settled;
-		if (!open || below() < 1) toggleGroup('settled');
+		const open = !collapsedGroups[key];
+		if (!open || below() < 1) toggleGroup(key);
 		if (open && below() < 1) return;
 		await tick();
-		if (!listRef || !settledFoot || below() < 1) return;
-		const at = settledFoot.getBoundingClientRect().top + below() - listRef.getBoundingClientRect().top;
+		if (!listRef || !foot || below() < 1) return;
+		const at = foot.getBoundingClientRect().top + below() - listRef.getBoundingClientRect().top;
 		listRef.scrollBy({ top: at - listRef.clientHeight * 0.25, behavior: reducedMotion() ? 'auto' : 'smooth' });
 	}
 
@@ -1369,9 +1371,12 @@
 		const list = listRef;
 		const row = rowFrame(id)?.parentElement;
 		if (!list || !row || !list.clientHeight) return;
+		// The Snoozed and Settled lines held over the rows above them, and their fade.
+		const held = [snoozedFoot, settledFoot].reduce((sum, foot) =>
+			foot?.offsetHeight && row.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING ? sum + foot.offsetHeight : sum, 0);
 		// Where it rests, not where a glide draws it.
 		const above = row.offsetTop - 8 - list.scrollTop;
-		const below = row.offsetTop + row.offsetHeight + (next ? 128 : 88) - list.clientHeight - list.scrollTop;
+		const below = row.offsetTop + row.offsetHeight + (next ? 128 : 88) + (held && held + 16) - list.clientHeight - list.scrollTop;
 		const by = above < 0 ? above : Math.max(0, Math.min(below, above));
 		if (by) list.scrollBy?.({ top: by, behavior: reducedMotion() ? 'instant' : 'smooth' });
 	}
@@ -1765,7 +1770,7 @@
 		class="sect"
 		data-glide={key}
 		class:closed={collapsedGroups[key]}
-		onclick={() => (key === 'settled' && !phone ? void toggleSettled() : toggleGroup(key))}
+		onclick={() => (phone ? toggleGroup(key) : void toggleFoot(key))}
 		aria-expanded={!collapsedGroups[key]}
 	>
 		<span class="lbl">{label}</span> <span class="n">{phone ? count : count.toLocaleString()}</span>
@@ -1826,17 +1831,18 @@
 	{/if}
 {/snippet}
 
+{#snippet snoozedHead()}
+	{@render sect('snoozed', 'Snoozed', snoozedRows.length)}
+{/snippet}
+
 {#snippet snoozedLane()}
-	{#if snoozedRows.length > 0}
-		{@render sect('snoozed', 'Snoozed', snoozedRows.length)}
-		{#if !collapsedGroups.snoozed}
-			<!-- One list in wake order, so no project headers: each row names its own. -->
-			<div class="cards" data-group="snoozed">
-				{#each snoozedRows as row (row.session.id)}
-					{@render card(row, true, spansProjects)}
-				{/each}
-			</div>
-		{/if}
+	{#if snoozedRows.length > 0 && !collapsedGroups.snoozed}
+		<!-- One list in wake order, so no project headers: each row names its own. -->
+		<div class="cards" data-group="snoozed">
+			{#each snoozedRows as row (row.session.id)}
+				{@render card(row, true, spansProjects)}
+			{/each}
+		</div>
 	{/if}
 {/snippet}
 
@@ -1988,7 +1994,10 @@
 			{:else if needsYouRows.length === 0}
 				{@render nothingActive()}
 			{/if}
-			<div class="home-quiet">{@render snoozedLane()}{@render settledHead()}{@render settledLane()}</div>
+			<div class="home-quiet">
+				{#if snoozedRows.length > 0}{@render snoozedHead()}{/if}
+				{@render snoozedLane()}{@render settledHead()}{@render settledLane()}
+			</div>
 		</div>
 
 		<p class="sr-only" aria-live="polite">{moveSaid}</p>
@@ -2033,7 +2042,8 @@
 		<div
 			class="list"
 			class:next-shown={!!next}
-			class:foot-shown={settledLaneShown}
+			class:foot-shown={settledLaneShown || snoozedRows.length > 0}
+			class:feet-shown={settledLaneShown && snoozedRows.length > 0}
 			hidden={view !== 'chats'}
 			bind:this={listRef}
 			onscroll={() => (scrolledAt = Date.now())}
@@ -2071,9 +2081,13 @@
 				<!-- A list that was read and is empty is already the headline's news. -->
 				{@render nothingActive()}
 			{/if}
-			<div class="quiet">{@render snoozedLane()}</div>
-			<!-- Always just above the bar; opened, its rows follow it in the list. -->
-			<div class="settled-foot" class:closed={collapsedGroups.settled} bind:this={settledFoot}>{@render settledHead()}</div>
+			<div class="spare"></div>
+			<!-- Snoozed, then Settled, always just above the bar; opened, a lane's rows follow its line in the list. -->
+			{#if snoozedRows.length > 0}
+				<div class="foot snoozed-foot" class:closed={collapsedGroups.snoozed} class:lifted={settledLaneShown} bind:this={snoozedFoot}>{@render snoozedHead()}</div>
+			{/if}
+			{@render snoozedLane()}
+			<div class="foot settled-foot" class:closed={collapsedGroups.settled} bind:this={settledFoot}>{@render settledHead()}</div>
 			{@render settledLane()}
 		</div>
 
@@ -2180,9 +2194,10 @@
 		scrollbar-color: var(--border-strong) transparent;
 	}
 	.list.next-shown { padding-bottom: 132px; scroll-padding-bottom: 128px; }
-	/* And the Settled line held above it, where the rows fade out behind it. */
+	/* And the Snoozed and Settled lines held above it, where the rows fade out behind them. */
 	.desk .list.foot-shown { scroll-padding-bottom: 144px; }
-	.desk .list.foot-shown.next-shown { scroll-padding-bottom: 184px; }
+	.desk .list:is(.foot-shown.next-shown, .feet-shown) { scroll-padding-bottom: 184px; }
+	.desk .list.feet-shown.next-shown { scroll-padding-bottom: 224px; }
 	/* Nothing in the list gives up height to fit: a long list scrolls. */
 	.list > * { flex: none; }
 	.list[hidden], .lent[hidden] { display: none; }
@@ -2191,12 +2206,17 @@
 	.headline-row .icon-btn { margin-block: -4px; }
 	.headline { flex: 1; min-width: 0; margin: 0; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
 	.desk .cards ~ .cards { margin-top: 18px; }
-	.quiet { margin-top: 12px; }
-	/* At the foot of a short list, and held there while a long one scrolls behind it. */
-	.settled-foot { position: sticky; bottom: 0; z-index: 2; margin-top: auto; }
-	.settled-foot::before { content: ''; position: absolute; inset: -16px -12px 0; z-index: -1; background: linear-gradient(transparent, var(--sidebar) 18px); pointer-events: none; }
+	.desk .cards[data-group='snoozed'] { margin-top: 0; }
+	/* The height a short list leaves over, so the lines below rest at its foot. */
+	.list > .spare { flex: 1 0 12px; }
+	/* At the foot of a short list, and held there while a long one scrolls behind them. */
+	.foot { position: sticky; bottom: 0; z-index: 2; }
+	.foot::before { content: ''; position: absolute; inset: -16px -12px 0; z-index: -1; background: linear-gradient(transparent, var(--sidebar) 18px); pointer-events: none; }
 	/* Nothing follows it when closed, so the rows behind end here. */
-	.settled-foot.closed::before { bottom: -36px; }
+	.foot.closed:not(.lifted)::before { bottom: -36px; }
+	/* Snoozed stands on the Settled line (a .sect's height), clear of its fade. */
+	.snoozed-foot { z-index: 3; }
+	.snoozed-foot.lifted { bottom: 40px; }
 	.cards, .proj-group { display: flex; flex-direction: column; }
 	/* Tiers: the lane label, then this quieter project label, then its rows. */
 	.proj-head {
