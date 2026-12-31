@@ -99,6 +99,49 @@ def _pages_read(query, **filters):
     return found, pages
 
 
+def _settings_of(cur):
+    cur.execute("SELECT pg_backend_pid() AS pid, current_setting('jit') AS jit, "
+                "current_setting('effective_io_concurrency')::int AS read_ahead")
+    row = cur.fetchone()
+    return row["pid"], (row["jit"], row["read_ahead"])
+
+
+@pytest.mark.parametrize("usual, during", [(1, 128), (0, 128), (300, 300)])
+@pytest.mark.parametrize("search", [sessions.search_sessions, sessions.search_sessions_paginated])
+def test_a_search_reads_ahead_and_its_connection_does_not_keep_that(monkeypatch, search, usual, during):
+    _write(("one", {"role": "user", "content": [{"kind": "text", "text": "a zebra crossing"}]}))
+    _backfill_all()
+    real, seen = sessions._search_settings, []
+
+    def spy(cursor):
+        cursor.execute("SELECT set_config('effective_io_concurrency', %s, false), set_config('jit', 'on', false)", (str(usual),))
+        cursor.connection.commit()  # The connection's own values from here on.
+        real(cursor)
+        seen.append(_settings_of(cursor))
+
+    monkeypatch.setattr(sessions, "_search_settings", spy)
+    found = search("zebra crossing")
+    assert [row["id"] for row in (found[0] if isinstance(found, tuple) else found)] == [PREFIX + "one"]
+    (pid, settings), = seen
+    assert settings == ("off", during)
+    with base.get_db() as conn:
+        cur = base.get_cursor(conn)
+        assert _settings_of(cur) == (pid, ("on", usual))
+        cur.execute("RESET effective_io_concurrency")
+        cur.execute("RESET jit")
+
+
+def test_a_system_that_cannot_read_ahead_is_not_asked_to():
+    with base.get_db() as conn:
+        cur = base.get_cursor(conn)
+        # As PostgreSQL reports it on Windows. A temporary table comes before the real view.
+        cur.execute("CREATE TEMP TABLE pg_settings ON COMMIT DROP AS "
+                    "SELECT 'effective_io_concurrency' AS name, '0' AS setting, '0' AS max_val")
+        cur.execute("SET LOCAL effective_io_concurrency = 0")
+        sessions._search_settings(cur)
+        assert _settings_of(cur)[1] == ("off", 0)
+
+
 def test_several_words_do_not_read_the_messages():
     # Each message is stored aside, as long ones are, and every prompt has a note behind it.
     noise = json.dumps([hash((n, "noise")) for n in range(900)])

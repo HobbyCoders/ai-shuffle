@@ -281,7 +281,9 @@ the app and run until it stops.
   be given back; Docker's figure counts those in use. But growth between two looks is
   measured for the whole container, so near 3 GB a build that reads a lot makes for more
   looks. A pass takes 3 seconds at most and goes on where it stopped, up to 15 seconds
-  later.
+  later. Searches for phrases use more pages than fit below the ceiling and read them from
+  the disk again, so a search asks for many at a time (`_search_settings` in
+  `app/db/sessions.py`).
 
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.

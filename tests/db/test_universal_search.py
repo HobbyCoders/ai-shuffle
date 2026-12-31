@@ -8,7 +8,7 @@ from app.db import history_indexing, session_recall, sessions
 
 def _statements(search, *, deferred: bool, indexed: bool) -> list[tuple[str, object]]:
     """The statements ``search`` sends before ``search_index`` has built anything, without
-    the look at the schema and the JIT switch."""
+    the look at the schema and the settings of the transaction."""
     cursor = MagicMock()
     # The search of messages always answers with a row: this one says that it saw all chats.
     cursor.fetchall.side_effect = lambda: [{"id": None, "ended_early": False}] if "ended_early" in captured[-1][0] else []
@@ -29,17 +29,17 @@ def _statements(search, *, deferred: bool, indexed: bool) -> list[tuple[str, obj
          patch.object(sessions, "_instance_filter",
                       side_effect=lambda placeholder, _prefix: (f" AND s.instance_id = {placeholder}", ["install"])):
         search('50%_complete', project_id='project', api_user_id='owner')
-    jit_off = "SELECT set_config('jit', 'off', true) AS jit"
     if captured[0][0].startswith("SET TRANSACTION "):  # allowed only before the first query
         assert captured.pop(0)[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-    assert [sql for sql, _ in captured].count(jit_off) == 1
+    settings = [sql for sql, _ in captured if sql.startswith("SELECT set_config('jit', 'off', true) AS jit, ")]
+    assert len(settings) == 1
     sent = []
     for sql, params in captured:
         if sql.startswith("SELECT column_name "):
             assert "information_schema.columns" in sql
             assert params[0] in ("fluid_session_nodes", "session_messages", "session_store_entries", "session_recall_text")
             assert params[1] == "history_index_state"
-        elif sql != jit_off:
+        elif sql not in settings:
             sent.append((sql, params))
     return sent
 
