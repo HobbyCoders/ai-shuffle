@@ -442,7 +442,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 			const stamp = new Date().toISOString();
 			noteLocalRowStamp(doneSessionId, stamp);
 			const patched = mergeSessionPatch(doneSessionId, { updated_at: stamp });
-			if (!patched) scheduleSessionsReload();
+			// Open but not in the sidebar: a key's chat, whose wake-up and running
+			// work are pushed to its own user and not to us.
+			if (!patched) scheduleSessionsReload(isActiveSession);
 		}
 	}
 

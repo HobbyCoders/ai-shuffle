@@ -743,15 +743,14 @@ async def cancel_waiting_wake(
     log says so; ``authorize_once`` as in :func:`app.core.limit_resume.cancel`.
     """
     armed = await asyncio.to_thread(wakeups_db.armed_wakes, session_id)
-    # The time travels as text, so match it to the second.
-    due = [w for w in armed if abs(float(w["fire_at"]) - wake_at) < 1.0]
-    if not due:
+    # Exactly the time shown: a repeated cancel must not take a wake due just after.
+    wake = next((w for w in armed if wakeups_db.shown_time(w["fire_at"]).timestamp() == wake_at), None)
+    if wake is None:
         return False
-    wake = min(due, key=lambda w: abs(float(w["fire_at"]) - wake_at))
     if wake["source"] == LIMIT_RESUME_SOURCE:
         from app.core import limit_resume
 
-        return await limit_resume.cancel(session_id, authorize_once=authorize_once)
+        return await limit_resume.cancel(session_id, authorize_once=authorize_once, wakeup_id=wake["id"])
     return await cancel_named_wakeups_async(session_id, [wake["id"]], []) > 0
 
 

@@ -5,7 +5,7 @@ subagents run there, and this worker has nothing of theirs to stop. The "x"
 on a running task is forwarded to the owner, as the chat's Stop already is.
 """
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 from app.db.async_database import run_sync
 from app.network import control, engine
@@ -176,8 +176,21 @@ async def handle_paused_task_cancel(body: dict, from_device: str) -> dict:
 WAKE_ACTION = "session-wake-cancel"
 
 
+async def cancel_wake_here(session_id: str, wake_at: float, *, authorize_once: Callable[[], None]) -> dict:
+    """Cancel it on the worker that runs the chat, and say what the chat waits
+    for now: the push that says so goes to the chat's own user, so an owner
+    looking at an API user's chat would not hear of it."""
+    from app.core import wakeup_service
+    from app.db.background_tasks import get_running_task_presence
+
+    cancelled = await wakeup_service.cancel_waiting_wake(session_id, wake_at, authorize_once=authorize_once)
+    now = (await run_sync(get_running_task_presence, [session_id])).get(session_id, {})
+    return {"cancelled": cancelled, "has_running_tasks": bool(now.get("has_running_tasks")),
+            "next_wake_at": now.get("next_wake_at")}
+
+
 async def forward_wake_cancel(session: dict, wake_at: float, *, as_admin: bool) -> Optional[dict]:
-    """The owner's ``{"cancelled": bool}``, ``{"error": "forbidden" | "unavailable",
+    """The owner's :func:`cancel_wake_here`, ``{"error": "forbidden" | "unavailable",
     "detail": ...}``, or None when the chat is ours. ``as_admin``: the person may
     also cancel a resume that was armed once, by hand."""
     owner = await run_sync(control.owner_of, session)
@@ -202,8 +215,6 @@ async def forward_wake_cancel(session: dict, wake_at: float, *, as_admin: bool) 
 
 async def handle_wake_cancel(body: dict, from_device: str) -> dict:
     """Owner side: cancel the wake-up a chat this worker runs is waiting for."""
-    from app.core import wakeup_service
-
     session_id = str(body.get("session_id") or "")
     wake_at = body.get("wake_at")
     if isinstance(wake_at, bool) or not isinstance(wake_at, (int, float)):
@@ -216,7 +227,6 @@ async def handle_wake_cancel(body: dict, from_device: str) -> dict:
 
     logger.info("Worker %s cancelled the wake-up of %s", from_device, session_id)
     try:
-        return {"cancelled": await wakeup_service.cancel_waiting_wake(
-            session_id, float(wake_at), authorize_once=authorize_once)}
+        return await cancel_wake_here(session_id, float(wake_at), authorize_once=authorize_once)
     except PermissionError as exc:
         return {"error": "forbidden", "detail": str(exc)}

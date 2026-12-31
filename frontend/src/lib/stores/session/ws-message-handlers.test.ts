@@ -505,6 +505,20 @@ describe('ws-message-handlers', () => {
 			expect(deps.onNotifySessionComplete).toHaveBeenCalledOnce();
 		});
 
+		it.each([['open', 'session-1', 1], ['not open', 'session-2', 0]])("reloads the API users' chats for one the sidebar lacks: %s", async (_, id, reloads) => {
+			vi.useFakeTimers();
+			try {
+				const state = { ...mockState(), sessionId: 'session-1' } as ActiveSessionState;
+				deps = createMockDeps({ getState: vi.fn(() => state), mergeSessionPatch: vi.fn(() => false) });
+				createMessageHandlers(deps).handleMessage({ type: 'done', session_id: id });
+				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
+				expect(deps.appLoadSessions).toHaveBeenCalledOnce();
+				expect(deps.appLoadApiUserSessions).toHaveBeenCalledTimes(reloads);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('should call onNotifySessionComplete with metadata', () => {
 			const state = mockState();
 			state.isStreaming = true;

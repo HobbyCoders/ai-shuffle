@@ -77,7 +77,7 @@
 		X
 	} from 'lucide-svelte';
 	import { activeSession, streamingSessions, type ActiveSessionState } from '$lib/stores/active-session';
-	import { apiUserSessions, sessions } from '$lib/stores/app-data.svelte';
+	import { apiUserSessions, appData, sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
@@ -513,9 +513,10 @@
 		if (!chat || !wakeAt || cancellingWake || !canAct()) return;
 		cancellingWake = wakeAt;
 		try {
-			// Cancelled: the row goes when the chat's own row says so. Not: it
-			// already fired or moved, so there is nothing to wait for.
-			if ((await cancelSessionWakeup(chat, wakeAt)).cancelled) return;
+			// The answer says what the chat waits for now. The push may not reach
+			// us: a key's chat reports to its own user.
+			const { has_running_tasks, next_wake_at } = await cancelSessionWakeup(chat, wakeAt);
+			appData.mergeSessionPatch(chat, { has_running_tasks, next_wake_at });
 		} catch (error) {
 			const detail = (error as { detail?: unknown } | null)?.detail;
 			stopFailed(`Couldn't cancel the wake-up. ${typeof detail === 'string' && detail ? detail : 'Try again.'}`, chat);

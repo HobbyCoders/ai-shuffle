@@ -91,6 +91,11 @@ def armed_wakes(session_id: str) -> List[Dict[str, Any]]:
         return rows_to_list(list(cursor.fetchall() or []))
 
 
+def shown_time(fire_at: float) -> datetime:
+    """When a wake is due, at the precision ``next_wake_at`` carries."""
+    return datetime.fromtimestamp(float(fire_at), timezone.utc)
+
+
 def waiting_until(fire_at: Optional[float], *, work_running: bool) -> Optional[str]:
     """``next_wake_at`` (ISO-8601 UTC) for a chat whose first armed wake is due
     at ``fire_at``: set only while the chat has nothing to do before then.
@@ -100,7 +105,7 @@ def waiting_until(fire_at: Optional[float], *, work_running: bool) -> Optional[s
     """
     if fire_at is None or work_running or fire_at <= time.time():
         return None
-    return datetime.fromtimestamp(fire_at, timezone.utc).isoformat()
+    return shown_time(fire_at).isoformat()
 
 
 def create_wakeup(

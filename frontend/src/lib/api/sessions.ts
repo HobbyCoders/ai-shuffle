@@ -547,9 +547,11 @@ export async function stopSession(sessionId: string): Promise<StopSessionRespons
 /**
  * Cancel the wake-up a resting chat waits for (its `next_wake_at`), wherever the
  * chat runs. Nothing else of the chat is touched. `cancelled` is false when no
- * wake-up is due then any more.
+ * wake-up is due then any more; the other two are the chat's values afterwards.
  */
-export async function cancelSessionWakeup(sessionId: string, wakeAt: string): Promise<{ session_id: string; cancelled: boolean }> {
+export async function cancelSessionWakeup(sessionId: string, wakeAt: string): Promise<{
+	session_id: string; cancelled: boolean; has_running_tasks: boolean; next_wake_at: string | null;
+}> {
 	return api.post(`/sessions/${encodeURIComponent(sessionId)}/wakeup/cancel`, { wake_at: wakeAt });
 }
 

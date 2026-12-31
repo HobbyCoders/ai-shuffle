@@ -409,6 +409,20 @@ async def test_cancelling_the_shown_wake_leaves_the_rest_of_the_chat_pending(moc
     assert background_tasks.get_running_task_presence([sid])[sid]["next_wake_at"] > shown
 
 
+async def test_repeating_a_wake_ups_cancel_leaves_the_one_due_right_after(mock_db):
+    from app.core import wakeup_service
+    from app.db import database, wakeups
+
+    database.create_session(session_id="s-close", profile_id="default")
+    due = time.time() + 600
+    wakeups.create_wakeup(id="shown", session_id="s-close", prompt="check", fire_at=due)
+    wakeups.create_wakeup(id="next", session_id="s-close", prompt="check", fire_at=due + 0.5)
+    shown = wakeups.shown_time(due).timestamp()
+    assert await wakeup_service.cancel_waiting_wake("s-close", shown) is True
+    assert await wakeup_service.cancel_waiting_wake("s-close", shown) is False
+    assert [w["id"] for w in wakeups.get_session_wakeups("s-close")] == ["next"]
+
+
 async def test_session_delete_drops_pending_wakeups(mock_db):
     from app.core import wakeup_service
     from app.db import database

@@ -679,10 +679,10 @@ Cancel the chat's scheduled resume. With `?task_id=<worker id>` it cancels the r
 Cancels the wake-up a resting chat waits for, on whichever worker runs the chat. Send `{"wake_at": "2027-01-01T15:00:00+00:00"}` with the chat's `next_wake_at`. Only that wake-up is cancelled; stopping the chat drops everything it still has pending. A usage-limit resume is cancelled as `limit-resume/cancel` does it.
 
 ```json
-{ "session_id": "abc123", "cancelled": true }
+{ "session_id": "abc123", "cancelled": true, "has_running_tasks": false, "next_wake_at": null }
 ```
 
-`cancelled` is `false` when no wake-up is due at that time any more. Returns `409` with a readable `detail` when the worker that runs the chat refused, cannot be reached or needs an update.
+`cancelled` is `false` when no wake-up is due at that time any more. `has_running_tasks` and `next_wake_at` are the chat's values afterwards. Returns `409` with a readable `detail` when the worker that runs the chat refused, cannot be reached or needs an update.
 
 ### POST /api/v1/sessions/batch-delete
 

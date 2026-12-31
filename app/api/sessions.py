@@ -2338,8 +2338,7 @@ async def cancel_session_wakeup(
     cancelled. ``cancelled`` is false when none is due then any more. Only that
     wake-up goes: the chat's Stop drops everything the chat still has pending."""
     session = await require_session(request, session_id, changes=False)
-    from app.api.task_stop_owner import forward_wake_cancel
-    from app.core import wakeup_service
+    from app.api.task_stop_owner import cancel_wake_here, forward_wake_cancel
 
     if wake_at.tzinfo is None:
         wake_at = wake_at.replace(tzinfo=timezone.utc)
@@ -2350,12 +2349,12 @@ async def cancel_session_wakeup(
         as_admin = False
     result = await forward_wake_cancel(session, due, as_admin=as_admin)
     if result is None:
-        result = {"cancelled": await wakeup_service.cancel_waiting_wake(
-            session_id, due, authorize_once=lambda: require_admin(request))}
+        result = await cancel_wake_here(session_id, due, authorize_once=lambda: require_admin(request))
     if "error" in result:
         raise HTTPException(status_code=403 if result["error"] == "forbidden" else 409,
                             detail=result["detail"])
-    return {"session_id": session_id, "cancelled": result["cancelled"]}
+    return {"session_id": session_id, "cancelled": result["cancelled"],
+            "has_running_tasks": result["has_running_tasks"], "next_wake_at": result["next_wake_at"]}
 
 
 @router.get("/{session_id}/limit-resume")

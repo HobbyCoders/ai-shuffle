@@ -60,7 +60,14 @@ vi.mock('$lib/services/preferences', () => ({
 }));
 
 vi.mock('$lib/stores/active-session', () => ({ activeSession: mocks.active, streamingSessions: mocks.streaming }));
-vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions, apiUserSessions: mocks.apiUserSessions }));
+vi.mock('$lib/stores/app-data.svelte', () => ({
+	sessions: mocks.sessions, apiUserSessions: mocks.apiUserSessions,
+	appData: { mergeSessionPatch: (id: string, patch: object) => {
+		for (const list of [mocks.sessions, mocks.apiUserSessions]) {
+			list.set(list.value.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+		}
+	} }
+}));
 vi.mock('$lib/stores/swarms', () => ({
 	swarms: {
 		subscribe: mocks.swarmState.subscribe,
@@ -138,7 +145,7 @@ beforeEach(() => {
 	mocks.sessions.set([]);
 	mocks.apiUserSessions.set([]);
 	mocks.streaming.set(new Set());
-	mocks.cancelSessionWakeup.mockReset().mockResolvedValue({ session_id: 's1', cancelled: true });
+	mocks.cancelSessionWakeup.mockReset().mockResolvedValue({ session_id: 's1', cancelled: true, has_running_tasks: false, next_wake_at: null });
 	mocks.stopSession.mockReset().mockResolvedValue({ status: 'stopped', session_id: 'chat-a' });
 	mocks.stopSessionTask.mockReset().mockResolvedValue({ ok: true });
 	mocks.cancel.mockReset().mockResolvedValue(undefined);
@@ -267,10 +274,13 @@ describe('RunningTasksList chats this one started', () => {
 
 describe("RunningTasksList and the chat's own wake-up", () => {
 	const next_wake_at = new Date(Date.now() + 3_600_000).toISOString();
+	const moved = new Date(Date.now() + 7_200_000).toISOString();
 	const waiting = { id: 's1', has_running_tasks: true, next_wake_at };
 
-	it('lists it when nothing runs, without calling it running, and cancels it', async () => {
-		mocks.sessions.set([waiting]);
+	// The answer alone clears the row: a key's chat, which the sidebar does not
+	// list, is pushed to its own user and not to the owner looking at it.
+	it.each([['a chat', 'sessions'], ["a key's chat", 'apiUserSessions']] as const)('lists that of %s when nothing runs, without calling it running, and cancels it', async (_, list) => {
+		mocks[list].set([waiting]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
 		const head = screen.getByTestId('tasks-toggle').textContent;
 		expect(head).toMatch(/Scheduled wake-up\s*Wakes /);
@@ -280,10 +290,6 @@ describe("RunningTasksList and the chat's own wake-up", () => {
 		// That wake-up only: a Stop would drop whatever else the chat has pending.
 		expect(mocks.cancelSessionWakeup).toHaveBeenCalledExactlyOnceWith('s1', next_wake_at);
 		expect(mocks.stopSession).not.toHaveBeenCalled();
-		await tick();
-		expect(screen.getByLabelText('Cancelling the wake-up')).toBeTruthy();
-		// The chat's row says the wake-up is gone.
-		mocks.sessions.set([{ id: 's1', has_running_tasks: false, next_wake_at: null }]);
 		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
 	});
 
@@ -296,19 +302,14 @@ describe("RunningTasksList and the chat's own wake-up", () => {
 		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
 	});
 
-	it('stops waiting when the wake-up had already fired or moved', async () => {
+	it('shows the next wake-up when that one had already fired or moved', async () => {
 		mocks.sessions.set([waiting]);
-		mocks.cancelSessionWakeup.mockResolvedValue({ session_id: 's1', cancelled: false });
+		mocks.cancelSessionWakeup.mockResolvedValue({ session_id: 's1', cancelled: false, has_running_tasks: true, next_wake_at: moved });
 		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel wake-up' }));
-		expect(await screen.findByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
-	});
-
-	it("shows the wake-up of a key's chat, which the sidebar does not list", () => {
-		mocks.sessions.set([]);
-		mocks.apiUserSessions.set([waiting]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+		await tick();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Cancel wake-up' }));
+		expect(mocks.cancelSessionWakeup).toHaveBeenLastCalledWith('s1', moved);
 	});
 
 	it('is not offered while the chat works', async () => {

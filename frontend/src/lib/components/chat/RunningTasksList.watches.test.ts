@@ -69,7 +69,7 @@ vi.mock('$lib/api/watches', () => ({
 	setWatchPreference: mocks.setWatchPreference
 }));
 vi.mock('$lib/api/installs', () => ({ listInstalls: mocks.listInstalls }));
-vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions, apiUserSessions: mocks.apiUserSessions }));
+vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions, apiUserSessions: mocks.apiUserSessions, appData: { mergeSessionPatch: vi.fn() } }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.apiGet } }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { error: mocks.notifyError } }));
 vi.mock('$lib/services/session-navigation', () => ({ visitSession: mocks.openSession, openSessionLink: vi.fn() }));

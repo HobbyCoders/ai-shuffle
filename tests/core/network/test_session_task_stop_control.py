@@ -321,6 +321,9 @@ def wake_pair(pair, monkeypatch):
         cancelled_on.append((_ACTIVE.get().name, session_id, wake_at))
         return wake_at == WAKE_AT.timestamp()
     monkeypatch.setattr(wakeup_service, "cancel_waiting_wake", cancel)
+    # What the chat waits for afterwards is the owner's to say.
+    monkeypatch.setattr("app.db.background_tasks.get_running_task_presence", lambda ids: {
+        sid: {"has_running_tasks": True, "next_wake_at": f"next on {_ACTIVE.get().name}"} for sid in ids})
 
     def require_admin(request):
         if request != "admin":
@@ -338,7 +341,8 @@ def cancel_wake(request=None, *, seconds=0):
 def test_a_mirrored_chats_wake_up_is_cancelled_where_it_is_armed(wake_pair):
     owner, mirror, served, cancelled_on = wake_pair
     with mirror.active():
-        assert cancel_wake() == {"session_id": SESSION, "cancelled": True}
+        assert cancel_wake() == {"session_id": SESSION, "cancelled": True,
+                                 "has_running_tasks": True, "next_wake_at": "next on owner"}
         assert cancel_wake(seconds=30)["cancelled"] is False  # moved since it was shown
     assert [name for name, *_ in cancelled_on] == ["owner", "owner"]
     assert ("POST", WAKE_PATH) in served.requests
@@ -347,7 +351,8 @@ def test_a_mirrored_chats_wake_up_is_cancelled_where_it_is_armed(wake_pair):
 def test_a_wake_up_on_this_worker_is_cancelled_here(wake_pair):
     owner, mirror, served, cancelled_on = wake_pair
     with owner.active():
-        assert cancel_wake()["cancelled"] is True
+        assert cancel_wake() == {"session_id": SESSION, "cancelled": True,
+                                 "has_running_tasks": True, "next_wake_at": "next on owner"}
     assert cancelled_on == [("owner", SESSION, WAKE_AT.timestamp())]
     assert ("POST", WAKE_PATH) not in served.requests
 

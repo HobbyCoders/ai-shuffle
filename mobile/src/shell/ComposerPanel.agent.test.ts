@@ -23,6 +23,7 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 	projects: writable([]),
 	clusterProjects: writable([]),
 	sessions: writable([]),
+	apiUserSessions: writable([]),
 	profiles: writable([
 		{ id: 'overseer', name: 'Overseer', description: 'Coordinates work and delegates' },
 		{ id: 'reviewer', name: 'Reviewer', description: 'Read-only code review' },
