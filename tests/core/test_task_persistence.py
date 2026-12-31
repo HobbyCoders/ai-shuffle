@@ -315,7 +315,7 @@ async def test_monitor_spawn_and_exit_publish_shared_presence(mock_db, monkeypat
         assert Session(**row).model_dump()["has_running_tasks"] is True
         assert row["parked_task_kind"] is None
         broadcast.assert_awaited_with(
-            user_id="admin", session_id=sid, updates={"has_running_tasks": True},
+            user_id="admin", session_id=sid, updates={"has_running_tasks": True, "next_wake_at": None},
         )
         exited.set()
         await task._reader_task
@@ -323,7 +323,7 @@ async def test_monitor_spawn_and_exit_publish_shared_presence(mock_db, monkeypat
         row = enrich_sessions_with_tags([database.get_session(sid)])[0]
         assert Session(**row).model_dump()["has_running_tasks"] is False
         broadcast.assert_awaited_with(
-            user_id="admin", session_id=sid, updates={"has_running_tasks": False},
+            user_id="admin", session_id=sid, updates={"has_running_tasks": False, "next_wake_at": None},
         )
     finally:
         exited.set()
@@ -353,17 +353,17 @@ async def test_shared_monitor_presence_list_search_and_last_completion(mock_db, 
         assert enrich([database.get_session(sid)])[0]["has_running_tasks"] is True
     assert broadcast.call_args.kwargs == {
         "user_id": owner or "admin", "session_id": sid,
-        "updates": {"has_running_tasks": True},
+        "updates": {"has_running_tasks": True, "next_wake_at": None},
     }
     task_registry.complete_task(sid, "shell", "completed")
     await tp.flush()
     assert get_running_task_presence([sid])[sid]["has_running_tasks"] is True
-    assert broadcast.call_args.kwargs["updates"] == {"has_running_tasks": True}
+    assert broadcast.call_args.kwargs["updates"] == {"has_running_tasks": True, "next_wake_at": None}
     task_registry.complete_task(sid, "second", "completed")
     await tp.flush()
     assert len(_rows(mock_db, sid)) == 2  # retained terminal rows do not count
     assert enrich_sessions_with_tags([database.get_session(sid)])[0]["has_running_tasks"] is False
-    assert broadcast.call_args.kwargs["updates"] == {"has_running_tasks": False}
+    assert broadcast.call_args.kwargs["updates"] == {"has_running_tasks": False, "next_wake_at": None}
 
 async def test_presence_batch_owners_peer_and_broadcast_failure(mock_db, monkeypatch):
     from unittest.mock import AsyncMock
@@ -390,14 +390,14 @@ async def test_presence_batch_owners_peer_and_broadcast_failure(mock_db, monkeyp
     finally:
         mock_db.set_trace_callback(None)
     assert len([s for s in traced if s.lstrip().upper().startswith("SELECT")]) == 1
-    assert presence["tpres-b"] == {"api_user_id": "owner-b", "has_running_tasks": True}
+    assert presence["tpres-b"] == {"api_user_id": "owner-b", "has_running_tasks": True, "next_wake_at": None}
     assert "missing" not in presence
     broadcast.side_effect = None
     from app.core.startup_reconcile import reconcile_from_durable_truth
     await reconcile_from_durable_truth()
     assert get_running_task_presence(["tpres-a", "tpres-b"]) == {
-        "tpres-a": {"api_user_id": "owner-a", "has_running_tasks": False},
-        "tpres-b": {"api_user_id": "owner-b", "has_running_tasks": True},
+        "tpres-a": {"api_user_id": "owner-a", "has_running_tasks": False, "next_wake_at": None},
+        "tpres-b": {"api_user_id": "owner-b", "has_running_tasks": True, "next_wake_at": None},
     }
 
 
@@ -420,7 +420,7 @@ async def test_failed_batch_never_broadcasts_uncommitted_presence(mock_db, monke
     monkeypatch.setattr(background_tasks, "upsert_background_tasks", real)
     task_registry.complete_task(sid, "t", "completed")
     await tp.flush()
-    assert broadcast.call_args.kwargs["updates"] == {"has_running_tasks": False}
+    assert broadcast.call_args.kwargs["updates"] == {"has_running_tasks": False, "next_wake_at": None}
 
 
 @pytest.mark.parametrize("settler", ["stop", "reap"])
@@ -444,5 +444,5 @@ async def test_direct_durable_settle_publishes_presence(mock_db, monkeypatch, se
     await settle(sid, "t")
     assert _rows(mock_db, sid)[0]["status"] == "killed"
     broadcast.assert_awaited_once_with(
-        user_id="owner", session_id=sid, updates={"has_running_tasks": False},
+        user_id="owner", session_id=sid, updates={"has_running_tasks": False, "next_wake_at": None},
     )

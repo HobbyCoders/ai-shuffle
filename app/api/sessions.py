@@ -1167,6 +1167,7 @@ async def get_session(
     from app.db.background_tasks import get_running_task_presence
     presence = await run_sync(get_running_task_presence, [session["id"]])
     session["has_running_tasks"] = presence.get(session["id"], {}).get("has_running_tasks", False)
+    session["next_wake_at"] = presence.get(session["id"], {}).get("next_wake_at")
 
     session["messages"] = messages
     session["tags"] = await run_sync(database.get_session_tags, session_id)

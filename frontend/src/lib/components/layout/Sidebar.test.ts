@@ -1220,6 +1220,20 @@ describe('A row the user is on keeps its section', () => {
 		expect(document.activeElement).toBe(card());
 	});
 
+	it('rests a chat that waits only on its wake-up, and works it again when background work starts', async () => {
+		const waiting = chat('two', 2, { has_running_tasks: true, next_wake_at: new Date(Date.now() + 3_600_000).toISOString() });
+		mocks.sessions.set([chat('one', 1), waiting]);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect([ids('working'), ids('active')]).toEqual([[], ['one', 'two']]);
+		expect(document.querySelector('[data-headline]')?.textContent ?? '').not.toContain('working');
+		expect(cardFrame('Chat two').textContent).toContain('Wakes ');
+
+		mocks.sessions.set([chat('one', 1), { ...waiting, next_wake_at: null }]);
+		await tick();
+		expect(ids('working')).toEqual(['two']);
+	});
+
 	it('puts a new reply after the working chats and keeps it there while it is open', async () => {
 		const rows = [chat('one', 1), chat('two', 2, { parked_task_kind: 'agent' }), chat('three', 3, { parked_task_kind: 'agent' })];
 		mocks.sessions.set(rows);

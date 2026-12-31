@@ -248,6 +248,8 @@
 		rowState(status, {
 			compacting,
 			parkedKind: session.parked_task_kind,
+			nextWakeAt: session.next_wake_at,
+			now,
 			unread,
 			worked: (session.turn_count ?? 0) > 0 || workMs >= 1000,
 			settled: compact

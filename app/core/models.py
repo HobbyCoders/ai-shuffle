@@ -380,6 +380,9 @@ class Session(SessionBase):
     snoozed_until: Optional[datetime] = None
     parked_task_kind: Optional[str] = None
     has_running_tasks: bool = False
+    # When the chat's scheduled wake-up is due (UTC), while that is all it waits
+    # on: has_running_tasks is true too, but nothing runs until then.
+    next_wake_at: Optional[datetime] = None
     remote_runtime_state: Optional[str] = None
     # The latest turn that ran ended in a failure, so the row says so (#1032).
     # Like the chips: read for the list and search, null where it was not read.

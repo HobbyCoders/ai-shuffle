@@ -139,6 +139,7 @@ class TestEnrichmentOutputIsUnchanged:
             "api_user_id": "user-0",
             "api_user_name": "Ada",
             "has_running_tasks": False,
+            "next_wake_at": None,
             "last_turn_failed": False,
             "last_turn_stopped": False,
             "is_streaming": False,

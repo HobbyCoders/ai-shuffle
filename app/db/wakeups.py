@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.db import generation_jobs
@@ -60,13 +62,35 @@ def armed_wake_sql(session_column: str) -> str:
     the next turn and never starts one), a row that starts no work, and a row
     a Stop cancelled but could not delete. Takes no parameters.
     """
+    return f"EXISTS (SELECT 1 {_armed_wakes_of(session_column)})"
+
+
+def next_wake_sql(session_column: str) -> str:
+    """SQL scalar: when the first of the wakes :func:`armed_wake_sql` counts is
+    due (epoch seconds), or NULL when there is none. Takes no parameters."""
+    return f"(SELECT MIN(w.fire_at) {_armed_wakes_of(session_column)})"
+
+
+def _armed_wakes_of(session_column: str) -> str:
     sources = ", ".join(f"'{s}'" for s in _NOT_WORK_SOURCES)
     return (
-        f"EXISTS (SELECT 1 FROM pending_wakeups w WHERE w.session_id = {session_column} "
+        f"FROM pending_wakeups w WHERE w.session_id = {session_column} "
         f"AND w.fire_at < {_NEVER_FIRE_AT} AND w.source NOT IN ({sources}) "
         "AND (w.stop_seq IS NULL OR w.stop_seq >= COALESCE((SELECT st.stop_seq "
-        "FROM session_stops st WHERE st.session_id = w.session_id), 0)))"
+        "FROM session_stops st WHERE st.session_id = w.session_id), 0))"
     )
+
+
+def waiting_until(fire_at: Optional[float], *, work_running: bool) -> Optional[str]:
+    """``next_wake_at`` (ISO-8601 UTC) for a chat whose first armed wake is due
+    at ``fire_at``: set only while the chat has nothing to do before then.
+
+    None while background work runs, and None for a wake that is already due:
+    its turn is about to start, so the chat is not resting on a clock.
+    """
+    if fire_at is None or work_running or fire_at <= time.time():
+        return None
+    return datetime.fromtimestamp(fire_at, timezone.utc).isoformat()
 
 
 def create_wakeup(

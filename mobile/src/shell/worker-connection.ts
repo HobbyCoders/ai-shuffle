@@ -54,6 +54,8 @@ export interface ConnectionWorker {
 export function sessionRunning(session: Session, streaming: ReadonlySet<string>): boolean {
 	if (streaming.has(session.id)) return true;
 	if (session.work_started_at) return true;
+	// Waiting only on a wake-up it scheduled: nothing of it runs until then.
+	if (session.next_wake_at && !session.parked_task_kind) return false;
 	if (session.has_running_tasks) return true;
 	return session.remote_runtime_state === 'working' || session.remote_runtime_state === 'parked';
 }

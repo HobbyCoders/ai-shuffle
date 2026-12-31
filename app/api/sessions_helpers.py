@@ -904,6 +904,8 @@ def _annotate_cluster_fields(sessions: List[dict]) -> None:
                 "offline" if not online else
                 "idle" if reported == "failed" else reported or "unknown"
             )
+            # Its wakes are armed on the owner, so only the owner's summary knows.
+            session["next_wake_at"] = summary.get("next_wake_at") if online and reported == "parked" else None
         else:
             # Local or legacy (NULL instance_id): always controllable from here.
             session["device_name"] = my_install.get("device_name") if my_install else None
@@ -986,6 +988,7 @@ def enrich_sessions_with_tags(sessions: List[dict]) -> List[dict]:
         sid = session["id"]
         session["tags"] = tags_by_session.get(sid, [])
         session["has_running_tasks"] = presence.get(sid, {}).get("has_running_tasks", False)
+        session["next_wake_at"] = presence.get(sid, {}).get("next_wake_at")
         session["last_turn_failed"] = outcomes.get(sid) == "failed"
         session["last_turn_stopped"] = outcomes.get(sid) == "stopped"
         # A turn runs now: a page that just loaded reads it here until the
@@ -1024,6 +1027,7 @@ def enrich_search_results_with_tags(results: list) -> list:
         sid = result["id"]
         result["tags"] = tags_by_session.get(sid, [])
         result["has_running_tasks"] = presence.get(sid, {}).get("has_running_tasks", False)
+        result["next_wake_at"] = presence.get(sid, {}).get("next_wake_at")
         result["last_turn_failed"] = outcomes.get(sid) == "failed"
         result["last_turn_stopped"] = outcomes.get(sid) == "stopped"
         fork_info = fork_info_by_session.get(sid)

@@ -19,6 +19,7 @@ export interface BackgroundWorkSession {
 	work_started_at?: string | null;
 	has_running_tasks?: boolean;
 	parked_task_kind?: string | null;
+	next_wake_at?: string | null;
 	created_at?: string;
 	device_name?: string | null;
 }
@@ -70,8 +71,10 @@ function startedSessionId(message: ChatMessage): string | null {
 }
 
 function isWorking(session: BackgroundWorkSession, streaming: StartedChatsInput['streaming']): boolean {
-	return streaming.has(session.id)
-		|| session.remote_runtime_state === 'working'
+	if (streaming.has(session.id)) return true;
+	// Waiting only on a wake-up it scheduled: nothing of it runs until then.
+	if (session.next_wake_at && !session.parked_task_kind) return false;
+	return session.remote_runtime_state === 'working'
 		|| session.remote_runtime_state === 'parked'
 		|| !!session.has_running_tasks
 		|| !!session.parked_task_kind;

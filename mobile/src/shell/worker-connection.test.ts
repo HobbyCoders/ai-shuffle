@@ -42,6 +42,20 @@ describe('the page\'s own directory', () => {
 		expect(Object.fromEntries(rows.map((r) => [r.name, r.running]))).toEqual({ DesktopWorker: 0, 'Office PC': 1, Laptop: 1 });
 	});
 
+	it('does not count a chat that only waits on its own wake-up', () => {
+		const next_wake_at = '2030-01-01T00:00:00Z';
+		const rows = connectionWorkers(
+			[install('pc', { is_self: true }), install('b', { device_name: 'Office PC' })],
+			[
+				session('here', { has_running_tasks: true, next_wake_at }),
+				session('there', { is_remote: true, owner_device_id: 'b', remote_runtime_state: 'parked', next_wake_at }),
+				session('busy', { has_running_tasks: true, parked_task_kind: 'agent', next_wake_at })
+			],
+			new Set()
+		);
+		expect(Object.fromEntries(rows.map((r) => [r.name, r.running]))).toEqual({ DesktopWorker: 1, 'Office PC': 0 });
+	});
+
 	it('never names a worker by its container ID', () => {
 		const rows = connectionWorkers(
 			[install('pc', { is_self: true, device_name: '75c733a3514a' }), install('unraid', { device_name: '0123456789ab' })],

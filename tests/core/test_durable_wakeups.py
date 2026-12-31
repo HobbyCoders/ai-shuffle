@@ -341,6 +341,40 @@ async def test_armed_wake_counts_as_running_work_until_cancelled(mock_db, monkey
     assert published == [[sid], [sid]]
 
 
+async def test_next_wake_at_is_set_only_while_the_wake_is_all_the_chat_waits_on(mock_db):
+    import time
+    from datetime import datetime, timezone
+
+    from app.db import background_tasks, database
+    from app.db import wakeups as wdb
+
+    def presence():
+        row = background_tasks.get_running_task_presence(["s"])["s"]
+        return row["has_running_tasks"], row["next_wake_at"]
+
+    def wake(id, fire_at):
+        wdb.create_wakeup(id=id, session_id="s", prompt="check", fire_at=fire_at, source="schedule_wakeup")
+
+    def task(status):
+        background_tasks.upsert_background_task(
+            {"task_id": "shell", "session_id": "s", "kind": "shell", "status": status})
+
+    database.create_session(session_id="s", profile_id="default")
+    assert presence() == (False, None)
+    soon = float(int(time.time()) + 600)
+    wake("later", soon + 600)
+    wake("first", soon)
+    assert presence() == (True, datetime.fromtimestamp(soon, timezone.utc).isoformat())
+    # Something runs now, so the chat is not just waiting for the time.
+    task("running")
+    assert presence() == (True, None)
+    task("completed")
+    assert presence()[1] is not None
+    # A wake that is due is about to start its turn.
+    wake("due", time.time() - 1)
+    assert presence() == (True, None)
+
+
 # ---------------------------------------------------------------------------
 # session deletion tidies up
 # ---------------------------------------------------------------------------

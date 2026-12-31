@@ -278,8 +278,10 @@ def get_running_task_presence(session_ids: List[str]) -> Dict[str, Dict[str, Any
     Only running rows count; retained terminal history never pins the sidebar.
     A wakeup the chat scheduled counts too (:func:`app.db.wakeups.armed_wake_sql`):
     the chat is waiting on it, so it must not read as idle until it fires.
+    ``next_wake_at`` tells that wait apart from work that runs now
+    (:func:`app.db.wakeups.waiting_until`).
     """
-    from app.db.wakeups import armed_wake_sql
+    from app.db.wakeups import next_wake_sql, waiting_until
 
     ids = list(dict.fromkeys(session_ids))
     if not ids:
@@ -288,16 +290,16 @@ def get_running_task_presence(session_ids: List[str]) -> Dict[str, Dict[str, Any
         cursor = conn.cursor()
         cursor.execute(
             f"""SELECT s.id, s.api_user_id,
-                       (EXISTS (SELECT 1 FROM background_tasks b
-                                WHERE b.session_id = s.id AND b.status = 'running')
-                        OR {armed_wake_sql('s.id')})
-                           AS has_running_tasks
+                       EXISTS (SELECT 1 FROM background_tasks b
+                               WHERE b.session_id = s.id AND b.status = 'running') AS task_running,
+                       {next_wake_sql('s.id')} AS next_fire_at
                   FROM sessions s WHERE s.id IN ({', '.join(["%s"] * len(ids))})""",
             ids,
         )
         return {
             row["id"]: {"api_user_id": row["api_user_id"],
-                        "has_running_tasks": bool(row["has_running_tasks"])}
+                        "has_running_tasks": bool(row["task_running"]) or row["next_fire_at"] is not None,
+                        "next_wake_at": waiting_until(row["next_fire_at"], work_running=bool(row["task_running"]))}
             for row in rows_to_list(cursor.fetchall())
         }
 
