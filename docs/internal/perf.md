@@ -267,12 +267,16 @@ the app and run until it stops.
   what was given back within the last 15 seconds counts towards the limit; the disk then
   reads nearly as fast as the app asks. But where the rest, the bound and what is being
   written do not fit below 3 GB, that would only cost reading, and the usual rules stay.
-  The room above 2,880 MB is enough for about 380 MB read per second where a look is
-  quick; on a slow disk, or a kernel before 6.5, where a look takes 2 seconds, a fast
-  scan can pass 3 GB for a moment. These totals are all memory that is not file cache
-  plus the cached database files. Other files in the cache, of builds for example, are
-  not in them, and Docker's figure counts those in use. A pass takes 3 seconds at most
-  and goes on where it stopped, up to 15 seconds later.
+  The room above 2,880 MB has to do for what is read until the next reading, 0.2
+  seconds, and during a look: in simulation that holds for 380 MB per second with a look
+  of 0.25 seconds. The longest look that found nothing took 0.26 seconds, on a database
+  of 21 GB. A faster scan, or a slower look (a slow disk, a kernel before 6.5), can pass
+  3 GB for a moment. These totals are all memory that is not file cache plus the cached
+  database files. Other files in the cache, of builds for example, do not count towards
+  what may be given back; Docker's figure counts those in use. But growth between two
+  looks is measured for the whole container, so near 3 GB a build that reads a lot makes
+  for more looks. A pass takes 3 seconds at most and goes on where it stopped, up to 15
+  seconds later.
 
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.

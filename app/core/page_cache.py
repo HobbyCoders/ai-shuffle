@@ -52,13 +52,15 @@ CEILING_BYTES = 1024**3
 MOST_BYTES = 3 * 1024**3
 TOTAL_BYTES = MOST_BYTES - 384 * 1024**2
 # From here on the ceiling looks again after every few MB, and gives back at any price.
+# The rest has to do for what is read until the next reading and while it looks.
 NEAR_BYTES = MOST_BYTES - 192 * 1024**2
 _NEAR_STEP_BYTES = 32 * 1024**2
 # The bound, 1.5 times the ceiling, never falls below this, whatever the rest needs.
 FLOOR_BYTES = 512 * 1024**2
 # A large scan reads several GB before the next pass is due: maintenance does after
 # every start. So this often, the container's own count tells whether a pass comes early.
-WATCH_SECONDS = 0.5
+# One reading takes 0.12 ms.
+WATCH_SECONDS = 0.2
 # But not before it rested ten times as long as it worked, or this long where that is
 # quick, unless the container comes near MOST_BYTES. What was just written can go by then.
 RETRY_SECONDS = 2.0
@@ -232,7 +234,7 @@ class FileCacheCeiling:
         self._next_pass = self._next_report = self._cost_since = self._followed = self._rested = clock()
         self._given_back = self._cost = 0
         self._others = 0  # what the rest of the container needs
-        self._left = self._stuck = 0  # of the database, after the last pass; and what of it could not go
+        self._left = 0  # of the database, after the last pass
         self._lowest = math.inf  # of the container's cache since the last pass
         self._looked = math.inf  # and of all its memory since the last part of one
         self._wait = INTERVAL_SECONDS
@@ -267,19 +269,18 @@ class FileCacheCeiling:
         grown = cache - self._lowest  # all of it may be the database's
         early = now >= self._rested and (
             grown >= self._ceiling // 4 or self._left + grown > self._limit * 17 // 16
-        ) or sum(memory) - self._looked >= _NEAR_STEP_BYTES and self._near(self._left + grown, self._stuck)
+        ) or sum(memory) - self._looked >= _NEAR_STEP_BYTES and self._near(self._left + grown)
         if (cache <= self._ceiling and self._pass is None) or (now < self._next_pass and not early):
             return False
         if self._pass is None:  # what is read from now on, the look may miss
             self._pass, self._lowest = self._look_and_give_back(), cache
-        began = time.monotonic()
-        done = _go_on(self._pass, stop)
-        rest = min(max(10 * (time.monotonic() - began), RETRY_SECONDS), INTERVAL_SECONDS)
+        done, began = _go_on(self._pass, stop), now
         memory, now = self._memory() or memory, self._clock()
-        self._rested, self._looked = now + rest, sum(memory)
+        self._rested = now + min(max(10 * (now - began), RETRY_SECONDS), INTERVAL_SECONDS)
+        self._looked = sum(memory)
         if done:
             self._pass, self._lowest = None, min(self._lowest, memory[0])
-        self._next_pass = now + (self._wait if done else min(self._wait, INTERVAL_SECONDS))
+        self._next_pass = now + (self._wait if done else INTERVAL_SECONDS)
         return done and self._wait == 0
 
     def _follow(self, others: int, now: float) -> None:
@@ -336,15 +337,15 @@ class FileCacheCeiling:
             del todo[key]
             yield
         left, may_go = total - freed, sum(todo.values())
-        self._left, self._stuck, self._lowest = left, left - may_go, self._lowest - freed
+        self._left, self._lowest = left, self._lowest - freed
         # At once while that helps: not when what is left is in use or being written.
         self._wait = (0 if may_go > self._limit and freed >= step and not in_use
                       else _QUIET_SECONDS if total < self._ceiling // 2 else INTERVAL_SECONDS)
         self._note(freed, left, left > self._ceiling and in_use, now)
 
-    def _near(self, cached: int, stuck: int) -> bool:
-        """Whether the container comes near MOST_BYTES with this much of the database, and
-        can stay below it. If not, looking and reading more than usual would be in vain."""
+    def _near(self, cached: int, stuck: int = 0) -> bool:
+        """Whether the container comes near MOST_BYTES with this much of the database, and can
+        stay below it with what is ``stuck``. If not, looking and reading more would be in vain."""
         return self._others + cached > NEAR_BYTES and self._others + self._limit + stuck < MOST_BYTES
 
     def _still_there(self, seen: dict[tuple[str, int], tuple[int, int]]) -> dict[tuple[str, int], tuple[int, int]]:

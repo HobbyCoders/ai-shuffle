@@ -302,11 +302,9 @@ def test_a_slow_look_rests_longer(world: World, monkeypatch: pytest.MonkeyPatch)
     for index in range(100):
         world.file(f"piece-{index:03}", 32)
     world.kept = 32 * MB
-    clock = itertools.count(step=0.5)  # a look without cachestat, or on a slow disk
-    monkeypatch.setattr(page_cache, "PASS_SECONDS", 1000)
-    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
-    # And at the start, the two that growth may bring about at once.
-    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // INTERVAL_SECONDS + 2
+    Reading(world, monkeypatch, walk=2)  # without cachestat, or on a slow disk
+    # And at the start, one that the size may bring about at once.
+    assert 1 <= sum(_looks(world) for _ in range(300)) <= world.now // INTERVAL_SECONDS + 1
 
 
 def test_what_is_being_written_counts_and_goes_soon_after(world: World) -> None:
@@ -432,8 +430,7 @@ def test_growth_that_is_not_the_databases_is_looked_into_at_the_slow_pace(
     for index in range(10):
         world.file(f"piece-{index}", 32)  # below the ceiling
     world.step()
-    clock = itertools.count(step=0.1)  # a look takes more than a second
-    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
+    Reading(world, monkeypatch, walk=1.15)
 
     def grows() -> bool:
         world.others += 100 * MB  # a build, or a git clone
@@ -458,17 +455,14 @@ def test_a_trickle_to_give_back_does_not_make_for_one_slow_look_after_the_other(
     world: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hot = _hot_at_the_floor(world, 15)
-    clock = itertools.count(step=0.05)  # a look takes a second or more
-    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
+    Reading(world, monkeypatch, walk=1.15)
     looks = 0
     for second in range(300):
         world.others += 100 * MB  # a build
         world.file(f"new-{second:03}", 1)
         looks += _looks(world)
         world.cached.update(dict.fromkeys(hot, 32 * MB))
-    # Per 15 seconds: one that gives back what may go of the hot ones, the two that may follow
-    # it at once, and one after their rest.
-    assert 1 <= looks <= 4 * 300 // INTERVAL_SECONDS
+    assert 1 <= looks <= 300 // (10 * 1.15)
 
 
 def test_a_slow_look_in_several_parts_does_not_take_all_the_time(
@@ -492,7 +486,7 @@ def test_a_slow_look_in_several_parts_does_not_take_all_the_time(
     while world.now < began + 600:
         world.step(0.5)
         world.cached.update(dict.fromkeys(hot, 32 * MB))
-    # A part every 15 seconds in any case, and early ones for some seconds after a pass that helped.
+    # A part every 15 seconds, and one after the other only in a row of passes that help.
     assert 0.1 <= walked[0] / (world.now - began) <= 0.5
 
 
@@ -731,11 +725,12 @@ class Reading:
 
     def new(self, size: int) -> None:
         """For the first time: into files of 32 MB."""
-        name = f"new-{self.count // (32 * MB):04}"
-        if name not in self.world.cached:
-            self.world.file(name, 0)
-        self.world.cached[name] += size
-        self.count += size
+        while size > 0:
+            name, part = f"new-{self.count // (32 * MB):04}", min(size, 32 * MB - self.count % (32 * MB))
+            if name not in self.world.cached:
+                self.world.file(name, 0)
+            self.world.cached[name] += part
+            self.count, size = self.count + part, size - part
 
     def round_and_round(self, size: int) -> None:
         """All files, one after the other, and then again."""
@@ -764,6 +759,25 @@ def test_a_repeated_scan_does_not_push_the_container_past_3_gb(
         world.file(f"piece-{index:03}", 0)
     reading.read = reading.round_and_round
     assert reading.go_on(300, speed=105) < 3 * 1024
+
+
+def test_nor_does_a_very_fast_one_until_the_first_look_is_over(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _hot_at_the_floor(world, 16)
+    world.processes, reading = 2176 * MB, Reading(world, monkeypatch, walk=0.25)
+    reading.go_on(30)
+    assert reading.go_on(20, speed=320) < 3 * 1024
+
+
+def test_what_was_being_written_before_does_not_keep_it_from_looking(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _hot_at_the_floor(world, 11)
+    world.file("written", 32)
+    world.dirty["written"] = 32 * MB
+    world.processes, reading = 2544 * MB, Reading(world, monkeypatch)
+    reading.go_on(15)
+    world.dirty.clear()
+    assert reading.go_on(20, speed=160) < 3 * 1024
 
 
 def test_nor_do_25_agents_that_start(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
