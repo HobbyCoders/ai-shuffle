@@ -99,10 +99,14 @@ def small_blocks(monkeypatch, size: int = 3000) -> None:
     monkeypatch.setattr(event_blocks.Pace, "REST", 0)
 
 
+def cutoff(idle_days: float = 7) -> str:
+    """What the packer calls idle: not used since. Never a fixed date, as ``add_chat`` counts from today."""
+    return (datetime.now(timezone.utc) - timedelta(days=idle_days)).isoformat()
+
+
 def pack(session_id: str = CHAT, *, idle_days: float = 7, failed: int = 0) -> dict:
     counts = dict.fromkeys(("sessions", "blocks", "rows", "bytes_before", "bytes_after", "failed"), 0)
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=idle_days)).isoformat()
-    store.pack_chat(session_id, cutoff, event_blocks.Pace(), counts)
+    store.pack_chat(session_id, cutoff(idle_days), event_blocks.Pace(), counts)
     assert counts["failed"] == failed, counts
     return counts
 
