@@ -169,3 +169,54 @@ async def handle_paused_task_cancel(body: dict, from_device: str) -> dict:
         return {"error": "unknown", "detail": "No paused worker with that id"}
     logger.info("Worker %s cancelled the paused task %s of %s", from_device, task_id, session_id)
     return {"cancelled": await limit_resume.cancel(task_id)}
+
+
+# The "x" on the wake-up a resting chat waits for. The wake is armed on the
+# worker that runs the chat.
+WAKE_ACTION = "session-wake-cancel"
+
+
+async def forward_wake_cancel(session: dict, wake_at: float, *, as_admin: bool) -> Optional[dict]:
+    """The owner's ``{"cancelled": bool}``, ``{"error": "forbidden" | "unavailable",
+    "detail": ...}``, or None when the chat is ours. ``as_admin``: the person may
+    also cancel a resume that was armed once, by hand."""
+    owner = await run_sync(control.owner_of, session)
+    if owner is None:
+        return None
+    try:
+        result = await control.call(owner, WAKE_ACTION, {
+            "session_id": session["id"], "wake_at": wake_at, "as_admin": as_admin})
+    except control.ControlRefused as exc:
+        if "Unknown control action" in str(exc):
+            name, _ = await run_sync(control._names, engine.require_context(), owner)
+            return {"error": "unavailable", "detail": f"{name} needs an update to cancel a wake-up from here."}
+        return {"error": "unavailable", "detail": str(exc) or "The worker that runs this chat refused."}
+    except control.RunnerUnreachable as exc:  # maybe-applied: cancel repeats safely; the owner's events settle it
+        logger.info("Wake-up cancel for %s did not reach %s: %s", session.get("id"), owner, exc)
+        return {"error": "unavailable", "detail": str(exc)}
+    if not isinstance(result, dict) or not (isinstance(result.get("cancelled"), bool)
+                                            or result.get("error") == "forbidden"):
+        return {"error": "unavailable", "detail": "The worker that runs this chat sent an answer that could not be read."}
+    return result
+
+
+async def handle_wake_cancel(body: dict, from_device: str) -> dict:
+    """Owner side: cancel the wake-up a chat this worker runs is waiting for."""
+    from app.core import wakeup_service
+
+    session_id = str(body.get("session_id") or "")
+    wake_at = body.get("wake_at")
+    if isinstance(wake_at, bool) or not isinstance(wake_at, (int, float)):
+        raise ValueError("Invalid wake-up time")
+    await run_sync(control._require_owned, session_id)
+
+    def authorize_once() -> None:
+        if body.get("as_admin") is not True:
+            raise PermissionError("Owner access required")
+
+    logger.info("Worker %s cancelled the wake-up of %s", from_device, session_id)
+    try:
+        return {"cancelled": await wakeup_service.cancel_waiting_wake(
+            session_id, float(wake_at), authorize_once=authorize_once)}
+    except PermissionError as exc:
+        return {"error": "forbidden", "detail": str(exc)}

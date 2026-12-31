@@ -59,10 +59,10 @@
 	import PromptStashMenu from './PromptStashMenu.svelte';
 	import { sessionOwnerEpoch } from '$lib/stores/session-owner';
 	import { getInitGeneration, tabRestoreTarget } from '$lib/stores/session/session-init';
-	import { appData, clusterProjects, profiles, profilesLoaded, projects, sessions } from '$lib/stores/app-data.svelte';
+	import { apiUserSessions, appData, clusterProjects, profiles, profilesLoaded, projects, sessions } from '$lib/stores/app-data.svelte';
 	import { agentProjectOnThisWorker, openChatStoredProjectId } from '$lib/stores/session/session-project';
 	import { newChatSetup, newChatSetupNeed, type NewChatSetupNeed } from '$lib/stores/project-setup';
-	import { hasStoppableWork } from './stoppable-work';
+	import { hasStoppableWork, openChatRow } from './stoppable-work';
 	import { agentGate, anyCredential } from '$lib/stores/auth.svelte';
 	import { git } from '$lib/stores/git.svelte';
 
@@ -181,7 +181,7 @@
 	// state. A parked turn can also retain background work that Stop must reach.
 	const stoppableWork = $derived(hasStoppableWork(
 		$activeSession,
-		$sessions.find(session => session.id === $activeSession.sessionId)
+		openChatRow($activeSession.sessionId, $sessions, $apiUserSessions)
 	));
 	const commandSettingsKey = $derived.by(() => {
 		const config = $profiles.find(profile => profile.id === $activeSession.profile)?.config;

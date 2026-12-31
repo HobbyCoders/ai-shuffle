@@ -44,7 +44,8 @@ const mocks = vi.hoisted(() => {
 		stopSessionTask: vi.fn(),
 		openSession: vi.fn(),
 		notifyError: vi.fn(),
-		sessions: store<{ id: string }[]>([{ id: 's1' }]),
+		sessions: store<Record<string, unknown>[]>([{ id: 's1' }]),
+		apiUserSessions: store<Record<string, unknown>[]>([]),
 		/** Chats `GET /sessions/{id}/state` answers for; any other is a 404. */
 		existing: new Set<string>(),
 		apiGet: vi.fn()
@@ -68,7 +69,7 @@ vi.mock('$lib/api/watches', () => ({
 	setWatchPreference: mocks.setWatchPreference
 }));
 vi.mock('$lib/api/installs', () => ({ listInstalls: mocks.listInstalls }));
-vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions }));
+vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions, apiUserSessions: mocks.apiUserSessions }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.apiGet } }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { error: mocks.notifyError } }));
 vi.mock('$lib/services/session-navigation', () => ({ visitSession: mocks.openSession, openSessionLink: vi.fn() }));
@@ -193,6 +194,18 @@ describe('RunningTasksList: a chat lists the watches it created', () => {
 		await new Promise((r) => setTimeout(r, 20));
 		expect(screen.queryByTestId('tasks-toggle')).toBeNull();
 		expect(screen.queryByRole('heading', { name: /^Watches/ })).toBeNull();
+	});
+
+	it.each(['page', 'sheet'] as const)('opens on the wake-up, not on Watches, when only a preference is set (%s)', async (variant) => {
+		mocks.preferred = 'dev_server';
+		mocks.sessions.set([{ id: 's1', has_running_tasks: true, next_wake_at: new Date(Date.now() + 3_600_000).toISOString() }]);
+		render(RunningTasksList, { sessionId: 's1', variant });
+		await waitFor(() => expect(mocks.listWatches).toHaveBeenCalled());
+		await new Promise((r) => setTimeout(r, 20));
+		expect(screen.getByRole('button', { name: 'Cancel wake-up' })).toBeTruthy();
+		// The preference stays one tap away.
+		await fireEvent.click(screen.getByRole('button', { name: /^Watches/ }));
+		expect(screen.queryByRole('button', { name: 'Cancel wake-up' })).toBeNull();
 	});
 
 	it('a watch whose chat was deleted is listed here, with its chat button', async () => {

@@ -5,6 +5,13 @@ interface OpenChat { sessionId: string | null; isStreaming: boolean; activeTasks
 
 const atWork = (state: OpenChat) => state.isStreaming || state.activeTasks.some(task => task.status === 'running');
 
+/** The open chat's row. A key's chat, opened from Settings, is listed apart
+ * from the sidebar's. */
+export function openChatRow(sessionId: string | null | undefined, listed?: readonly Session[], ofApiUsers?: readonly Session[]): Session | undefined {
+	const mine = (row: Session) => row.id === sessionId;
+	return listed?.find(mine) ?? ofApiUsers?.find(mine);
+}
+
 /** When the open chat wakes itself (`next_wake_at`), while that is all it waits
  * for: its turn is over and nothing of it runs. The running-tasks list shows
  * the wake-up and cancels it; the composer offers no Stop for it, which would

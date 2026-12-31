@@ -1248,7 +1248,7 @@ export const appData = {
 
 	/** Merge a server-pushed field patch (e.g. is_active from a
 	 *  user_session_updated WS event) into the matching row without a refetch.
-	 *  Returns true when a row was found and updated. */
+	 *  Returns true when a sidebar row was found and updated. */
 	mergeSessionPatch(sessionId: string, patch: Partial<Session>): boolean {
 		let found = false;
 		_update(s => ({
@@ -1258,6 +1258,10 @@ export const appData = {
 				found = true;
 				return { ...x, ...patch };
 			}),
+			// A key's chat is not in the sidebar, but its open view reads this row.
+			apiUserSessions: s.apiUserSessions.some(x => x.id === sessionId)
+				? s.apiUserSessions.map(x => (x.id === sessionId ? { ...x, ...patch } : x))
+				: s.apiUserSessions,
 		}));
 		notePushedFields(sessionId, patch);
 		if (found) {

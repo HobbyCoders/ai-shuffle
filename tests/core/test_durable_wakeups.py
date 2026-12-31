@@ -379,6 +379,36 @@ async def test_next_wake_at_is_set_only_while_the_wake_is_all_the_chat_waits_on(
 # session deletion tidies up
 # ---------------------------------------------------------------------------
 
+async def test_cancelling_the_shown_wake_leaves_the_rest_of_the_chat_pending(mock_db):
+    from app.core import wakeup_service
+    from app.db import background_tasks, database, wakeups
+
+    sid = "s-one-of-three"
+    database.create_session(session_id=sid, profile_id="default")
+    now = time.time()
+    wakeups.create_wakeup(id="shown", session_id=sid, prompt="check", fire_at=now + 600)
+    wakeups.create_wakeup(id="later", session_id=sid, prompt="deliver", fire_at=now + 900,
+                          source="generation_done:job")
+    wakeups.create_wakeup(id="held", session_id=sid, prompt="a peer's note",
+                          fire_at=wakeup_service.NEVER_FIRE_AT, source=wakeup_service.HELD_PEER_SOURCE)
+
+    def pending():
+        return [w["id"] for w in wakeups.get_session_wakeups(sid)]
+
+    # One that has moved since is not the one shown: nothing is cancelled.
+    assert await wakeup_service.cancel_waiting_wake(sid, now + 300) is False
+    # Nor can the held note be named: it is not a wake-up.
+    assert await wakeup_service.cancel_waiting_wake(sid, wakeup_service.NEVER_FIRE_AT) is False
+    assert pending() == ["shown", "later", "held"]
+
+    shown = background_tasks.get_running_task_presence([sid])[sid]["next_wake_at"]
+    from datetime import datetime
+    assert await wakeup_service.cancel_waiting_wake(sid, datetime.fromisoformat(shown).timestamp()) is True
+    assert pending() == ["later", "held"]
+    # The chat now waits for the next one.
+    assert background_tasks.get_running_task_presence([sid])[sid]["next_wake_at"] > shown
+
+
 async def test_session_delete_drops_pending_wakeups(mock_db):
     from app.core import wakeup_service
     from app.db import database

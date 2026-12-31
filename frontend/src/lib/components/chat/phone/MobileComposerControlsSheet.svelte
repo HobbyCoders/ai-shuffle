@@ -23,9 +23,9 @@
 	import { page } from '$app/state';
 	import { Check, ChevronLeft, X } from 'lucide-svelte';
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
-	import { sessions } from '$lib/stores/app-data.svelte';
+	import { apiUserSessions, sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
-	import { scheduledWake } from '$lib/components/chat/stoppable-work';
+	import { openChatRow, scheduledWake } from '$lib/components/chat/stoppable-work';
 	import { wakeWord } from '$lib/components/layout/session-card-data';
 	import { watches } from '$lib/stores/watches';
 	import { swarms } from '$lib/stores/swarms';
@@ -138,7 +138,7 @@
 	// "running" than a watch.
 	const wakeAt = $derived($streamingSessions?.has($activeSession.sessionId ?? '')
 		? null
-		: scheduledWake($activeSession, ($sessions ?? []).find((s) => s.id === $activeSession.sessionId)));
+		: scheduledWake($activeSession, openChatRow($activeSession.sessionId, $sessions, $apiUserSessions)));
 	const preferenceOnly = $derived(!runningCount && !accountWatchRows.length && !!$watches.preferredWorkerId);
 	const runSummary = $derived(
 		runningCount

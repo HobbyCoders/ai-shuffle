@@ -77,7 +77,7 @@
 		X
 	} from 'lucide-svelte';
 	import { activeSession, streamingSessions, type ActiveSessionState } from '$lib/stores/active-session';
-	import { sessions } from '$lib/stores/app-data.svelte';
+	import { apiUserSessions, sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
@@ -86,11 +86,11 @@
 	import { chatAnswer, watchChats } from '$lib/stores/watch-chats';
 	import { refreshWorkerPresence, watchWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { usageTargetDeviceName } from '$lib/stores/usage-target';
-	import { stopSession, stopSessionTask } from '$lib/api/sessions';
+	import { cancelSessionWakeup, stopSession, stopSessionTask } from '$lib/api/sessions';
 	import { backgroundActivity } from '$lib/api/background-activity';
 	import { cancelLimitResume } from '$lib/api/limit-resume';
 	import { pausedLabel, pausedWorkers } from './limit-resume';
-	import { scheduledWake } from './stoppable-work';
+	import { openChatRow, scheduledWake } from './stoppable-work';
 	import { wakeWord } from '$lib/components/layout/session-card-data';
 	import { notify } from '$lib/stores/notifications';
 	import { visitSession } from '$lib/services/session-navigation';
@@ -277,7 +277,7 @@
 	const counts = $derived(countRows(rows));
 	const hasRunning = $derived(counts.running > 0);
 	// A wake-up is not running work: it has a row, never a place in the counts.
-	const chatRow = $derived(($sessions ?? []).find((s) => s.id === sessionId));
+	const chatRow = $derived(openChatRow(sessionId, $sessions, $apiUserSessions));
 	const wakeAt = $derived(bound && !$streamingSessions?.has(sessionId!)
 		? scheduledWake({ sessionId: sessionId!, isStreaming: $activeSession.sessionId === sessionId && $activeSession.isStreaming, activeTasks: tasks }, chatRow)
 		: null);
@@ -495,26 +495,32 @@
 	}
 
 	/** Stop one chat on whichever worker runs it, as its own Stop button does. */
-	async function stopChat(id: string, failed = "Couldn't stop the chat."): Promise<{ ok: boolean; message?: string }> {
+	async function stopChat(id: string): Promise<{ ok: boolean; message?: string }> {
 		try {
 			const result = await stopSession(id);
 			// Background work it could not confirm stopped: keep the × to try again.
 			return result.incomplete ? { ok: false, message: result.message } : { ok: true };
 		} catch (error) {
 			const detail = (error as { detail?: unknown } | null)?.detail;
-			return { ok: false, message: typeof detail === 'string' && detail ? `${failed} ${detail}` : undefined };
+			return { ok: false, message: typeof detail === 'string' && detail ? `Couldn't stop the chat. ${detail}` : undefined };
 		}
 	}
 
-	/** Cancel the chat's wake-up: a Stop, on a chat with nothing else to stop. */
+	/** Cancel the wake-up shown, and only that: the chat's Stop would also drop
+	 *  its other wake-ups and the notes held for its next turn. */
 	async function cancelWake() {
 		const chat = sessionId;
 		if (!chat || !wakeAt || cancellingWake || !canAct()) return;
 		cancellingWake = wakeAt;
-		const result = await stopChat(chat, "Couldn't cancel the wake-up.");
-		if (result.ok) return;
+		try {
+			// Cancelled: the row goes when the chat's own row says so. Not: it
+			// already fired or moved, so there is nothing to wait for.
+			if ((await cancelSessionWakeup(chat, wakeAt)).cancelled) return;
+		} catch (error) {
+			const detail = (error as { detail?: unknown } | null)?.detail;
+			stopFailed(`Couldn't cancel the wake-up. ${typeof detail === 'string' && detail ? detail : 'Try again.'}`, chat);
+		}
 		if (sessionId === chat) cancellingWake = null;
-		stopFailed(result.message ?? "Couldn't cancel the wake-up. Try again.", chat);
 	}
 
 	/**
@@ -746,7 +752,7 @@
 	// Opened with only the preference to show: start on Watches, where it is.
 	let filterTouched = false;
 	$effect(() => {
-		if (sheetVisible && prefOnly && filter === 'all' && !query) untrack(() => {
+		if (sheetVisible && prefOnly && !wakeAt && filter === 'all' && !query) untrack(() => {
 			if (!filterTouched) filter = 'watches';
 		});
 	});

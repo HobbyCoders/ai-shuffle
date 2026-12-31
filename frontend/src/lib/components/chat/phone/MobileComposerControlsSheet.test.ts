@@ -1,12 +1,13 @@
 
 import { cleanup, render } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flushSync } from 'svelte';
 import { writable } from 'svelte/store';
 import type { ComposerSheetProps } from '../composer-shell';
 import MobileComposerControlsSheet from './MobileComposerControlsSheet.svelte';
 import '$lib/test-stubs/composer-dom';
 import { activeSession, streamingSessions } from '$lib/stores/active-session';
-import { sessions } from '$lib/stores/app-data.svelte';
+import { apiUserSessions, sessions } from '$lib/stores/app-data.svelte';
 import { swarms } from '$lib/stores/swarms';
 
 // Exercise the actual portaled sheet; unrelated pages/menus do not produce
@@ -16,7 +17,7 @@ vi.mock('$lib/stores/active-session', () => ({
  activeSession: writable({ sessionId: null, messages: [] as unknown[], activeTasks: [] as unknown[] }),
  streamingSessions: writable(new Set<string>())
 }));
-vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: writable<unknown[]>([]) }));
+vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: writable<unknown[]>([]), apiUserSessions: writable<unknown[]>([]) }));
 vi.mock('$lib/stores/swarms', () => ({ swarms: writable({ bySession: {}, errors: {} }) }));
 vi.mock('$lib/stores/watches', () => ({ watches: { ...writable({ list: [], preferredWorkerId: null }), track: () => () => {} } }));
 vi.mock('$app/navigation', () => ({ pushState: () => { throw new Error('No router in this component test'); } }));
@@ -93,7 +94,14 @@ describe('the running count the sheet reports to the composer', () => {
   const onTasksChange = vi.fn();
   render(MobileComposerControlsSheet, props({ onTasksChange }));
   expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 0, label: expect.stringMatching(/^Scheduled wake-up: Wakes /) });
+  // A key's chat, opened from Settings, is not in the sidebar's list.
   set(sessions, []);
+  flushSync();
+  expect(onTasksChange).not.toHaveBeenLastCalledWith(expect.objectContaining({ label: expect.stringMatching(/wake-up/) }));
+  set(apiUserSessions, [{ id: 's1', has_running_tasks: true, next_wake_at: '2027-01-01T15:00:00+00:00' }]);
+  flushSync();
+  expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 0, label: expect.stringMatching(/^Scheduled wake-up: Wakes /) });
+  set(apiUserSessions, []);
  });
 
  it('counts a swarm once, as the list shows it, beside a started chat', () => {

@@ -6,6 +6,7 @@ read-only mirror, had nothing to stop, and answered "Couldn't stop the task".
 Two in-process workers over the real signed control endpoint.
 """
 import asyncio
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import httpx
@@ -301,4 +302,91 @@ def test_an_unreachable_owner_is_a_409_for_a_paused_row(paused_pair, monkeypatch
             cancel_paused("w-paused")
     assert caught.value.status_code == 409
     assert "Couldn't reach ServerWorker" in caught.value.detail
+    assert cancelled_on == []
+
+
+# The "x" on the wake-up a resting chat waits for: the wake is armed on the owner.
+WAKE_PATH = "/api/v1/network/peer/control/" + task_stop_owner.WAKE_ACTION
+WAKE_AT = datetime(2027, 1, 1, 15, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def wake_pair(pair, monkeypatch):
+    from app.core import wakeup_service
+    cancelled_on = []
+
+    async def cancel(session_id, wake_at, *, authorize_once=None):
+        if session_id == SESSION and wake_at == WAKE_AT.timestamp() + 60:
+            authorize_once()  # a resume armed once, by hand
+        cancelled_on.append((_ACTIVE.get().name, session_id, wake_at))
+        return wake_at == WAKE_AT.timestamp()
+    monkeypatch.setattr(wakeup_service, "cancel_waiting_wake", cancel)
+
+    def require_admin(request):
+        if request != "admin":
+            raise HTTPException(status_code=403, detail="Owner access required")
+        return "t"
+    monkeypatch.setattr(sessions_api, "require_admin", require_admin)
+    return (*pair[:3], cancelled_on)
+
+
+def cancel_wake(request=None, *, seconds=0):
+    return asyncio.run(sessions_api.cancel_session_wakeup(
+        request, SESSION, WAKE_AT + timedelta(seconds=seconds), token="t"))
+
+
+def test_a_mirrored_chats_wake_up_is_cancelled_where_it_is_armed(wake_pair):
+    owner, mirror, served, cancelled_on = wake_pair
+    with mirror.active():
+        assert cancel_wake() == {"session_id": SESSION, "cancelled": True}
+        assert cancel_wake(seconds=30)["cancelled"] is False  # moved since it was shown
+    assert [name for name, *_ in cancelled_on] == ["owner", "owner"]
+    assert ("POST", WAKE_PATH) in served.requests
+
+
+def test_a_wake_up_on_this_worker_is_cancelled_here(wake_pair):
+    owner, mirror, served, cancelled_on = wake_pair
+    with owner.active():
+        assert cancel_wake()["cancelled"] is True
+    assert cancelled_on == [("owner", SESSION, WAKE_AT.timestamp())]
+    assert ("POST", WAKE_PATH) not in served.requests
+
+
+@pytest.mark.parametrize("viewer", ["mirror", "owner"])
+def test_only_the_owner_cancels_a_resume_armed_once(wake_pair, viewer):
+    owner, mirror, served, cancelled_on = wake_pair
+    with {"owner": owner, "mirror": mirror}[viewer].active():
+        with pytest.raises(HTTPException) as caught:
+            cancel_wake("an-api-user", seconds=60)
+        assert caught.value.status_code == 403
+        assert cancelled_on == []
+        cancel_wake("admin", seconds=60)
+    assert len(cancelled_on) == 1
+
+
+def test_an_older_or_unreachable_owner_says_why_a_wake_up_stays(wake_pair, monkeypatch):
+    owner, mirror, served, cancelled_on = wake_pair
+    monkeypatch.delitem(control._LAZY_HANDLERS, task_stop_owner.WAKE_ACTION)
+    with mirror.active():
+        with pytest.raises(HTTPException) as caught:
+            cancel_wake()
+        assert caught.value.status_code == 409
+        assert "ServerWorker needs an update to cancel a wake-up" in caught.value.detail
+        monkeypatch.setattr(control, "call", AsyncMock(
+            side_effect=control.RunnerUnreachable("Couldn't reach ServerWorker from Laptop (connection refused).")))
+        with pytest.raises(HTTPException) as caught:
+            cancel_wake()
+        assert "Couldn't reach ServerWorker" in caught.value.detail
+    assert cancelled_on == []
+
+
+def test_the_owner_refuses_a_wake_up_cancel_for_a_chat_it_does_not_run(wake_pair):
+    owner, mirror, served, cancelled_on = wake_pair
+    with mirror.active():
+        with pytest.raises(PermissionError, match="does not own"):
+            asyncio.run(control.handle(task_stop_owner.WAKE_ACTION, {"session_id": SESSION, "wake_at": 1.0},
+                                       from_device=owner.device_id))
+        with pytest.raises(ValueError, match="Invalid wake-up time"):
+            asyncio.run(control.handle(task_stop_owner.WAKE_ACTION, {"session_id": SESSION, "wake_at": "soon"},
+                                       from_device=owner.device_id))
     assert cancelled_on == []

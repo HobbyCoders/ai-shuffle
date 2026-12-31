@@ -81,6 +81,16 @@ def _armed_wakes_of(session_column: str) -> str:
     )
 
 
+def armed_wakes(session_id: str) -> List[Dict[str, Any]]:
+    """The wakes :func:`armed_wake_sql` counts for one chat, first due first
+    (``id``, ``source``, ``fire_at``)."""
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(f"SELECT w.id, w.source, w.fire_at {_armed_wakes_of('%s')} ORDER BY w.fire_at ASC",
+                       (session_id,))
+        return rows_to_list(list(cursor.fetchall() or []))
+
+
 def waiting_until(fire_at: Optional[float], *, work_running: bool) -> Optional[str]:
     """``next_wake_at`` (ISO-8601 UTC) for a chat whose first armed wake is due
     at ``fire_at``: set only while the chat has nothing to do before then.

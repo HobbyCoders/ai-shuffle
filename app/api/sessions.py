@@ -11,6 +11,7 @@ This module was split for maintainability. Sub-modules:
 import asyncio
 import functools
 import uuid
+from datetime import datetime, timezone
 from typing import Callable, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Depends, Query, Response, status, Request
@@ -2323,6 +2324,38 @@ async def get_session_cache_state(
     from app.core import send_cost
 
     return await run_sync(send_cost.cache_state, existing)
+
+
+@router.post("/{session_id}/wakeup/cancel")
+async def cancel_session_wakeup(
+    request: Request,
+    session_id: str,
+    wake_at: datetime = Body(..., embed=True),
+    token: str = Depends(require_auth),
+):
+    """Cancel the wake-up a resting chat waits for. ``wake_at`` is the chat's
+    ``next_wake_at``, so a wake-up the person was not shown is never the one
+    cancelled. ``cancelled`` is false when none is due then any more. Only that
+    wake-up goes: the chat's Stop drops everything the chat still has pending."""
+    session = await require_session(request, session_id, changes=False)
+    from app.api.task_stop_owner import forward_wake_cancel
+    from app.core import wakeup_service
+
+    if wake_at.tzinfo is None:
+        wake_at = wake_at.replace(tzinfo=timezone.utc)
+    due = wake_at.timestamp()
+    try:
+        as_admin = bool(require_admin(request))
+    except HTTPException:
+        as_admin = False
+    result = await forward_wake_cancel(session, due, as_admin=as_admin)
+    if result is None:
+        result = {"cancelled": await wakeup_service.cancel_waiting_wake(
+            session_id, due, authorize_once=lambda: require_admin(request))}
+    if "error" in result:
+        raise HTTPException(status_code=403 if result["error"] == "forbidden" else 409,
+                            detail=result["detail"])
+    return {"session_id": session_id, "cancelled": result["cancelled"]}
 
 
 @router.get("/{session_id}/limit-resume")
