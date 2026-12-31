@@ -20,11 +20,11 @@ from pathlib import Path
 
 #: What a row costs beside its text: its header and columns, index entries, and
 #: for a display event also its ``sync_records`` row; then the write-ahead log.
-FLUID_ROW = 250
+EVENT_ROW = 250
 DISPLAY_ROW = 1500
 
 
-def space_needed(totals, row_bytes=FLUID_ROW) -> int:
+def space_needed(totals, row_bytes=EVENT_ROW) -> int:
     """Bytes the rows of one log need: their text and as much write-ahead log,
     and what a row costs besides. The text is counted uncompressed, so this is
     more than the rows will take."""
