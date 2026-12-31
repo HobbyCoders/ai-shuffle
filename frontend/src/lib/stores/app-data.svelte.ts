@@ -911,9 +911,11 @@ async function searchSessionsInternal(query: string) {
  * list has the chat, or when it is gone, the owner's, or hidden from lists.
  */
 async function apiUserSessionBeyond(page: PaginatedSessions, open: string | null): Promise<Session | null> {
-	// While the owner's list still loads, the chat may be on it: the page looks again after boot.
-	if (!open || !page.has_more || _state.sessionListStatus === 'loading') return null;
-	if ([...page.items, ..._state.sessions].some(row => row.id === open)) return null;
+	if (!open || [...page.items, ..._state.sessions].some(row => row.id === open)) return null;
+	const held = _state.apiUserSessions.find(row => row.id === open);
+	// A held row is always read: even a complete page can be older than it. While the
+	// owner's list still loads, the chat may be on it: the page looks again after boot.
+	if (!held && (!page.has_more || _state.sessionListStatus === 'loading')) return null;
 	try {
 		const { messages: _messages, ...row } = await api.get<Session & { messages?: unknown }>(
 			`/sessions/${encodeURIComponent(open)}?message_limit=1`

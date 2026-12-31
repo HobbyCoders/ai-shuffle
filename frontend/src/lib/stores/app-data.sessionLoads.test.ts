@@ -229,16 +229,23 @@ describe("API users' chats", () => {
 		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', 'chat-a']);
 	});
 
-	it('keeps the open chat when an ordinary refresh finishes after its lookup', async () => {
+	it.each([
+		['past the newest 100', 'overlap-old', { items: [{ id: 'newer' }], has_more: true }],
+		['newer than a complete page', 'overlap-new', { items: [{ id: 'newer' }], has_more: false }],
+	])('keeps an open chat %s when an older refresh finishes after its lookup', async (_name, id, stale) => {
 		let page!: (value: unknown) => void;
 		mocks.get.mockImplementationOnce(() => new Promise(done => { page = done; }));
 		const refresh = appData.loadApiUserSessions();
-		mocks.get.mockImplementation(async (url: string) => isPage(url) ? rows('newer') : { id: 'chat-a', ...key });
-		mocks.openId = 'chat-a';
+		const listed = stale.has_more ? stale : { items: [{ id: 'newer' }, { id, ...key }], has_more: false };
+		mocks.get.mockImplementation(async (url: string) => isPage(url) ? listed : { id, ...key });
+		mocks.openId = id;
 		await appData.listOpenApiUserSession();
-		page(rows('newer'));
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', id]);
+		mocks.get.mockClear();
+		page(stale);
 		await refresh;
-		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', 'chat-a']);
+		expect(mocks.get.mock.calls).toEqual([[`/sessions/${id}?message_limit=1`]]);
+		expect(appData.current.apiUserSessions.map(row => row.id)).toEqual(['newer', id]);
 	});
 
 	it('finds a new chat in the list alone, without reading its transcript', async () => {
