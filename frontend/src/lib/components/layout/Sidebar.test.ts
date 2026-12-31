@@ -1565,6 +1565,8 @@ describe('Sidebar Snoozed lane', () => {
 		expect(feet()).toEqual(['Snoozed 1', 'Settled 1']);
 		expect(list.classList).toContain('feet-shown');
 
+		// The chat is in view, well above the Settled line, so one click closes the lane.
+		vi.spyOn(list.querySelector('.settled-foot')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 0, 40));
 		await fireEvent.click(screen.getByRole('button', { name: /^Snoozed/ }));
 		expect(snoozedIds()).toEqual([]);
 		expect(list.querySelector('.snoozed-foot')!.nextElementSibling).toBe(list.querySelector('.settled-foot'));
@@ -1573,6 +1575,8 @@ describe('Sidebar Snoozed lane', () => {
 		mocks.sessions.set([snoozed('soon', 'Soon snooze', 30)]);
 		await tick();
 		expect(list.querySelector('.snoozed-foot')!.classList).not.toContain('lifted');
+		// An empty Settled line would still draw its fade over the last snoozed chat.
+		expect(list.querySelector('.settled-foot')).toBeNull();
 		expect(list.classList).toContain('foot-shown');
 		expect(list.classList).not.toContain('feet-shown');
 	});

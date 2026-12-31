@@ -256,7 +256,7 @@
 			const first = listRef?.querySelector(`[data-group="${key}"] :is([data-session-card], .proj-head.closed), .${key}-foot + .shelf`);
 			if (!listRef || !first) return 0;
 			const edge = key === 'snoozed' && settledFoot
-				? settledFoot.getBoundingClientRect().top - (settledFoot.offsetHeight && FOOT_FADE_PX)
+				? settledFoot.getBoundingClientRect().top - FOOT_FADE_PX
 				: listRef.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(listRef).paddingBottom) || 0);
 			return first.getBoundingClientRect().bottom - edge;
 		};
@@ -2101,7 +2101,9 @@
 				<div class="foot snoozed-foot" class:closed={collapsedGroups.snoozed} class:lifted={settledLaneShown} bind:this={snoozedFoot}>{@render snoozedHead()}</div>
 			{/if}
 			{@render snoozedLane()}
-			<div class="foot settled-foot" class:closed={collapsedGroups.settled} bind:this={settledFoot}>{@render settledHead()}</div>
+			{#if settledLaneShown}
+				<div class="foot settled-foot" class:closed={collapsedGroups.settled} bind:this={settledFoot}>{@render settledHead()}</div>
+			{/if}
 			{@render settledLane()}
 		</div>
 

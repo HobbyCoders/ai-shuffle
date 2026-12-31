@@ -269,6 +269,18 @@ async function pickPreset(page, index) {
 	return picked;
 }
 
+// Later journeys on this instance start from the same account settings. Cleanup
+// runs after the browser context closes, so ask the owner listener directly.
+async function restoreLanes(origin, before) {
+	const key = 'sidebar_collapsed_groups';
+	const res = await fetch(`${origin}/api/v1/preferences/${key}`, {
+		method: before === undefined ? 'DELETE' : 'PUT',
+		headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+		...(before === undefined ? {} : { body: JSON.stringify({ key, value: before }) })
+	});
+	if (!res.ok) throw new Error(`restoring ${key} returned ${res.status}`);
+}
+
 await runJourney({
 	name: 'sidebar-snooze',
 	viewports: ['desktop', 'phone'],
@@ -472,13 +484,15 @@ await runJourney({
 			name: `${lane}-opened-by-link-then-closed`,
 			viewports: ['desktop'],
 			throttles: ['fast'],
-			async setup({ page, status: instance }) {
+			async setup({ page, status: instance, deferCleanup }) {
 				// Which lanes are open is an account setting, and only the owner's address may save one.
 				const port = instance.app?.local_port;
 				expect(Number.isInteger(port), 'the dev instance reports its local-owner port');
 				const status = { ...instance, urls: { ui: `http://localhost:${port}/` } };
 				await gotoApp(page, status);
 				await waitChat(page, { surface: 'new' });
+				const { preferences } = await api(page, 'GET', '/preferences/all');
+				deferCleanup(() => restoreLanes(`http://127.0.0.1:${port}`, preferences.sidebar_collapsed_groups));
 				const ids = {};
 				for (const each of ['snoozed', 'settled']) {
 					ids[each] = (await api(page, 'POST', '/sessions', {})).session_id;
