@@ -1,39 +1,54 @@
-"""Undo the packing of old chat events (``app.db.fluid_event_store``).
+"""Undo the packing of old chat events, of both logs that are packed
+(``app.db.fluid_event_store`` and ``app.db.session_event_store``).
 
 Only needed before deliberately going back to an app version that predates
-packed events: such a version shows a packed chat without its old tool calls.
-Run from the installed source with the worker's interpreter:
+packed events: such a version shows a packed chat without its old tool calls or
+without its old messages. Run from the installed source with the worker's
+interpreter:
 
     python -m app.maintenance.fluid_event_blocks --unpack
 
-It checks the free disk space, turns packing off on this worker, and puts every
-packed event back as the row it was, one block per transaction. The worker may
-keep running. Interrupted, it can simply be run again. Packing stays off until
+It checks the free disk space for both logs together, turns packing off on this
+worker, and puts every packed event back as the row it was, with its sync
+version, one block per transaction. The worker may keep running. Interrupted, it
+can simply be run again. Packing stays off until
 
     python -m app.maintenance.fluid_event_blocks --allow-packing
 """
 import argparse
 from pathlib import Path
 
+#: What a row costs beside its text: its header and columns, index entries, and
+#: for a display event also its ``sync_records`` row; then the write-ahead log.
+EVENT_ROW = 250
+DISPLAY_ROW = 1500
 
-def space_needed(totals) -> int:
-    """Bytes to have free: the rows' text and as much write-ahead log, their
-    row and index overhead, and a reserve. The text is counted uncompressed, so
-    this is more than the rows will take."""
-    return 2 * totals["raw_bytes"] + 250 * totals["rows"] + 1024 ** 3
+
+def space_needed(totals, row_bytes=EVENT_ROW) -> int:
+    """Bytes the rows of one log need: their text and as much write-ahead log,
+    and what a row costs besides. The text is counted uncompressed, so this is
+    more than the rows will take."""
+    return 2 * totals["raw_bytes"] + row_bytes * totals["rows"]
+
+
+def _progress(done: int, blocks: int) -> None:
+    if done % 100 == 0:
+        print(f"{done} of {blocks} blocks unpacked", flush=True)
 
 
 def unpack_all(desktop_user_data=None) -> tuple[int, list[str]]:
-    """``(rows restored, chats with a block that could not be)``."""
-    from app.db import base, event_blocks, fluid_event_store as store
+    """``(events restored, chats with a block that could not be)``."""
+    from app.db import base, event_blocks, fluid_event_store as store, session_event_store
 
     with base.get_db() as conn:
         cur = conn.cursor()
-        totals = store.packed_totals(cur)
-        if totals["blocks"]:
-            event_blocks.require_free_space(cur, space_needed(totals), desktop_user_data)
+        fluid, display = store.packed_totals(cur), session_event_store.packed_totals(cur)
+        if fluid["blocks"] or display["blocks"]:
+            event_blocks.require_free_space(
+                cur, space_needed(fluid) + space_needed(display, DISPLAY_ROW) + 1024 ** 3, desktop_user_data)
         # Waits for a packing step in progress; none can start after it.
         store.gate.turn_off(cur)
+        session_event_store.gate.turn_off(cur)
     with base.get_db() as conn:
         keys = store.block_keys(conn.cursor())
     restored, failed = 0, []
@@ -44,9 +59,9 @@ def unpack_all(desktop_user_data=None) -> tuple[int, list[str]]:
         except (store.DamagedBlockError, store.PackMismatch) as exc:
             print(exc)
             failed.append(session_id)
-        if done % 100 == 0:
-            print(f"{done} of {len(keys)} blocks unpacked", flush=True)
-    return restored, sorted(set(failed))
+        _progress(done, len(keys))
+    shown, unreadable = session_event_store.unpack_all(_progress)
+    return restored + shown, sorted({*failed, *unreadable})
 
 
 def main(argv=None) -> int:
@@ -67,7 +82,7 @@ def main(argv=None) -> int:
         parser.print_help()
         return 0
     from app.core.config import UnnamedDataFolderError
-    from app.db import base, fluid_event_store as store
+    from app.db import base, fluid_event_store as store, session_event_store
     from app.maintenance.session_recall_cache import ManagedDataDirectoryError
 
     try:
@@ -75,6 +90,7 @@ def main(argv=None) -> int:
         if args.allow_packing:
             with base.get_db() as conn:
                 store.gate.turn_on(conn.cursor())
+                session_event_store.gate.turn_on(conn.cursor())
             print("Packing is allowed again; it starts after 24 healthy hours.")
             return 0
         restored, failed = unpack_all(args.desktop_user_data)

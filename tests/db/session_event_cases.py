@@ -5,6 +5,7 @@
 ``append_events``, as a real chat writes them.
 """
 from datetime import datetime, timedelta, timezone
+import json
 
 from app.db import base, event_blocks, session_event_store as store, session_events
 from app.db.base import get_db
@@ -99,12 +100,23 @@ def small_blocks(monkeypatch, size: int = 3000) -> None:
     monkeypatch.setattr(event_blocks.Pace, "REST", 0)
 
 
+def set_gate(hours: float) -> None:
+    """Written here, since the app's helper looks for the table in ``public`` and
+    the sync suite's workers each have a schema."""
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM system_settings WHERE key = %s", (store.gate.key,))
+        cur.execute("INSERT INTO system_settings (key, value) VALUES (%s, %s)",
+                    (store.gate.key, json.dumps({"start": "test", "healthy_seconds": hours * 3600})))
+
+
 def cutoff(idle_days: float = 7) -> str:
     """What the packer calls idle: not used since. Never a fixed date, as ``add_chat`` counts from today."""
     return (datetime.now(timezone.utc) - timedelta(days=idle_days)).isoformat()
 
 
 def pack(session_id: str = CHAT, *, idle_days: float = 7, failed: int = 0) -> dict:
+    set_gate(24)
     counts = dict.fromkeys(("sessions", "blocks", "rows", "bytes_before", "bytes_after", "failed"), 0)
     store.pack_chat(session_id, cutoff(idle_days), event_blocks.Pace(), counts)
     assert counts["failed"] == failed, counts

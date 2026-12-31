@@ -53,6 +53,7 @@ import json
 import logging
 from operator import itemgetter
 import sys
+import time
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 import zlib
 from zoneinfo import ZoneInfo
@@ -60,13 +61,21 @@ from zoneinfo import ZoneInfo
 import psycopg2.extensions
 
 from app.db import base, event_blocks
-from app.db.event_blocks import ChatInUse, DamagedBlockError, DecodedBlock, Packed, PackMismatch, Row
+from app.db.event_blocks import (
+    ChatInUse, DamagedBlockError, DecodedBlock, Packed, PackingGate, PackMismatch, Row,
+)
 
 logger = logging.getLogger(__name__)
 
 ROWS = "session_events"
 BLOCKS = "session_event_blocks"
 COLLECTION = "session_events"
+#: Which chats the packer is done with: see :func:`unfinished`.
+MARKS = "session_event_pack_marks"
+
+#: Permission to pack this log on this worker. It counts its own 24 hours: the
+#: versions that read this log's blocks are later ones than those of the fluid log.
+gate = PackingGate("migration:session_event_blocks")
 
 #: Every column of a row that all databases have.
 COLUMNS = ("id", "session_id", "seq", "run_id", "turn_id", "event_type", "payload", "command_id", "created_at")
@@ -186,6 +195,14 @@ def create_schema(cursor: Any) -> None:
             message_marks TEXT NOT NULL,
             packed_at TIMESTAMP WITH TIME ZONE NOT NULL,
             PRIMARY KEY (session_id, first_seq)
+        )
+    """)
+    cursor.execute(f"""
+        CREATE TABLE IF NOT EXISTS {MARKS} (
+            session_id TEXT PRIMARY KEY,
+            next_seq BIGINT NOT NULL,
+            waits_for BIGINT,
+            looked_at TIMESTAMP WITH TIME ZONE
         )
     """)
     if not _is_pg(cursor):
@@ -504,7 +521,8 @@ def read(cur: Any, session_id: str, columns: Sequence[str] = COLUMNS, *,
          turn_id: Optional[str] = None, seqs: Optional[Iterable[int]] = None, match: Optional[Match] = None,
          text: Optional[Mapping[str, Sequence[str]]] = None, size: Optional[str] = None,
          payload_of: Optional[Sequence[str]] = None, packed_since: Any = None,
-         limit: Optional[int] = None, newest_first: bool = False) -> List[Dict[str, Any]]:
+         limit: Optional[int] = None, newest_first: bool = False,
+         opened: Optional[List[int]] = None) -> List[Dict[str, Any]]:
     """A chat's events with ``after < seq <= through``, in seq order.
 
     ``types``, ``turn_id``, ``seqs`` and ``match`` filter. ``text`` adds
@@ -513,7 +531,8 @@ def read(cur: Any, session_id: str, columns: Sequence[str] = COLUMNS, *,
     payload's text in ``"bytes"`` or ``"chars"``. ``payload_of`` leaves
     ``payload`` None for every other type. ``packed_since`` is for a caller that
     wants only events from that moment on: a block packed before it holds none,
-    and is left alone. It filters no rows.
+    and is left alone. It filters no rows. ``opened`` is filled with the first seq
+    of every block that was opened.
     """
     if (types is not None and not types) or (limit is not None and limit <= 0):
         return []
@@ -550,6 +569,8 @@ def read(cur: Any, session_id: str, columns: Sequence[str] = COLUMNS, *,
         # possible. ``zip`` leaves out the three columns behind the names.
         rows = _fetch(cur, sql, params)
         blocks = sorted([(row[-3], row[-1], row[-2]) for row in rows if row[-2] is not None], reverse=newest_first)
+        if opened is not None:
+            opened.clear()
         if blocks:
             rows = [row for row in rows if row[-2] is None]
         rows.sort(key=_AT_SEQ, reverse=newest_first)
@@ -569,6 +590,8 @@ def read(cur: Any, session_id: str, columns: Sequence[str] = COLUMNS, *,
             if limit is not None and before >= limit:
                 break
             packed = _block(cur, session_id, first, checksum).rows(after=after, through=through, labels=where.types)
+            if opened is not None:
+                opened.append(first)
             for stored in reversed(list(packed)) if newest_first else packed:
                 row = PackedRow(session_id, stored)
                 if where.wants(row):
@@ -1144,6 +1167,16 @@ def make_writable(cur: Any, session_id: str, *, low: Optional[int] = None, high:
     return sum(unpack(cur, session_id, first) for first in sorted(chosen))
 
 
+def make_next_writable(cur: Any, session_id: str, seq: int) -> None:
+    """Put back the block that holds event ``seq``, or the first one after it if
+    ``seq`` is gone: the row a merged delta became part of. For an operation that
+    is kept although its event is not written: retention drops one only while that
+    row is a row. Hold the counter row."""
+    if ranges(cur, session_id):
+        for row in read(cur, session_id, ("seq",), after=seq - 1, limit=1):
+            make_writable(cur, session_id, low=row["seq"], high=row["seq"])
+
+
 def keep_ends_live(cur: Any, session_id: str) -> None:
     """After single rows were removed: make sure the rows of :data:`KEPT` are
     still rows, unpacking the block next to a missing one."""
@@ -1219,6 +1252,7 @@ def delete(cur: Any, session_id: str, *, keep_versions: bool) -> int:
         from app.db import session_recall
 
         session_recall.forget_events(cur, session_id)
+    forget_mark(cur, session_id)
     if not keep_versions:
         _drop_records(cur, session_id, seqs)
     return removed
@@ -1295,9 +1329,10 @@ def _put_versions(cur: Any, records: Iterable[Mapping[str, Any]]) -> None:
 
 # ─── Packing ─────────────────────────────────────────────────────────────────
 #
-# Nothing in the app calls this yet. The steps of one block, each its own
-# transaction: ``next_range`` reads, ``make_block`` compresses and verifies with
-# no connection held, ``move_into_block`` moves. ``pack_chat`` runs them.
+# ``app.db.session_event_packing`` decides which chats, in which order and for how
+# long. The steps of one block, each its own transaction: ``next_range`` reads,
+# ``make_block`` compresses and verifies with no connection held,
+# ``move_into_block`` moves. ``pack_chat`` runs them.
 
 @dataclass(frozen=True)
 class Range:
@@ -1305,6 +1340,7 @@ class Range:
     session_id: str
     rows: Tuple[Row, ...]
     ids: Tuple[str, ...]
+    spans: Tuple[Tuple[int, int], ...]
     versions: _Versions
 
 
@@ -1372,16 +1408,35 @@ def _counter_ahead(cur: Any, session_id: str, highest: int) -> bool:
     return row is not None and int(row["next_seq"]) >= highest
 
 
-def _awaited(cur: Any, session_id: str, seqs: Sequence[int]) -> Set[int]:
-    """The seqs a retained operation still refers to. Only rows are asked for:
-    an operation whose event is gone holds nothing back."""
-    found: Set[int] = set()
+def _spans(rows: Iterable[Mapping[str, Any]], previous: int) -> List[Tuple[int, int]]:
+    """The seqs each row stands for: its own, and those of the deltas merged into
+    it. Their operations are dropped only while the row and its version prove the
+    merge, and only the next row after a fragment can
+    (``network._merged_into_later_row``). ``previous`` is the row before these."""
+    from app.db.session_events import COMPACTABLE_DELTA_TYPES, MERGED_FROM_KEY, _merged_from
+
+    spans = []
+    for row in rows:
+        seq, first = int(row["seq"]), None
+        if row["event_type"] in COMPACTABLE_DELTA_TYPES and MERGED_FROM_KEY in row["body"]:
+            first = _merged_from({"seq": seq, "payload": row["body"]})
+        spans.append((max(first or seq, previous + 1), seq))
+        previous = seq
+    return spans
+
+
+def _awaited(cur: Any, session_id: str, spans: Iterable[Tuple[int, int]]) -> List[int]:
+    """The seqs in ``spans`` a retained operation still refers to, in order. Only
+    what rows stand for is asked: any other operation without its event holds
+    nothing back."""
+    seqs = sorted({seq for first, last in spans for seq in range(first, last + 1)})
+    found: List[int] = []
     for start in range(0, len(seqs), _BATCH):
         part = seqs[start:start + _BATCH]
         cur.execute(f"SELECT DISTINCT record_id FROM sync_ops WHERE collection = %s AND record_id IN ({_marks(part)})",
                     (COLLECTION, *(f"{session_id}|{seq}" for seq in part)))
-        found.update(int(row["record_id"].rpartition("|")[2]) for row in cur.fetchall())
-    return found
+        found += [int(row["record_id"].rpartition("|")[2]) for row in cur.fetchall()]
+    return sorted(found)
 
 
 def _stored_columns(cur: Any) -> str:
@@ -1389,20 +1444,25 @@ def _stored_columns(cur: Any) -> str:
     return ", ".join(name for name in COLUMNS if name != "payload") + f", {state}, CAST(payload AS TEXT) AS body"
 
 
-def next_range(cur: Any, session_id: str, cutoff: str, after: int = 0) -> Tuple[Optional[Range], Optional[int]]:
-    """``(range, where to go on)``: the oldest rows past ``after`` that are worth
-    a block. ``(None, None)`` when the chat is in use or nothing is left. A row
-    that must stay ends a range, and so does an existing block."""
+def next_range(cur: Any, session_id: str, cutoff: str,
+               after: int = 0) -> Tuple[Optional[Range], Optional[int], Optional[int]]:
+    """``(range, where to go on, highest seq held back)``: the oldest rows past
+    ``after`` that are worth a block. Without a place to go on, the chat is in use
+    or nothing is left; it is always a row's seq. A row that must stay ends a
+    range, and so does an existing block. Rows that a retained operation holds back
+    are passed over, one read of them per call, so a caller can stop in between."""
     if not ready_to_pack(cur) or _in_use(cur, session_id, cutoff):
-        return None, None
+        return None, None, None
     bounds = _bounds(cur, session_id)
     if bounds is None or not _counter_ahead(cur, session_id, bounds[1]):
-        return None, None
+        return None, None, None
     after = max(after, bounds[0])
     held = ranges(cur, session_id)
     columns = _stored_columns(cur)
     rows: List[Dict[str, Any]] = []
-    size, stop = 0, None
+    spans: List[Tuple[int, int]] = []
+    size, stop, waits_for = 0, None, None
+    before = after  # the row before those collected
     while stop is None and size < event_blocks.BLOCK_BYTES:
         # What the database sends is bounded by bytes: at most one row goes over.
         cur.execute("SELECT * FROM (SELECT ahead.*, SUM(octet_length(body)) OVER (ORDER BY seq "
@@ -1413,28 +1473,35 @@ def next_range(cur: Any, session_id: str, cutoff: str, after: int = 0) -> Tuple[
         batch = [dict(row) for row in cur.fetchall()]
         if not batch:
             break
-        awaited = _awaited(cur, session_id, [int(row["seq"]) for row in batch])
-        for row in batch:
-            seq = int(row["seq"])
-            if rows and any(rows[-1]["seq"] < first < seq for first, _ in held):
-                stop = seq - 1  # A block lies between: this row begins the next range.
+        covered = _spans(batch, after)
+        awaited = _awaited(cur, session_id, covered)
+        waits_for = max(awaited, default=waits_for)
+        for row, (first, seq) in zip(batch, covered):
+            if rows and any(rows[-1]["seq"] < start < seq for start, _ in held):
+                stop = after  # A block lies between: this row begins the next range.
                 break
-            if seq in awaited:
+            at = bisect_left(awaited, first)
+            if at < len(awaited) and awaited[at] <= seq:
                 if rows and size >= event_blocks.MIN_BLOCK_BYTES:
                     stop = seq
                     break
-                rows, size, after = [], 0, seq
+                rows, spans, size = [], [], 0
+                before = after = seq
                 continue
             rows.append(row)
+            spans.append((first, seq))
             size += len(row["body"].encode("utf-8"))
             after = seq
             if size >= event_blocks.BLOCK_BYTES:
                 stop = seq
                 break
+        if awaited and stop is None:
+            # What has been collected since the last row held back is read again.
+            rows, size, stop = [], 0, before
     if size < event_blocks.MIN_BLOCK_BYTES or not rows:
-        return None, stop
+        return None, stop, waits_for
     return Range(session_id, tuple(_packed_row(row, row["body"]) for row in rows), tuple(row["id"] for row in rows),
-                 _versions_held(cur, session_id, [int(row["seq"]) for row in rows])), stop
+                 tuple(spans), _versions_held(cur, session_id, [int(row["seq"]) for row in rows])), stop, waits_for
 
 
 def _versions_held(cur: Any, session_id: str, seqs: List[int], *, take: bool = False) -> _Versions:
@@ -1500,7 +1567,7 @@ def move_into_block(cur: Any, cutoff: str, found: Range, made: NewBlock) -> Pack
     if bounds is None or not bounds[0] < block.first_seq <= block.last_seq < bounds[1]:
         raise ChatInUse(session_id)
     seqs = [row.seq for row in found.rows]
-    if _awaited(cur, session_id, seqs) or not _counter_ahead(cur, session_id, bounds[1]):
+    if _awaited(cur, session_id, found.spans) or not _counter_ahead(cur, session_id, bounds[1]):
         raise ChatInUse(session_id)
     with _moving(cur):
         cur.execute(
@@ -1529,30 +1596,138 @@ def move_into_block(cur: Any, cutoff: str, found: Range, made: NewBlock) -> Pack
                   len(block.data) + len(made.id_hashes) + len(made.versions or b""))
 
 
-def pack_chat(session_id: str, cutoff: str, pace: event_blocks.Pace, packed: Dict[str, int]) -> None:
+# Most idle chats keep a few rows that are never packed, so rows alone do not say
+# whether there is work. A chat the packer is done with has a mark instead, and
+# only its counter is compared with that: neither events nor versions are read.
+_LOOKING = -1
+#: A chat held back by an operation is looked at again after this time even if the
+#: operation is still there: the last one of a stream can stay for good, and those
+#: that held back other rows may be gone.
+HELD_DAYS = 7
+
+
+def unfinished(cur: Any, cutoff: str, after: str, through: Optional[str], limit: int) -> Tuple[List[str], Optional[str]]:
+    """The chats idle since ``cutoff`` with something to look at, by id, and the
+    id to continue after (None at the end).
+
+    A chat is left out while its counter is what it was when the packer found
+    nothing more in it. Whoever adds an old event without moving the counter, or
+    puts a block back, removes the mark (:func:`forget_mark`). A chat whose rows a
+    retained operation held back waits until the last of those is gone, or for
+    :data:`HELD_DAYS`.
+    """
+    again = (datetime.now(timezone.utc) - timedelta(days=HELD_DAYS)).isoformat()
+    end = " AND c.session_id <= %s" if through is not None else ""
+    cur.execute(
+        "SELECT c.session_id, "
+        "CASE WHEN m.next_seq = c.next_seq AND m.looked_at >= %s THEN m.waits_for END AS waits_for "
+        f"FROM session_event_counters c LEFT JOIN {MARKS} m ON m.session_id = c.session_id "
+        "JOIN sessions s ON s.id = c.session_id "
+        "WHERE (m.next_seq IS NULL OR m.next_seq <> c.next_seq OR m.waits_for IS NOT NULL) "
+        f"AND s.updated_at < %s AND c.session_id > %s{end} ORDER BY c.session_id LIMIT %s",
+        (again, cutoff, after, *((through,) if through is not None else ()), limit))
+    rows = cur.fetchall()
+    records = {f"{row['session_id']}|{row['waits_for']}" for row in rows if row["waits_for"] is not None}
+    held: Set[str] = set()
+    if records:
+        cur.execute(f"SELECT DISTINCT record_id FROM sync_ops WHERE collection = %s AND record_id IN ({_marks(records)})",
+                    (COLLECTION, *records))
+        held = {row["record_id"] for row in cur.fetchall()}
+    return ([row["session_id"] for row in rows if f"{row['session_id']}|{row['waits_for']}" not in held],
+            rows[-1]["session_id"] if len(rows) == limit else None)
+
+
+def forget_mark(cur: Any, session_id: str) -> None:
+    """The packer must look at this chat again. Hold the counter row, unless the
+    chat goes away."""
+    cur.execute(f"DELETE FROM {MARKS} WHERE session_id = %s", (session_id,))
+
+
+def _unhurried(cur: Any) -> None:
+    """The commit need not wait for the disk: a lost mark costs one more look."""
+    if _is_pg(cur):
+        cur.execute("SET LOCAL synchronous_commit = off")
+
+
+def _begin_look(cur: Any, session_id: str, cutoff: str) -> Optional[int]:
+    """The chat's counter, or None while it is in use. The counter row's lock
+    decides whether an unpack comes before this look or takes its mark away."""
+    _unhurried(cur)
+    cur.execute("SELECT next_seq FROM session_event_counters WHERE session_id = %s FOR UPDATE SKIP LOCKED",
+                (session_id,))
+    row = cur.fetchone()
+    if row is None or _in_use(cur, session_id, cutoff):
+        return None
+    cur.execute(f"INSERT INTO {MARKS} (session_id, next_seq) VALUES (%s, %s) "
+                "ON CONFLICT (session_id) DO UPDATE SET next_seq = EXCLUDED.next_seq, waits_for = NULL",
+                (session_id, _LOOKING))
+    return int(row["next_seq"])
+
+
+def _finish_look(cur: Any, session_id: str, cutoff: str, next_seq: int, waits_for: Optional[int]) -> None:
+    """Nothing more to pack in what the log held when its counter was ``next_seq``.
+    Changes nothing when the mark of this look was removed meanwhile."""
+    _unhurried(cur)
+    if ready_to_pack(cur) and not _in_use(cur, session_id, cutoff):
+        cur.execute(f"UPDATE {MARKS} SET next_seq = %s, waits_for = %s, looked_at = %s WHERE session_id = %s",
+                    (next_seq, waits_for, datetime.now(timezone.utc).isoformat(), session_id))
+
+
+def pack_chat(session_id: str, cutoff: str, pace: event_blocks.Pace, packed: Dict[str, int]) -> bool:
     """Pack what can be packed of one chat, idle since ``cutoff``. Adds to the
-    counts in ``packed`` (see ``event_blocks.pack_log``)."""
+    counts in ``packed`` (see ``event_blocks.pack_log``). False when the pass
+    ended first, or packing was turned off: the chat is to be continued."""
     from app.db.base import get_db
+    from app.db.retention import set_timeout
 
     position = 0
+    waits_for: Optional[int] = None
+    begun: Optional[int] = None
+    ended = False
+
+    @contextmanager
+    def transaction() -> Iterator[Any]:
+        with get_db() as conn:
+            cur = conn.cursor()
+            set_timeout(cur)
+            yield cur
 
     def step() -> Optional[Packed]:
-        nonlocal position
-        while True:
-            with get_db() as conn:
-                found, position_next = next_range(conn.cursor(), session_id, cutoff, position)
+        nonlocal position, waits_for, begun, ended
+        started = time.monotonic()
+        if begun is None:
+            with transaction() as cur:
+                begun = _begin_look(cur, session_id, cutoff)
+            if begun is None:
+                ended = True
+                return None
+        while not pace.over():
+            with transaction() as cur:
+                found, position_next, highest = next_range(cur, session_id, cutoff, position)
+            waits_for = max((seq for seq in (waits_for, highest) if seq is not None), default=None)
             if found is None:
-                if position_next is None:
-                    return None
-                position = position_next
-                continue
+                if position_next is not None:
+                    position = position_next
+                    continue
+                with transaction() as cur:
+                    _finish_look(cur, session_id, cutoff, begun, waits_for)
+                ended = True
+                pace.rest(time.monotonic() - started)
+                return None
             made = make_block(found)
-            with get_db() as conn:
-                moved = move_into_block(conn.cursor(), cutoff, found, made)
+            with transaction() as cur:
+                # The gate before the chat's counter: it is one row for the whole
+                # worker, and holding it makes turning packing off wait for this.
+                if not gate.open(cur):
+                    return None
+                moved = move_into_block(cur, cutoff, found, made)
             position = max(position_next or 0, made.block.last_seq)
             return moved
+        return None
 
-    event_blocks.pack_log(f"the display log of chat {session_id}", step, pace, packed)
+    failed = packed["failed"]
+    in_use = event_blocks.pack_log(f"the display log of chat {session_id}", step, pace, packed)
+    return ended or in_use or packed["failed"] > failed
 
 
 def unpack(cur: Any, session_id: str, first_seq: int) -> int:
@@ -1589,6 +1764,7 @@ def unpack(cur: Any, session_id: str, first_seq: int) -> int:
                 raise PackMismatch(f"chat {session_id}: the rows written back differ from their block")
         _put_versions(cur, held.values())
         cur.execute(f"DELETE FROM {BLOCKS} WHERE session_id = %s AND first_seq = %s", (session_id, first_seq))
+    forget_mark(cur, session_id)
     return len(rows)
 
 

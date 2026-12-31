@@ -56,9 +56,9 @@ from functools import partial
 from typing import Any, Iterator, Optional, Tuple
 
 from app.core.transcript_replay import _COMPACT_CATEGORY_KEYS, _COMPACT_CONTEXT_KEYS
-from app.db import fluid_event_store as store, retention
+from app.db import fluid_event_store as store, retention, session_event_store
 from app.db.base import table_exists
-from app.db.event_blocks import Pace, Packed, pack_log
+from app.db.event_blocks import Pace, Packed, log_packed, nothing_packed, pack_log
 from app.db.retention import BATCH_SIZE, set_timeout
 
 logger = logging.getLogger(__name__)
@@ -146,11 +146,12 @@ def _packing_allowed() -> bool:
 
 
 def record_running_time(*, stop=None) -> None:
-    """Count this worker's time towards the start of packing (``store.gate``).
-    Called every minute; writes every ten."""
-    if store.gate.due() and not (stop is not None and stop.is_set()):
-        with retention.get_db() as conn:
-            store.gate.tick(conn.cursor())
+    """Count this worker's time towards the start of packing, for each packed log
+    by itself. Called every minute; writes every ten."""
+    for gate in (store.gate, session_event_store.gate):
+        if gate.due() and not (stop is not None and stop.is_set()):
+            with retention.get_db() as conn:
+                gate.tick(conn.cursor())
 
 
 def packing_status() -> str:
@@ -203,8 +204,7 @@ def _walk_idle_sessions(older_than_days, *, cursor, stop, maintain) -> dict[str,
     pace = None
     if maintain and cursor is None and not (stop is not None and stop.is_set()) and _packing_allowed():
         pace = Pace(stop)
-        counts["packed"] = {"sessions": 0, "blocks": 0, "rows": 0, "bytes_before": 0,
-                            "bytes_after": 0, "failed": 0}
+        counts["packed"] = nothing_packed()
     cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
     failures = 0
     for idle in _idle_sessions(cutoff, cursor=cursor, stop=stop):
@@ -263,12 +263,7 @@ def _walk_idle_sessions(older_than_days, *, cursor, stop, maintain) -> dict[str,
             pack_log(idle.session_id, partial(_pack_step, idle), pace, counts["packed"])
     total, compacted = counts["pruned"], counts["compacted"]
     if packed := counts.get("packed"):
-        if packed["blocks"] or packed["failed"]:
-            logger.info(
-                "fluid_events: packed %s rows of %s idle sessions into %s blocks, %.1f MB to %.1f MB%s",
-                packed["rows"], packed["sessions"], packed["blocks"], packed["bytes_before"] / 1e6,
-                packed["bytes_after"] / 1e6, f"; {packed['failed']} sessions failed" if packed["failed"] else "",
-            )
+        log_packed("fluid_events", packed)
     if failures:
         if maintain:
             raise RuntimeError(f"fluid event retention failed for {failures} session(s); "

@@ -1732,6 +1732,7 @@ def _publish_history(cur, sid, token):
         if table == "session_events":
             # The copy that arrives replaces this worker's, row by row.
             session_event_store.make_writable(cur, sid)
+            session_event_store.forget_mark(cur, sid)
             # A move staged before turn_id was exported has the old positional
             # shape. The new field is appended so those receipts stay readable.
             snapshot = [

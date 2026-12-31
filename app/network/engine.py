@@ -110,6 +110,10 @@ class ApplyError(ValueError):
     """
 
 
+class CannotPublish(Exception):
+    """Nothing can be published with this context now; a later pass must try again."""
+
+
 class TransientApplyError(ApplyError):
     """An envelope cannot be applied *yet* (a key or certificate from another
     stream has not arrived, credential storage is locked). The watermark stays
@@ -1137,6 +1141,32 @@ def record(cursor, collection: str, record_id: str, row: Optional[Mapping[str, A
     return data
 
 
+def require_signing(ctx: NetworkContext) -> None:
+    """Raise ``CannotPublish`` if ``record`` returns None for every transcript
+    event now, whatever the event: it says nothing about this one."""
+    from app.network.keyring import safe
+    if (ctx.bootstrap_state != BOOTSTRAP_READY or ctx.key_version not in ctx.keyring or _held_here()
+            or not safe(ctx, crypto.sha256_hex(ctx.network_key))):
+        raise CannotPublish
+
+
+def lock_to_publish(cursor, ctx: NetworkContext) -> dict:
+    """Take the network state to publish with ``ctx``, or raise ``CannotPublish``.
+
+    A pass keeps its context over many transactions. Between two of them the
+    worker can leave the network, or learn of a revocation that makes the key
+    unsafe. Both happen under this lock, so the answer holds until the commit.
+    An outbox hold can begin at any time: see ``require_signing`` when
+    ``record`` returns None.
+    """
+    state = store.lock_state(cursor)
+    if (state is None or state["network_id"] != ctx.network_id
+            or (state.get("bootstrap_state") or BOOTSTRAP_READY) != BOOTSTRAP_READY):
+        raise CannotPublish
+    require_signing(ctx)
+    return state
+
+
 def record_event_batch(cursor, rows: Sequence[Mapping[str, Any]], *, ctx: NetworkContext) -> Optional[int]:
     """Publish a fresh transcript window, or return None for ``record`` fallback.
 
@@ -1144,14 +1174,11 @@ def record_event_batch(cursor, rows: Sequence[Mapping[str, Any]], *, ctx: Networ
     rewrite or deletion takes this path. Serialize/hash before locking; reserve
     one contiguous clock/sequence range under the same state lock as ``record``.
     The caller commits the outbox and its catalog cursor in ONE transaction.
+    Raises ``CannotPublish`` like ``lock_to_publish``.
     """
     if not rows:
         return 0
-    if ctx.bootstrap_state != BOOTSTRAP_READY or ctx.key_version not in ctx.keyring or _outbox_held:
-        return None
-    from app.network.keyring import safe
-    if not safe(ctx, crypto.sha256_hex(ctx.network_key)):
-        return None
+    require_signing(ctx)
     coll = policy.collection("session_events")
     prepared = []
     try:
@@ -1167,8 +1194,8 @@ def record_event_batch(cursor, rows: Sequence[Mapping[str, Any]], *, ctx: Networ
         return None
     # Do not lock session rows/counters: this is an outbox-only write. The
     # ordinary recorder and session deletion retain their R/C/S lock order.
-    state = store.lock_state(cursor)
-    if state is None or store.records_for_ids(cursor, coll.name, ids, hashes=False):
+    state = lock_to_publish(cursor, ctx)
+    if store.records_for_ids(cursor, coll.name, ids, hashes=False):
         return None  # includes rewrites, tombstones and echoes/imported events
     clock = max(0, int(state["clock"]))
     seq = store.next_origin_seq(cursor, ctx.device_id, ctx.identity.incarnation)
@@ -2145,16 +2172,15 @@ def _merge_losing_provider_credentials(cursor, ctx: NetworkContext, coll: policy
     return changed
 
 
-def _is_packed_as(cursor, coll: policy.Collection, env: Envelope, plaintext: Any,
-                  existing: Optional[Mapping[str, Any]]) -> bool:
-    """Whether this very version of an event is in a compressed block. Writing
-    it again, as the owner's stream order would, only unpacks that block."""
-    if (existing is None or existing["deleted"] or env.op != OP_UPSERT
-            or (int(existing["clock"]), existing["origin_device_id"]) != (env.clock, env.origin_device_id)):
-        return False
-    session_id, seq = _local_keys(coll, env.record_id)
-    return bool(session_event_store.in_blocks(cursor, session_id, [int(seq)])) and (
-        content_hash(coll, plaintext) == existing["content_hash"])
+def _insert_op_unwritten(cursor, coll: policy.Collection, env: Envelope,
+                         existing: Optional[Mapping[str, Any]]) -> None:
+    """Keep for forwarding an operation whose record stays as it is here."""
+    if coll.name == "session_events" and existing is not None:
+        # Written events become rows on the way; this one may still be packed.
+        # (Without a version here, retention keeps the operation either way.)
+        session_id, seq = _local_keys(coll, env.record_id)
+        session_event_store.make_next_writable(cursor, session_id, int(seq))
+    store.insert_op(cursor, env.to_dict(), _lane(coll))
 
 
 @session_event_store.refusals_are_block_errors()
@@ -2209,9 +2235,6 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
             raise ApplyError("malformed session membership")
         _sign_pending_membership(cursor, ctx, coll, env.record_id, env.clock)
     existing = store.get_record(cursor, env.collection, env.record_id)
-    if coll.name == "session_events" and _is_packed_as(cursor, coll, env, plaintext, existing):
-        store.insert_op(cursor, env.to_dict(), _lane(coll))
-        return "applied"
     if coll.mode == policy.MODE_OWNER_ORDERED:
         # Owner-ordered: the owner's stream order is the order. No clock race.
         wins = existing is None or env.origin_device_id == existing["origin_device_id"] or \
@@ -2228,13 +2251,13 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
         # record, unless it says the same thing as what we already hold.
         incoming_hash = content_hash(coll, plaintext) if env.op == OP_UPSERT else ""
         if incoming_hash == (existing["content_hash"] or "") and bool(existing["deleted"]) == (env.op == OP_DELETE):
-            store.insert_op(cursor, env.to_dict(), _lane(coll))
+            _insert_op_unwritten(cursor, coll, env, existing)
             return "applied" if merged else "lost"
         losing_record = redact_secrets(plaintext) if env.op == OP_UPSERT else {"_deleted": True}
         store.add_conflict(cursor, collection=env.collection, record_id=env.record_id, losing_clock=env.clock,
                            losing_device_id=env.origin_device_id, losing_record=losing_record,
                            winning_clock=int(existing["clock"]), winning_device_id=existing["origin_device_id"])
-        store.insert_op(cursor, env.to_dict(), _lane(coll))
+        _insert_op_unwritten(cursor, coll, env, existing)
         return "applied" if merged else "lost"
 
     if env.op == OP_DELETE and _grant_deletion_widens_key(cursor, coll, env.record_id):
@@ -2305,7 +2328,7 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
                                  order_seq=env.order_seq)
             # Consume/forward the origin stream without relabelling the value
             # we kept. A snapshot must still carry that value's original source.
-            store.insert_op(cursor, env.to_dict(), _lane(coll))
+            _insert_op_unwritten(cursor, coll, env, existing)
             return "lost"
         _after_mirror(cursor, coll, plaintext)
         if coll.name == "presence":
