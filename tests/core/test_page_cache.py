@@ -268,7 +268,7 @@ def test_passes_one_after_the_other_share_one_budget(world: World) -> None:
 
 
 def test_a_scan_does_not_multiply_what_is_read_again(world: World) -> None:
-    """The scan makes for a pass every second. What the app uses meanwhile keeps its budget."""
+    """The scan makes for a pass every two seconds. What the app uses meanwhile keeps its budget."""
     busy = [world.file(f"busy-{index:02}", 32).name for index in range(45)]  # 1,440 MB
     for _ in range(60):
         world.step()
@@ -280,7 +280,7 @@ def test_a_scan_does_not_multiply_what_is_read_again(world: World) -> None:
         looks.append(_looks(world))
         read.append(sum(32 * MB - world.cached[name] for name in busy))
         world.cached.update(dict.fromkeys(busy, 32 * MB))
-    assert sum(looks) >= 50
+    assert sum(looks) >= 25
     assert sum(read) <= (60 // 15 + 1) * 64 * MB
 
 
@@ -317,10 +317,10 @@ def test_what_is_being_written_counts_and_goes_soon_after(world: World) -> None:
     for index in range(14):
         world.file(f"read-{index:02}", 100)
     assert len(world.step()) == 10  # not the 5 that would do if only these counted
-    assert len(world.step(1)) == 4
-    assert world.step(1) == []
+    assert len(world.step(2)) == 4
+    assert world.step(2) == []
     world.dirty.clear()  # on disk now
-    given = world.step(1) + world.step(1)
+    given = world.step(2) + world.step(2)
     assert len(given) >= 10 and world.total() <= 2000 * MB
 
 
@@ -425,22 +425,6 @@ def test_more_in_use_than_the_bound_is_not_read_again_at_any_rate(world: World) 
     assert peak <= 640 * MB + 2 * 200 * MB
 
 
-def test_a_scan_above_the_bound_is_followed_closely_however_long_a_pass_takes(
-    world: World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """25 agents start: what they need, and 190 MB a second read for them."""
-    _known_in_use(world)  # the cache stands at its bound
-    clock = itertools.count(step=0.01)  # a pass takes a second
-    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
-    world.processes, totals = 1600 * MB, []
-    for second in range(40):
-        for part in range(5):
-            world.file(f"scan-{second:02}-{part}", 38)
-        world.step(1)
-        totals.append(world.total())
-    assert max(totals) + world.processes <= page_cache.TOTAL_BYTES  # every second, not every other
-
-
 def test_growth_that_is_not_the_databases_is_looked_into_at_the_slow_pace(
     world: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -466,7 +450,7 @@ def test_growth_that_is_not_the_databases_is_looked_into_at_the_slow_pace(
         peak = max(peak, world.total())
     for _ in range(15):
         world.step(1)
-    # At the next regular pass at the latest.
+    # At the next regular pass at the latest: this container is above 3 GB in any case.
     assert world.total() <= page_cache.FLOOR_BYTES and peak <= 320 * MB + (INTERVAL_SECONDS + 2) * 100 * MB
 
 
@@ -485,47 +469,6 @@ def test_a_trickle_to_give_back_does_not_make_for_one_slow_look_after_the_other(
     # Per 15 seconds: one that gives back what may go of the hot ones, the two that may follow
     # it at once, and one after their rest.
     assert 1 <= looks <= 4 * 300 // INTERVAL_SECONDS
-
-
-def test_a_scan_that_goes_on_after_a_small_rest_of_it_went_is_still_noticed(
-    world: World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _hot_at_the_floor(world, 16)
-    clock = itertools.count(step=0.05)  # a look takes a second or more, and so the rest ten
-    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
-    world.file("scan", 300)
-    assert "scan" in world.step(1)
-    world.file("tail", 1)
-    world.others += 100 * MB
-    assert world.step(1) == ["tail"]
-    totals = []
-    for second in range(8):
-        world.file(f"more-{second}", 100)
-        world.step(1)
-        totals.append(world.total())
-    assert max(totals) <= page_cache.FLOOR_BYTES + 100 * MB
-
-
-def test_nor_does_an_idle_moment_in_between_hide_it(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    hot = _hot_at_the_floor(world, 16)
-    clock = itertools.count(step=0.05)
-    monkeypatch.setattr(page_cache.time, "monotonic", lambda: next(clock))
-    for index in range(2):  # 64 MB, and none of it can go
-        world.file(f"written-{index}", 32)
-        world.dirty[f"written-{index}"] = 32 * MB
-    world.file("scan", 300)
-    assert "scan" in world.step(0.5)
-    world.cached.update(dict.fromkeys(hot, 32 * MB))
-    world.file("tail", 1)
-    assert "tail" in world.step(0.5)
-    world.cached.update(dict.fromkeys(hot, 32 * MB))
-    world.step(0.5)  # nothing was read, but it is still a little above the bound
-    totals = []
-    for second in range(8):
-        world.file(f"more-{second}", 100)
-        world.step(1)
-        totals.append(world.total())
-    assert max(totals) <= page_cache.FLOOR_BYTES + 64 * MB + 100 * MB
 
 
 def test_a_slow_look_in_several_parts_does_not_take_all_the_time(
@@ -576,8 +519,8 @@ def test_a_pass_that_goes_on_later_spends_the_budget_of_that_moment(world: World
     _begin_to_give_back(world)
     given = world.step(INTERVAL_SECONDS)  # goes on
     world.cached.update(dict.fromkeys(busy, 32 * MB))
-    world.file("scan", 300)  # makes for another pass a second later
-    given += world.step(1)
+    world.file("scan", 300)  # makes for another pass
+    given += world.step(2)
     assert "scan" in given
     assert sum(name.startswith("busy") for name in given) * 32 <= 64
 
@@ -663,11 +606,12 @@ def test_a_scan_is_noticed_from_the_lowest_point_on(world: World) -> None:
 
 
 def test_an_empty_cache_is_a_number_too(world: World) -> None:
-    counts = iter([1200 * MB, 0, 1100 * MB, 1100 * MB])  # before a pass, after it, and a second later
+    counts = iter([1200 * MB, 0, 1100 * MB, 1100 * MB])  # before a pass, after it, and later
     world.cache = lambda: next(counts)
     world.file("small", 300)
     world.now += INTERVAL_SECONDS
     world.bound.run_once()
+    world.now += 1
     assert _looks(world)
 
 
@@ -760,15 +704,136 @@ def test_a_reader_faster_than_the_budget_cannot_push_the_cache_past_the_bound(wo
     assert min(after[7:]) >= CEILING * 3 // 2 - 64 * MB - 32 * MB
 
 
-def test_a_reader_faster_than_the_budget_cannot_push_the_container_past_3_gb(world: World) -> None:
-    world.processes, place, peak = 1250 * MB, 0, 0
-    for index in range(200):  # 6,400 MB, read round and round at 105 MB a second
+class Reading:
+    """Reads the database at a steady speed, also while the ceiling looks for ``walk``
+    seconds, and notes the most that the container needed at any moment."""
+
+    def __init__(self, world: World, monkeypatch: pytest.MonkeyPatch, walk: float = 0.05) -> None:
+        self.world, self.speed, self.read = world, 0, self.new
+        self.peak = self.walked = self.count = 0
+        files = page_cache._files
+
+        def slowly(root: Path):
+            entries = list(files(root))
+            for entry in entries:
+                self.walked += walk / len(entries)
+                self.passes(walk / len(entries))
+                yield entry
+
+        monkeypatch.setattr(page_cache, "_files", slowly)
+        monkeypatch.setattr(page_cache.time, "monotonic", lambda: world.now)
+
+    def passes(self, seconds: float) -> None:
+        self.world.now += seconds
+        if self.speed:
+            self.read(int(self.speed * seconds * MB))
+        self.peak = max(self.peak, self.world.processes + self.world.total())
+
+    def new(self, size: int) -> None:
+        """For the first time: into files of 32 MB."""
+        name = f"new-{self.count // (32 * MB):04}"
+        if name not in self.world.cached:
+            self.world.file(name, 0)
+        self.world.cached[name] += size
+        self.count += size
+
+    def round_and_round(self, size: int) -> None:
+        """All files, one after the other, and then again."""
+        names = sorted(self.world.cached)
+        while size > 0:
+            name, begun = names[self.count // (32 * MB) % len(names)], self.count % (32 * MB)
+            part = min(size, 32 * MB - begun)
+            self.world.cached[name] = min(32 * MB, max(self.world.cached[name], begun) + part)
+            self.count, size = self.count + part, size - part
+
+    def go_on(self, seconds: float, speed: int = 0) -> int:
+        """As the thread does it; the highest total of this time in MB."""
+        self.peak, self.speed, end = 0, speed, self.world.now + seconds
+        while self.world.now < end:
+            self.passes(page_cache.WATCH_SECONDS)
+            while self.world.bound.run_once():
+                pass
+        return self.peak // MB
+
+
+def test_a_repeated_scan_does_not_push_the_container_past_3_gb(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.processes, reading = 1250 * MB, Reading(world, monkeypatch)
+    for index in range(200):  # 6,400 MB
         world.file(f"piece-{index:03}", 0)
+    reading.read = reading.round_and_round
+    assert reading.go_on(300, speed=105) < 3 * 1024
+
+
+def test_nor_do_25_agents_that_start(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _known_in_use(world)  # the cache stands at its bound
+    world.processes, reading = 1150 * MB, Reading(world, monkeypatch, walk=0.1)
+    peaks = []
+    for _ in range(40):
+        world.processes = min(world.processes + 60 * MB, 1750 * MB)
+        peaks.append(reading.go_on(1, speed=190))
+    assert max(peaks) < 3 * 1024
+
+
+def test_what_the_agents_take_near_3_gb_is_noticed_without_any_reading(world: World) -> None:
+    _known_in_use(world)
+    world.processes = 1300 * MB
+    world.step()
+    world.processes = 1600 * MB
+    assert world.step(0.5)
+
+
+@pytest.mark.parametrize("idle", [0.5, 5, 40])
+@pytest.mark.parametrize("walk", [0.05, 1, 2])
+def test_a_scan_that_goes_on_is_noticed_whatever_was_looked_at_in_between(
+    world: World, monkeypatch: pytest.MonkeyPatch, walk: float, idle: float,
+) -> None:
+    hot = _hot_at_the_floor(world, 16)
+    for index in range(2):  # 64 MB, and none of it can go
+        world.file(f"written-{index}", 32)
+        world.dirty[f"written-{index}"] = 32 * MB
+    world.processes, reading = 2176 * MB, Reading(world, monkeypatch, walk)
+    reading.go_on(3, speed=100)
+    reading.go_on(idle)
+    world.file("tail", 1)
+    reading.go_on(idle)
+    world.cached.update(dict.fromkeys(hot, 32 * MB))
+    # What is read during a walk of two seconds is more than is kept free for it.
+    assert reading.go_on(60, speed=105) < 3 * 1024 + (walk > 1) * walk * 105
+
+
+@pytest.mark.parametrize("walk", [4, 8])
+def test_a_look_in_several_parts_goes_on_while_a_scan_adds_files(
+    world: World, monkeypatch: pytest.MonkeyPatch, walk: float,
+) -> None:
+    _hot_at_the_floor(world, 16)
+    world.processes, reading = 2176 * MB, Reading(world, monkeypatch, walk)
+    # Twice what is read during one look, and not more with every part of it.
+    assert reading.go_on(120, speed=105) < 3 * 1024 + 2 * walk * 105
+
+
+def test_a_small_excess_near_3_gb_is_noticed(world: World) -> None:
+    hot = _hot_at_the_floor(world, 17)  # 544 MB
+    world.processes = 2544 * MB
+    assert world.step()
+    world.cached.update(dict.fromkeys(hot, 32 * MB))
+    assert world.step(0.5)
+
+
+@pytest.mark.parametrize("written", [0, 6])
+def test_a_small_hot_set_near_3_gb_is_not_read_over_and_over(world: World, written: int) -> None:
+    hot = _hot_at_the_floor(world, 18)  # 576 MB
+    world.processes = 2400 * MB
+    for index in range(written):  # with these 192 MB, 3 GB are out of reach
+        world.file(f"written-{index}", 32)
+        world.dirty[f"written-{index}"] = 32 * MB
+    read = 0
     for _ in range(600):
-        place = _read_some_again(world, 52, place)
         world.step(0.5)
-        peak = max(peak, world.processes + world.total())
-    assert peak < page_cache.MOST_BYTES
+        read += sum(32 * MB - world.cached[name] for name in hot)
+        world.cached.update(dict.fromkeys(hot, 32 * MB))
+    assert 0 < read <= (300 // 15 + 1) * page_cache.READ_AGAIN_ABOVE_BYTES
 
 
 def test_but_where_the_rest_alone_needs_that_much_what_is_in_use_keeps_its_budget(world: World) -> None:
@@ -1248,8 +1313,8 @@ async def _until(what, seconds: float = 20):
 
 def _child(command: list[str], parent: int | None = None) -> int | None:
     """The process that holds the ceiling."""
-    with contextlib.suppress(psutil.Error):
-        for child in psutil.Process(parent).children():
+    for child in psutil.Process(parent).children():
+        with contextlib.suppress(psutil.Error):  # one that an earlier test left may just be ending
             if child.cmdline()[1:] == command[1:]:
                 return child.pid
     return None

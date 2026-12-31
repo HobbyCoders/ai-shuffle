@@ -43,9 +43,9 @@ _VACUUM_LIMIT = "1h"
 
 
 def write_soon(cursor: Any, transaction_only: bool = True) -> None:
-    """Hand each 256 kB that this connection writes to the disk at once: the cache can let
-    go of a page only when it is there. For background work that changes a lot. Not every
-    system can do this (Windows), and there the most allowed is 0."""
+    """Ask the system to start writing out each 256 kB that this connection writes: the cache
+    can let go of a page only when it is on the disk. For background work that changes a
+    lot. Not every system can do this (Windows), and there the most allowed is 0."""
     cursor.execute("SELECT set_config('backend_flush_after', least(256, max_val::int * 8)::text || 'kB', %s) "
                    "FROM pg_settings WHERE name = 'backend_flush_after'", (transaction_only,))
 

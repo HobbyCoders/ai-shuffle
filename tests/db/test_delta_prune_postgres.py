@@ -406,7 +406,7 @@ def test_vacuum_failure_never_uses_released_analyze_cursor(pg, cluster, monkeypa
             triggers = {"budget_set": "SET lock_timeout",
                         "worker_set": "SET max_parallel_maintenance_workers",
                         "vacuum": "VACUUM", "worker_reset": "RESET max_parallel_maintenance_workers",
-                        "budget_restore": "SELECT set_config("}
+                        "budget_restore": "SELECT set_config('statement_timeout'"}
             if state["armed"] and str(query).startswith(triggers.get(failure, "never")):
                 raise psycopg2.OperationalError("injected " + failure)
             return super().execute(query, params)
