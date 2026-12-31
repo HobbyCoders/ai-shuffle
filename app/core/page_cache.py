@@ -20,7 +20,8 @@ changes; a page needed again is read from the disk again. For pages not on disk 
 the call can start the kernel's own write-out early, so a file being written is left
 alone where the kernel tells (cachestat, 6.5 and newer; mincore cannot).
 
-Linux containers only. Standard library only: with agent isolation on, the container
+Linux containers only. Standard library only: the app runs this file as a process of its
+own for the ceiling (app/core/worker_memory.py). With agent isolation on, the container
 supervisor runs the ceiling, as the app's account cannot open PostgreSQL's files.
 """
 from __future__ import annotations
@@ -405,6 +406,19 @@ class FileCacheCeiling:
             self._given_back, self._next_report = 0, now + _LOG_SECONDS
 
 
+def _main() -> None:
+    """The ceiling as a process: ``page_cache.py FOLDER...``. It ends when its input does,
+    which is when the one who started it is gone, however that came about."""
+    def say(line: str) -> None:
+        print(line, flush=True)
+
+    FileCacheCeiling([Path(folder) for folder in sys.argv[1:]], report=say).hold(
+        threading.Event(), lambda error: say(f"[FileCache] nothing could be given back this time: {error!r}"))
+    while os.read(0, 4096):
+        pass
+    os._exit(0)  # not a moment longer for a pass that is under way
+
+
 class Transcripts:
     """Claude Code's own session files. One look a minute; each file once per change."""
 
@@ -437,3 +451,7 @@ class Transcripts:
                     quiet[path] = info.st_mtime_ns
             yield
         self._given_back = quiet
+
+
+if __name__ == "__main__":
+    _main()

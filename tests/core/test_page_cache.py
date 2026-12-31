@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import itertools
+import logging
 import os
 import random
+import signal
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from app.core import page_cache, worker_memory
@@ -1097,17 +1102,25 @@ async def test_the_loop_survives_a_failing_step(monkeypatch: pytest.MonkeyPatch,
     assert len([record for record in caplog.records if record.levelname == "WARNING"]) == 1
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("container, isolated", [(True, False), (True, True), (False, False)])
-def test_files_are_bounded_only_in_a_container(
+async def test_files_are_bounded_only_in_a_container(
     monkeypatch: pytest.MonkeyPatch, container: bool, isolated: bool,
 ) -> None:
     monkeypatch.setenv("SHUFFLE_AGENT_ISOLATION", "on" if isolated else "off")
     monkeypatch.setattr(worker_memory, "container_marker_present", lambda: container)
-    held = []
-    monkeypatch.setattr(FileCacheCeiling, "hold", lambda self, *_: held.append(self._folders))
-    worker_memory._hold_file_cache(threading.Event())
-    folders = page_cache.postgres_folders(worker_memory.settings.effective_data_dir)
-    assert held == ([folders] if container and not isolated else [])  # isolated: the supervisor does it
+    started = []
+
+    async def start(*command, **_):
+        started.append(command)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    with contextlib.suppress(asyncio.CancelledError):
+        await worker_memory._hold_file_cache()
+    folders = map(str, page_cache.postgres_folders(worker_memory.settings.effective_data_dir))
+    wanted = (sys.executable, "-I", page_cache.__file__, *folders)
+    assert started == ([wanted] if container and not isolated else [])  # isolated: the supervisor does it
     names = set(worker_memory._steps(lambda: False))
     assert "idle database connections" in names
     assert any(name.startswith("finished transcripts") for name in names) is container
@@ -1155,3 +1168,141 @@ async def test_a_running_step_hears_that_the_worker_stops(monkeypatch: pytest.Mo
     assert await asyncio.to_thread(running.wait, 10)
     task.cancel()
     assert await asyncio.to_thread(stopped.wait, 10)
+
+
+async def _until(what, seconds: float = 20):
+    async with asyncio.timeout(seconds):
+        while not (found := what()):
+            await asyncio.sleep(0.01)
+    return found
+
+
+def _child(command: list[str], parent: int | None = None) -> int | None:
+    """The process that holds the ceiling."""
+    with contextlib.suppress(psutil.Error):
+        for child in psutil.Process(parent).children():
+            if child.cmdline()[1:] == command[1:]:
+                return child.pid
+    return None
+
+
+async def _ended(task: asyncio.Task) -> None:
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.fixture
+def ceiling_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    command = [sys.executable, "-I", page_cache.__file__, str(tmp_path)]
+    monkeypatch.setattr(worker_memory, "_ceiling_command", lambda: command)
+    monkeypatch.setattr(worker_memory, "_steps", lambda _stop: {})
+    return command
+
+
+@pytest.mark.asyncio
+async def test_the_ceiling_gets_no_secrets_and_ends_with_the_loop(
+    ceiling_command: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SECRET_KEY", "not for others")
+    task = asyncio.create_task(worker_memory.maintain_worker_memory())
+    child = await _until(lambda: _child(ceiling_command))
+    assert Path(f"/proc/{child}/environ").read_bytes() == b""
+    assert os.getpriority(os.PRIO_PROCESS, child) == os.getpriority(os.PRIO_PROCESS, 0)
+    assert os.getpgid(child) == os.getpgid(0)  # so what stops the app stops it as well
+    began = time.monotonic()
+    await _ended(task)
+    assert not psutil.pid_exists(child)  # nor is it a zombie
+    assert time.monotonic() - began < 2
+
+
+@pytest.mark.asyncio
+async def test_the_ceiling_starts_again_when_it_dies(
+    ceiling_command: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.01)
+    task = asyncio.create_task(worker_memory.maintain_worker_memory())
+    try:
+        for _ in range(3):
+            child = await _until(lambda: _child(ceiling_command))
+            os.kill(child, signal.SIGKILL)
+            await _until(lambda child=child: not psutil.pid_exists(child))
+    finally:
+        await _ended(task)
+    told = [record for record in caplog.records if "ended with -9" in record.getMessage()]
+    assert [record.levelname for record in told[:2]] == ["WARNING", "DEBUG"]
+    assert [record.args[1] for record in told[:2]] == [0.01, 0.02]  # growing pauses
+
+
+@pytest.mark.asyncio
+async def test_the_rest_goes_on_when_the_ceiling_cannot_start(
+    ceiling_command: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    ceiling_command[0] = "/no/such/python"
+    ran: list[int] = []
+    monkeypatch.setattr(worker_memory, "_steps", lambda _stop: {"one": lambda: ran.append(1)})
+    monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
+    task = asyncio.create_task(worker_memory.maintain_worker_memory())
+    try:
+        await _until(lambda: len(ran) >= 20)
+    finally:
+        await _ended(task)
+    assert len([record for record in caplog.records if record.levelname == "WARNING"]) == 1
+
+
+def test_the_ceiling_ends_when_the_app_is_killed(ceiling_command: list[str], tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    code = ("import asyncio, sys\nfrom app.core import worker_memory\n"
+            "worker_memory._ceiling_command = lambda: sys.argv[1:]\n"
+            "asyncio.run(worker_memory._hold_file_cache())\n")
+    app = subprocess.Popen([sys.executable, "-c", code, *ceiling_command], cwd=root,
+                           env={**os.environ, "PYTHONPATH": str(root), "DATA_DIR": str(tmp_path)})
+    try:
+        ceiling = psutil.Process(asyncio.run(_until(lambda: _child(ceiling_command, app.pid), 60)))
+    finally:
+        app.kill()  # SIGKILL: nothing of it gets to clean up
+        app.wait()
+    # In a container without an init nobody may collect it.
+    asyncio.run(_until(lambda: not ceiling.is_running() or ceiling.status() == psutil.STATUS_ZOMBIE))
+
+
+@pytest.mark.asyncio
+async def test_a_look_is_quick_while_the_app_computes(
+    ceiling_command: list[str], tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """What it was moved out of the app for: there each of these files cost a turn at the interpreter."""
+    caplog.set_level(logging.INFO)
+    files, timer = tmp_path / "files", tmp_path / "timer.py"
+    files.mkdir()
+    for index in range(1000):
+        with (files / f"{index}").open("wb") as stream:
+            stream.truncate(MB)
+    timer.write_text(
+        "import importlib.util, itertools, sys, time\n"
+        f"spec = importlib.util.spec_from_file_location('ceiling', {page_cache.__file__!r})\n"
+        "ceiling = sys.modules['ceiling'] = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ceiling)\n"
+        f"look = ceiling.FileCacheCeiling([ceiling.Path({str(files)!r})])._look_and_give_back()\n"
+        "began = time.monotonic()\n"
+        "parts = sum(1 for _ in look)\n"
+        "print('[FileCache] looked at', parts, 'in', time.monotonic() - began, flush=True)\n"
+        "sys.stdin.read()\n")
+    ceiling_command[2:] = [str(timer)]
+    done = threading.Event()
+
+    def compute() -> None:
+        while not done.is_set():
+            sum(number * number for number in range(1000))
+
+    busy = threading.Thread(target=compute)
+    busy.start()
+    task = asyncio.create_task(worker_memory.maintain_worker_memory())
+    try:
+        [line] = await _until(lambda: [r.getMessage() for r in caplog.records if "looked at" in r.getMessage()], 60)
+    finally:
+        await _ended(task)
+        done.set()
+        busy.join()
+    assert line.split()[3] == "1000"
+    assert float(line.split()[-1]) < page_cache.PASS_SECONDS  # 0.02 s, and 18 as a thread of the app

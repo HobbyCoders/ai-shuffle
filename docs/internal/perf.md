@@ -254,7 +254,8 @@ the app and run until it stops.
   after every start and every 4 hours. But a pass that gave little or nothing back, because
   what is left is being written or is in use, or because it is not the database that grew,
   is followed after 2 seconds at the earliest, or ten times as long as it took, up to 15
-  seconds, and during that rest a scan is not noticed. The bound
+  seconds. After a pass that did help, growth may end such a rest early twice; otherwise a
+  scan is not noticed until it is over. The bound
   follows the rest of the container, so that all of it together stays below 3 GB: when
   agents need the memory, bound and ceiling fall at once, to a bound of 512 MB at the
   least, and come back by 64 MB per 15 seconds. A container that needs 3 GB without its
@@ -270,7 +271,12 @@ the app and run until it stops.
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.
 
-`app/core/worker_memory.py` runs them. An app update brings all of it to the app
+`app/core/worker_memory.py` runs them. The ceiling is a small process of its own (about 14 MB
+resident, 7 MB of it private), which runs `page_cache.py` and ends with the app. As a thread
+of the app it had to wait for the interpreter after each file call: while the app computed, a
+look at a 24 GB database took 18 seconds instead of 0.05, and nothing held the cache. If that
+process does not run, a warning in the app log says so, once, and the app goes on without
+it and tries again, at last once an hour. An app update brings all of it to the app
 itself. PostgreSQL and Chromium get their huge pages turned off by the container
 supervisor, which changes at the next container restart. With agent isolation on, the
 app's account cannot open the database's files, so the supervisor holds the ceiling;
