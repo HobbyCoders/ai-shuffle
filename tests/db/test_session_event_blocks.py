@@ -125,7 +125,7 @@ def test_a_counter_behind_the_log_is_not_packed(chat):
 ])
 def test_a_chat_that_may_still_change_is_left_alone(chat, put):
     # Both before anything is read, and between reading and moving.
-    cutoff = "2026-12-01T00:00:00+00:00"
+    cutoff = cases.cutoff()
     with get_db() as conn:
         found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
     made = store.make_block(found)
@@ -377,7 +377,7 @@ def test_a_step_that_fails_leaves_the_chat_as_it_was(chat, monkeypatch):
 
 
 def test_an_event_changed_while_it_is_packed_stays(chat):
-    cutoff = "2026-12-01T00:00:00+00:00"
+    cutoff = cases.cutoff()
     with get_db() as conn:
         found, _ = store.next_range(conn.cursor(), CHAT, cutoff)
     made = store.make_block(found)
@@ -390,7 +390,7 @@ def test_an_event_changed_while_it_is_packed_stays(chat):
 
 
 def test_a_version_changed_while_its_event_is_packed_stays(chat):
-    cutoff = "2026-12-01T00:00:00+00:00"
+    cutoff = cases.cutoff()
     sql("INSERT INTO sync_records (collection, record_id, clock, origin_device_id, content_hash, deleted, order_seq) "
         "SELECT 'session_events', session_id || '|' || seq, seq, 'd', 'h', FALSE, seq FROM session_events")
     with get_db() as conn:
