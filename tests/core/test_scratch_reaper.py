@@ -3,6 +3,7 @@ import asyncio
 import errno
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1126,13 +1127,16 @@ def test_own_temp_directory_loses_everything_quiet(tmp_path):
     assert (tmp_path / "outside").is_dir()
 
 
-@pytest.mark.parametrize("kind", ["folder", "nested", "file"])
+@pytest.mark.parametrize("kind", ["folder", "nested", "file", "hard link"])
 def test_new_entries_with_old_modification_times_survive(tmp_path, kind):
-    # What tar, cp -a and wget leave.
+    # What tar, cp -a, wget and ln leave.
     path = tmp_path / "temp/unpacked"
     path.parent.mkdir()
     if kind == "file":
         path.touch()
+    elif kind == "hard link":
+        (tmp_path / "original").touch()
+        path.hardlink_to(tmp_path / "original")
     else:
         (path / "sub" if kind == "nested" else path).mkdir(parents=True)
     age(path)
@@ -1142,7 +1146,51 @@ def test_new_entries_with_old_modification_times_survive(tmp_path, kind):
     assert sweep_all(path.parent, later=DAY + 60) == 1
 
 
-@pytest.mark.parametrize("use", ["map", "socket", "environment", "argument", "relative argument", "relative option"])
+def test_file_rewritten_in_place_with_an_old_modification_time_keeps_its_folder(tmp_path):
+    # cp -p over an existing file: its folder does not change.
+    path, source = tmp_path / "temp/work", tmp_path / "source"
+    path.mkdir(parents=True)
+    for file in (path / "file", source):
+        file.touch()
+        os.utime(file, (1, 1))
+    time.sleep(0.05)
+    now = time.time() + DAY
+    time.sleep(0.05)
+    shutil.copy2(source, path / "file")
+    assert reaper.sweep(path.parent, everything=True, now=now) == 0
+    assert reaper.sweep(path.parent, everything=True, now=now + 60) == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_folder_filled_between_two_passes_stays(tmp_path, monkeypatch, changed):
+    root, source = tmp_path / "temp", tmp_path / "source"
+    checked = root / "work/checked"
+    checked.mkdir(parents=True)
+    (checked / "file").touch()
+    source.touch()
+    os.utime(source, (1, 1))
+    time.sleep(0.05)
+    now = time.time() + DAY
+    time.sleep(0.05)
+    clock, listdir, backlog = [1000.0], os.listdir, reaper.Backlog()
+
+    def slow(path):
+        if Path(path) == checked:
+            clock[0] += 3
+        return listdir(path)
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(os, "listdir", slow)
+    assert reaper.sweep(root, everything=True, now=now, backlog=backlog) == 0
+    assert backlog.more and backlog.tree[1] == [str(checked / "file")]
+    if changed:
+        shutil.copy2(source, checked / "new")
+    assert reaper.sweep(root, everything=True, now=now, backlog=backlog) == (not changed)
+    assert not backlog.more and (checked / "file").exists() == (checked / "new").exists() == changed
+
+
+@pytest.mark.parametrize("use", ["map", "socket", "environment", "argument", "relative argument", "relative option",
+                                 "relative socket", "relative environment", "relative list"])
 def test_entries_a_live_process_uses_survive(tmp_path, use):
     # A short root: a socket path has at most 107 bytes.
     with tempfile.TemporaryDirectory(prefix="reap-") as root:
@@ -1156,10 +1204,15 @@ def test_entries_a_live_process_uses_survive(tmp_path, use):
                     f"fd = os.open({str(path / 'data')!r}, os.O_RDONLY)\n"
                     "assert libc.mmap(None, ctypes.c_size_t(4096), 1, 2, fd, ctypes.c_long(0)) != ctypes.c_void_p(-1).value\n"
                     "os.close(fd)\n")
-        elif use == "socket":
-            code = f"import socket; s = socket.socket(socket.AF_UNIX); s.bind({str(path / 's')!r})\n"
+        elif use in ("socket", "relative socket"):
+            cwd = "/" if use == "socket" else root
+            name = str(path / "s") if use == "socket" else "quiet/s"
+            code = f"import socket; s = socket.socket(socket.AF_UNIX); s.bind({name!r})\n"
         elif use == "environment":
             env["PGDATA"] = str(path / "pg")
+        elif use in ("relative environment", "relative list"):
+            cwd = root
+            env["STATIC_DIR"] = "quiet" if use == "relative environment" else "other:./quiet/lib"
         else:
             arguments = {"argument": [str(path)], "relative argument": ["quiet/server.js"],
                          "relative option": ["--config=quiet/data"]}[use]
@@ -1202,11 +1255,16 @@ def test_hardened_app_sweeps_and_keeps_what_it_uses_itself(tmp_path):
     assert sorted(path.name for path in root.iterdir()) == ["named", "open"]
 
 
-@pytest.mark.parametrize("kind, harmless", [("app", False), ("finished app", True), ("other user", True)])
-def test_another_opaque_app_keeps_only_what_is_newer(tmp_path, opaque_python_process, monkeypatch, kind, harmless):
+@pytest.mark.parametrize("kind, harmless", [
+    ("app", False), ("peer", False), ("root", False), ("finished app", True), ("other user", True)])
+def test_another_opaque_process_keeps_only_what_is_newer(tmp_path, opaque_python_process, monkeypatch, kind, harmless):
     proc, target = opaque_python_process
-    (target / "cmdline").write_bytes(b"python\0-m\0app.main\0")
-    if kind == "finished app":
+    # The peer is scripts.devloop up --workers 2, which the scan does not know as an app.
+    (target / "cmdline").write_bytes(b"python\0-m\0app.main\0" if kind != "peer" else
+                                     b"python\0-m\0scripts.devloop.peer_fixture\0/elsewhere/worker-a\0")
+    if kind == "root":
+        (target / "status").write_text("Name:\tcron\nUid:\t0 0 0 0\nPPid:\t0\n")
+    elif kind == "finished app":
         with (target / "status").open("a") as status:
             status.write("State:\tZ (zombie)\nThreads:\t1\n")
     elif kind == "other user":  # PostgreSQL with agent isolation on
@@ -1229,10 +1287,13 @@ def test_another_opaque_app_keeps_only_what_is_newer(tmp_path, opaque_python_pro
         ticks = int((time.time() + offset - booted) * os.sysconf("SC_CLK_TCK"))
         (target / "stat").write_text(f"123 (python) S {' '.join(['0'] * 18)} {ticks} 0")
 
+    receipted = stale(root)
+    unknown = kind in ("peer", "root")
     started(-3600)
-    assert sweep_all(root, proc=proc) == harmless
+    assert sweep_all(root, proc=proc) == harmless + (not unknown)
     started(+3600)
     assert sweep_all(root, proc=proc) == (not harmless)
+    assert receipted.exists() == unknown  # the receipt's own rule still fails closed
 
 
 def test_unmarked_entries_keep_outside_repositories_and_other_owners(tmp_path, monkeypatch, caplog):
@@ -1280,18 +1341,25 @@ def test_interrupted_unmarked_deletion_is_finished(tmp_path, monkeypatch):
     assert [path.name for path in root.iterdir()] == ["user.removed"]
 
 
+# What the image itself runs: its entrypoint's last line, with the container's (no) arguments for "$@".
+IMAGE_SUPERVISOR = shlex.split(
+    (Path(reaper.__file__).parents[2] / "entrypoint.sh").read_text().strip().splitlines()[-1])[1:-1]
+
+
 @pytest.mark.parametrize("case, owned", [
-    ("installed", True), ("preview", False), ("desktop", False), ("mounted", False), ("other folder", False)])
+    ("image", True), ("update", True), ("dump", False), ("preview", False), ("desktop", False), ("mounted", False),
+    ("other folder", False)])
 def test_only_a_docker_installs_own_app_owns_the_temp_directory(tmp_path, monkeypatch, case, owned):
     from app.core import owner_auth
 
     proc = tmp_path / "supervised"
     parent = proc / str(os.getppid())
     parent.mkdir(parents=True)
-    (parent / "status").write_text("Name:\tpython\n")
-    (parent / "cmdline").write_bytes(
-        b"python\0-m\0app.preview\0run\0" if case == "preview"
-        else b"/usr/bin/python3\0-I\0-B\0-u\0/app/docker/container_runtime.py\0run\0")
+    (parent / "status").write_text("Name:\tpython3\n")
+    args = {"preview": ["python", "-m", "app.preview", "run"], "dump": [*IMAGE_SUPERVISOR, "dump"],
+            "update": ["/version/venv/bin/python", "/version/source/docker/container_runtime.py", "run"],
+            }.get(case, IMAGE_SUPERVISOR)
+    (parent / "cmdline").write_text("\0".join(args) + "\0")
     mounts = tmp_path / "mountinfo"
     mounts.write_text("1 0 0:1 / / rw - overlay overlay rw\n1 1 0:2 / /proc rw - proc proc rw\n"
                       + ("2 1 0:3 /tmp /tmp rw - tmpfs tmpfs rw\n" if case == "mounted" else ""))

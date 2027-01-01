@@ -85,6 +85,18 @@ def test_opaque_live_ancestor_does_not_disable_eligible_candidate(processes, cap
     assert "disabled=none" in messages[0]
 
 
+@pytest.mark.parametrize("args, ancestor, allowed", [
+    (LAUNCHERS[0], True, True), (LAUNCHERS[1], True, True), (LAUNCHERS[0], False, False),
+    ([*LAUNCHERS[0], "dump"], True, False), ([LAUNCHERS[0][0]], True, False)])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_opaque_supervisor_does_not_disable_the_temp_sweep(processes, args, ancestor, allowed, isolated):
+    _, add, _ = processes
+    uid = os.getuid()
+    add(880001 if ancestor else 880002, args, name=Path(args[0]).name, hidden=True,
+        uids=[uid, *[uid + 1 if isolated else uid] * 3])
+    assert (sr._references(processes[0], time.monotonic() + 2) is not None) == allowed
+
+
 def test_incomplete_ancestor_chain_retains(processes):
     proc, add, root = processes
     add(880001, LAUNCHERS[0], hidden=True)

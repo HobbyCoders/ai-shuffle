@@ -10,7 +10,8 @@ not, unless a live process uses it: as cwd, open or mapped file, bound socket, o
 named in its command line or environment. A process that keeps a path in its memory
 only is not seen.
 
-Potentially relevant permission/scan failures fail closed.
+Potentially relevant permission/scan failures fail closed. In that /tmp, a process
+that cannot be inspected only protects what has no receipt and changed since it started.
 Size is no obstacle: a large tree is checked, then deleted, over several passes.
 """
 import asyncio
@@ -111,13 +112,14 @@ def _is_application_process(base, status, proc, protected_prefixes=None):
     if len(args) == 2 and args[0] == b"-c":
         from docker.agent_isolation import APP_SHIM
         return args[1] == APP_SHIM.encode()
-    # The installed supervisor hands over to this exact script shape. Restrict
-    # this launcher exemption to our ancestry, never a similarly named sibling.
+    # Restrict this launcher exemption to our ancestry, never a similarly named sibling.
     return _is_supervisor(args) and _is_ancestor(base, proc)
 
 
 def _is_supervisor(args):
-    if args is None or len(args) != 2 or args[1] != b"run":
+    # The image's entrypoint names no action; only the hand-over to an update's
+    # supervisor, which agent isolation turns off, adds "run".
+    if not args or args[1:] not in ([], [b"run"]):
         return False
     script = Path(os.fsdecode(args[0]))
     return script.is_absolute() and script.parts[-2:] == ("docker", "container_runtime.py")
@@ -289,7 +291,10 @@ def _isolated_preview(base, proc, deadline):
     return None
 
 
-def _references(proc, deadline, *, protected_prefixes=None, strict=False, on_disabled=None, on_exempt=None):
+def _references(proc, deadline, *, protected_prefixes=None, strict=False, on_disabled=None, on_exempt=None,
+                opaque=None):
+    """What live processes refer to; None if that cannot be told. With a list as
+    ``opaque``, a process that cannot be inspected is added to it instead."""
     def disabled(reason, base=None):
         if base is not None:
             reason += " " + _process_label(base)
@@ -358,7 +363,10 @@ def _references(proc, deadline, *, protected_prefixes=None, strict=False, on_dis
                         continue
                 except (OSError, ValueError, KeyError, ImportError):
                     pass
-                return disabled("potentially relevant process is not inspectable", base)
+                disabled("potentially relevant process is not inspectable", base)
+                if opaque is None:
+                    return None
+                opaque.append(base.name)
     if time.monotonic() >= deadline:
         return disabled("process scan deadline reached")
     return references
@@ -384,8 +392,10 @@ def _temp_uses(root, proc, cutoff, deadline):
     def read(path):
         return os.fsdecode(path.read_bytes())
 
-    # A bound socket's path is here only, also for the app's own and for opaque processes.
-    uses = set(read(proc / "net" / "unix").splitlines())
+    # A bound socket's path is here only, also for the app's own and for opaque
+    # processes. Nothing tells whose cwd a relative one started from.
+    uses = {os.path.normpath(os.path.join(root, line.split(maxsplit=7)[-1]))
+            for line in read(proc / "net" / "unix").splitlines()}
     booted = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
     for pid in filter(str.isdigit, os.listdir(proc)):
         if time.monotonic() >= deadline:
@@ -393,13 +403,14 @@ def _temp_uses(root, proc, cutoff, deadline):
         base = proc / pid
         try:
             words = read(base / "cmdline").split("\0")
-            uses.update(words)
             # The app is closed to others and may not read this one file of its own.
-            uses.update(os.environ.values() if int(pid) == os.getpid() else read(base / "environ").split("\0"))
+            words += (map("=".join, os.environ.items()) if int(pid) == os.getpid()
+                      else read(base / "environ").split("\0"))
+            uses.update(words)
             uses.update(read(base / "maps").splitlines())
             cwd = os.readlink(base / "cwd")
             uses.update(os.path.normpath(os.path.join(cwd, part))
-                        for word in words for part in (word, word.rpartition("=")[2]))
+                        for word in words for part in (word, word.partition("=")[2], *re.split("[=:]", word)))
         except (FileNotFoundError, ProcessLookupError):
             continue  # exited during observation
         except PermissionError:
@@ -408,12 +419,12 @@ def _temp_uses(root, proc, cutoff, deadline):
             except (FileNotFoundError, ProcessLookupError):
                 continue
             # Another user's process, such as PostgreSQL with agent isolation on, makes
-            # no entry of ours. What our supervisor makes here is for PostgreSQL and
-            # Chromium, whose command lines name it. Init makes nothing.
-            if (_finished(status) or str(os.getuid()) not in status["Uid"].split()
+            # no entry of ours; root may work in ours. What our supervisor makes here is
+            # for PostgreSQL and Chromium, whose command lines name it. Init makes nothing.
+            if (_finished(status) or not {"0", str(os.getuid())} & set(status["Uid"].split())
                     or _is_ancestor(base, proc)):
                 continue
-            # Another app instance: it cannot have made what is older than itself.
+            # Another app, or an unknown program: it cannot have made what is older than itself.
             started = process_identity(int(pid), proc)
             if started is not None:
                 cutoff = min(cutoff, booted + int(started) / os.sysconf("SC_CLK_TCK"))
@@ -429,7 +440,7 @@ class Backlog:
 
     def __init__(self):
         self.names = []  # folders not dealt with yet; the last one is next
-        self.tree = None  # the folder being checked: its identity and the paths not seen yet
+        self.tree = None  # the folder being checked: its identity, the paths not seen yet, the folders seen
         self.cut = None  # the git store whose check the last deadline cut off
         self.more = False  # the last pass ran out of time, not out of work
         self.reported = set()
@@ -523,32 +534,27 @@ def _check_git_store(path, root, deadline):
         raise _Kept("it holds a git store whose working folder is unknown")
 
 
-def _last_changed(info):
-    """When an entry without a receipt last changed.
-
-    Unpacking and copying set old mtimes on new files, and no receipt tells when
-    they came. ctime cannot be set; only for a hard link may it be renewed elsewhere.
-    """
-    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-        return last_written(info)
-    return info.st_ctime
-
-
 def _check_tree(root, backlog, cutoff, device, deadline, unmarked):
-    """See every entry before any is deleted; False if the deadline came first."""
-    pending = backlog.tree[1]
+    """See every entry before any is deleted; False if the deadline came first.
+
+    Without a receipt nothing tells when a file came, and unpacking, copying and
+    linking give new ones old mtimes: then ctime counts, which cannot be set.
+    """
+    _, pending, folders = backlog.tree
     while pending:
         if time.monotonic() >= deadline:
             return False
         path = pending.pop()
         info = os.lstat(path)
-        if (info.st_dev != device or (_last_changed if unmarked else last_written)(info) > cutoff
+        if (info.st_dev != device or (info.st_ctime if unmarked else last_written(info)) > cutoff
                 or unmarked and info.st_uid != os.getuid()):
             raise _Kept
         if stat.S_ISDIR(info.st_mode):
             if info.st_mode & 0o500 != 0o500:
                 os.close(open_directory(path, device))
             names = os.listdir(path)
+            if unmarked:
+                folders.append(path)
             if "HEAD" in names and "objects" in names:
                 try:
                     _check_git_store(path, root, deadline)
@@ -561,6 +567,10 @@ def _check_tree(root, backlog, cutoff, device, deadline, unmarked):
             pending.extend(os.path.join(path, name) for name in names)
         elif os.path.basename(path) in {".git", "gitdir", "commondir"}:
             _check_git_file(path, info, root)
+    # Something may have been put into a folder that an earlier pass saw. This last
+    # look takes no break, or it would leave the same gap; it only needs the folders.
+    if any(os.lstat(path).st_ctime > cutoff for path in folders):
+        raise _Kept
     return True
 
 
@@ -607,7 +617,7 @@ def _reap_unmarked(path, uses, cutoff, deadline, backlog):
     if info.st_uid != os.getuid() or any(str(path).removesuffix(UNMARKED_REMOVED) in use for use in uses):
         return False
     if not stat.S_ISDIR(info.st_mode):
-        if _last_changed(info) > cutoff:
+        if info.st_ctime > cutoff:
             return False
         path.unlink()
         return True
@@ -619,12 +629,12 @@ def _delete(path, info, begun, cutoff, deadline, backlog, *, unmarked=False):
         refuse_mounts(path)
         identity = (info.st_dev, info.st_ino)
         if backlog.tree is None or backlog.tree[0] != identity:
-            backlog.tree = (identity, [str(path)])
+            backlog.tree = (identity, [str(path)], [])
         if not _check_tree(path, backlog, cutoff, info.st_dev, deadline, unmarked):
             return None
         # Recheck identity immediately before the deletion, which follows no link.
         current = path.lstat()
-        if (current.st_dev, current.st_ino) != identity or unmarked and _last_changed(current) > cutoff:
+        if (current.st_dev, current.st_ino) != identity:
             return False
         path = path.rename(path.with_name(path.name + UNMARKED_REMOVED) if unmarked else removal_name(path))
         backlog.names[-1] = path.name
@@ -645,10 +655,12 @@ def sweep(root=None, *, ttl=21600, proc=Path("/proc"), now=None, backlog=None, e
     removed = 0
     try:
         protected_prefixes = set()
-        references = _references(proc, deadline, protected_prefixes=protected_prefixes)
+        everything = _owns_temp(root, proc) if everything is None else everything
+        opaque = []
+        references = _references(proc, deadline, protected_prefixes=protected_prefixes,
+                                 opaque=opaque if everything else None)
         if references is None:
             return 0
-        everything = _owns_temp(root, proc) if everything is None else everything
         if everything:
             found = _temp_uses(root, proc, now - UNMARKED_SECONDS, deadline)
             if found is None:
@@ -670,7 +682,7 @@ def sweep(root=None, *, ttl=21600, proc=Path("/proc"), now=None, backlog=None, e
         try:
             if not path.name.startswith(tuple(protected_prefixes)):
                 gone = (_reap_unmarked(path, uses, unmarked_cutoff, deadline, backlog) if unmarked
-                        else _reap(path, references, cutoff, proc, deadline, backlog))
+                        else not opaque and _reap(path, references, cutoff, proc, deadline, backlog))
                 if gone is None:
                     break
                 removed += gone
