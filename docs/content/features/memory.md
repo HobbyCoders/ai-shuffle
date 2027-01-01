@@ -41,7 +41,7 @@ The learner reflects on a chat once, when the chat settles or goes quiet, in a s
 
 Words inside code don't count. A chat with none of these is skipped without any model call, and **Recent activity** says so. If you come back to a chat and it settles again, the learner reads only the new part.
 
-It reads your messages, the agent's replies, the friction it noticed and the memories already saved for that place. It doesn't read the tool calls. It saves a preference at once, as a rule under **Learned behaviour**, only when it can quote your own words for it. Anything else it learns, such as "the project deploys with `make release`", is saved as a memory.
+It reads your messages, the agent's replies, the friction it noticed and the memories already saved for that place. It doesn't read the tool calls. Messages you send while the agent is working count too. Text you didn't write, such as the instructions one agent gives another, never counts as yours. It saves a preference at once, as a rule under **Learned behaviour**, only when it can quote your own words for it, and the same goes for facts about you. Anything else it learns, such as "the project deploys with `make release`", is saved as a memory.
 
 Nothing waits for you to review it. A learned memory shows in **Settings → Memory** like any other, where you can edit or delete it, and it never replaces a memory you saved yourself. One you delete doesn't come back. Learned memories nobody uses are archived on their own, and when there are more learned rules than the limit, the oldest one makes room for the newest.
 
