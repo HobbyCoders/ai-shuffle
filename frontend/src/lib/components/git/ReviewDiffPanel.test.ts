@@ -158,6 +158,7 @@ describe('diff line feedback', () => {
 		await fireEvent.input(input, { target: { value: 'Rename this' } });
 		await fireEvent.keyDown(input, { key: 'Enter' });
 		await waitFor(() => expect(onAskAgent).toHaveBeenCalledOnce());
+		expect(onAskAgent.mock.calls[0][1]).toBe('Rename this');
 		expect(onAskAgent.mock.calls[0][0]).toBe([
 			'Review comment on `src/a.ts`, lines new 2-3, old 2-3, in the uncommitted changes (unstaged):',
 			'', '```diff', '-old value', '+new value', ' middle', '```', '', 'Rename this',
@@ -177,7 +178,7 @@ describe('diff line feedback', () => {
 		expect(draft.value.endsWith('Check this')).toBe(true);
 		await fireEvent.input(draft, { target: { value: 'My own wording' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-		await waitFor(() => expect(onAskAgent).toHaveBeenCalledWith('My own wording'));
+		await waitFor(() => expect(onAskAgent).toHaveBeenCalledWith('My own wording', 'Check this'));
 	});
 
 	it('keeps the text and reports when sending fails', async () => {

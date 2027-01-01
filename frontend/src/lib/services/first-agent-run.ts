@@ -345,7 +345,7 @@ export function startFirstAgentRun(options: StartOptions): FirstRunHandle {
 		socket = options.openSocket ? options.openSocket(url) : new WebSocket(url);
 		socket.onopen = () => {
 			try {
-				const frame: Record<string, unknown> = { type: 'query', prompt, profile: options.profileId, mode: 'chat', request_id: requestId };
+				const frame: Record<string, unknown> = { type: 'query', prompt, owner_words: '', profile: options.profileId, mode: 'chat', request_id: requestId };
 				if (options.model) frame.overrides = { model: options.model };
 				socket?.send(JSON.stringify(frame));
 			} catch (e) {

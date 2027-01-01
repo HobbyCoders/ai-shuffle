@@ -23,6 +23,7 @@ from app.core.ttl_cache import TTLCache
 from app.db import database, mobile_tool_identity
 from app.core.session_title import derive_session_title
 from app.db.async_database import run_sync
+from app.db.turns import owner_words_payload
 from app.api.auth import require_auth, get_api_user_from_request
 from app.api.common import ATTACHMENTS_NEED_LOCAL_CHECKOUT, require_origin_access
 from app.api.sessions_helpers import (
@@ -560,7 +561,7 @@ async def _create_remote_branch_session(
     query_started = False
     if prompt:
         try:
-            payload: dict = {}
+            payload: dict = owner_words_payload(body.owner_words)
             if api_user_id:
                 payload["api_user_id"] = api_user_id
             if upload_blob_ids:
@@ -827,6 +828,7 @@ async def _create_v2_branch_session(
                 # The opening prompt, person-entered when the owner sent it.
                 person_entered=entry,
                 payload={
+                    **owner_words_payload(body.owner_words),
                     **({"api_user_id": api_user_id} if api_user_id else {}),
                     **({"upload_paths": list(migrated_paths.values())} if migrated_paths else {}),
                 } or None,

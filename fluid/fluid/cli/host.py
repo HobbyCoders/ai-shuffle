@@ -583,7 +583,7 @@ class CliHost:
 
         if str(input.get("mode") or "").strip().lower() != "sync":
             worker.task = asyncio.create_task(
-                self._run_child_detached(worker, child, UserTurn(content=prompt)),
+                self._run_child_detached(worker, child, UserTurn(content=prompt, user_words="")),
                 name=f"fluid-task-{worker.task_id}",
             )
             return BackgroundTaskReceipt(
@@ -595,7 +595,7 @@ class CliHost:
         worker.task = asyncio.current_task()
         try:
             status, text = await self._run_child(
-                child, worker.worker_session_id, UserTurn(content=prompt),
+                child, worker.worker_session_id, UserTurn(content=prompt, user_words=""),
             )
         finally:
             worker.engine = None

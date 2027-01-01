@@ -59,6 +59,22 @@ REFLECTION = "reflection"
 
 #: Journal kinds reflection reads. Tool calls and code cells are left out.
 CONVERSATION_KINDS = ("user", "assistant", "remember", "friction")
+#: Journal ``kind`` for the text that started a turn and that the user did not
+#: write: another agent's brief or message, a finished task, a wake, a card the
+#: app composed. Its own kind, never a flag on ``user``: every reader of
+#: ``user`` lines takes them as the user's word, so one that does not know this
+#: kind leaves the line out instead of learning an agent's prompt as the user's.
+PROMPT_KIND = "prompt"
+#: ``by`` of a ``user`` line whose words the host said the user wrote.
+OWNER = "owner"
+
+
+def owner_wrote(entry: dict) -> bool:
+    """Whether ``entry`` is known to hold the user's own words. Builds before
+    the stamp journaled every message that started a turn as ``user``, another
+    agent's brief included: such a line is context, never a quote's proof."""
+    kind = entry.get("kind")
+    return kind == "remember" or (kind == "user" and entry.get("by") == OWNER)
 #: The whole reflection prompt, memory and rules included (about 7k tokens).
 REFLECTION_INPUT_CHARS = 28_000
 USER_TURN_CHARS = 2_000
@@ -651,7 +667,7 @@ def _clip(text: str, cap: int) -> str:
 
 def session_entries(store: Any, session: str, after: float) -> list[dict]:
     """The session's own conversation entries newer than ``after``, in journal
-    order: no tool stream, no subagent's entries."""
+    order, with what started its turns: no tool stream, no subagent's entries."""
     try:
         entries = store.journal_entries()
     except (OSError, ValueError):
@@ -659,7 +675,7 @@ def session_entries(store: Any, session: str, after: float) -> list[dict]:
     floor = float(after or 0.0)
     return [e for e in entries
             if e.get("session") == session and not e.get("agent")
-            and e.get("kind") in CONVERSATION_KINDS and float(e.get("ts") or 0) > floor]
+            and e.get("kind") in (*CONVERSATION_KINDS, PROMPT_KIND) and float(e.get("ts") or 0) > floor]
 
 
 def build_input(synth: Any, entries: list[dict], signals: list[str],
@@ -671,7 +687,8 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     head = [f"## Why this chat was picked: {', '.join(signals)}"]
     head += synth._memory_lines()
     head += synth._rule_lines()
-    head += _brief_lines(synth, entries)
+    head += _brief_lines(entries)
+    entries = [e for e in entries if e.get("kind") != PROMPT_KIND]
     head_text = "\n".join(head)
     room = max(2_000, min(limit, REFLECTION_INPUT_CHARS) - len(head_text) - 200)
     caps = {"user": USER_TURN_CHARS, "remember": USER_TURN_CHARS,
@@ -696,21 +713,13 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     return head_text + "\n\n## This chat\n" + "\n".join(body)
 
 
-def _brief_lines(synth: Any, entries: list[dict]) -> list[str]:
-    """What a chat the owner never wrote in was asked to do, labelled as not
-    theirs: a subagent's replies say little without its brief. Nothing for a
-    chat with the owner's own lines."""
-    from fluid.codemode.journal import PROMPT_KIND
-
+def _brief_lines(entries: list[dict]) -> list[str]:
+    """What a chat the owner did not write in was asked to do in ``entries``,
+    labelled as not theirs: a subagent's replies say little without its
+    brief. Nothing when the owner's own lines are among them."""
     if any(e.get("kind") in ("user", "remember") for e in entries):
         return []
-    session = next((e.get("session") for e in entries if e.get("session")), None)
-    try:
-        brief = next((e for e in synth._store.journal_entries()
-                      if e.get("kind") == PROMPT_KIND and e.get("session") == session
-                      and not e.get("agent")), None)
-    except (OSError, ValueError):
-        return []
+    brief = next((e for e in entries if e.get("kind") == PROMPT_KIND), None)
     if brief is None:
         return []
     return ["", "## What this chat was asked (written by another agent or the app, not the owner)",

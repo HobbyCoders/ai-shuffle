@@ -34,7 +34,7 @@
 		embedded?: boolean;
 		panelActions?: Snippet;
 		/** Sends a diff line comment to the current chat (review mode). */
-		onAskAgent?: (prompt: string) => Promise<boolean>;
+		onAskAgent?: (prompt: string, comment: string) => Promise<boolean>;
 		/** Why line comments are off (no chat, or another chat is live). */
 		askAgentUnavailable?: string;
 	}

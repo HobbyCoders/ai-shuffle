@@ -199,6 +199,18 @@ describe('compact first send', () => {
 		expect(apiMocks.post.mock.calls.at(-1)![1].then_send.client_message_id).not.toBe(oldId);
 	});
 
+	it('states what the user typed in a message the app wrote, and nothing for their own', async () => {
+		const own = makeDeps(baseState({ sessionId: 'existing', title: 'Existing' }));
+		await createMessageSender(own.deps).sendMessage('typed by hand');
+		expect(own.wsConn.send.mock.calls[0][0].owner_words).toBeUndefined();
+		const composed = makeDeps(baseState({ sessionId: 'existing', title: 'Existing' }));
+		await createMessageSender(composed.deps).sendMessage('Change this element: shorter', { ownerWords: 'shorter' });
+		expect(composed.wsConn.send.mock.calls[0][0].owner_words).toBe('shorter');
+		const card = makeDeps(baseState({ sessionId: 'existing', title: 'Existing' }));
+		await createMessageSender(card.deps).sendMessage('Use flux', { ownerWords: '' });
+		expect(card.wsConn.send.mock.calls[0][0].owner_words).toBe('');
+	});
+
 	it('carries explicit restored chip identities through normal and compact-first sends', async () => {
         const refs = [{ owner_id: 'owner', event_id: 'sent-event', index: 0, path: '/project/uploads/photo.png' }];
         const normal = makeDeps(baseState({ sessionId: 'existing', title: 'Existing' }));

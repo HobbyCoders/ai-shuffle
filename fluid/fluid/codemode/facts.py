@@ -1123,6 +1123,24 @@ class FactStore:
         return before != json.dumps(doc, sort_keys=True)
 
     @staticmethod
+    def _bound_learned_rules(doc):
+        """Hold the learned rules a merge brought together at their own limit
+        (behavior.MAX_LEARNED_RULES), newest first: an older worker's archive
+        can carry many it only moved for room, and those come back live here.
+        The owner's own rules always stay, and the order is the one
+        every worker picks."""
+        from fluid.codemode.behavior import MAX_LEARNED_RULES
+
+        learned = sorted((e for e in doc["entries"]
+                          if _is_rule_key(e.get("key")) and not e.get("protected")),
+                         key=lambda e: (float(e.get("updated_at") or _created(e)), _created(e), global_id(e)),
+                         reverse=True)
+        gone = {id(e) for e in learned[MAX_LEARNED_RULES:]}
+        if gone:
+            doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
+            doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
+
+    @staticmethod
     def _slot_contenders(doc):
         """Live facts that contend for one slot: different facts (separate
         IDs, saved on workers offline from each other) holding one (scope,
@@ -2450,6 +2468,7 @@ class FactStore:
             # facts compete for live room again and _maintain re-bounds them.
             doc["entries"] = [e for e in kept if not e.get("retired_at")]
             doc["archived"] = [e for e in kept if e.get("retired_at")]
+            self._bound_learned_rules(doc)
             self._repair_supersession_links(doc)
             # A copy that capacity trimming would archive still contends:
             # which value holds a slot is a conflict, not a question of room.
