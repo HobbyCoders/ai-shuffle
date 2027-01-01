@@ -906,34 +906,52 @@ clone borrowing from a repository inside (`git clone --shared`) is not detected.
 
 Both the normal clean-up and the sweep first rename the folder to `*.removed` and
 delete the receipt last, so a folder cut off at any point is finished by a later
-sweep. That name, when empty, needs no receipt. Folders without one are otherwise
-never touched. Both refuse a folder with a mount on or below it, or when the
-mounts cannot be read. Directories lacking the owner's rwx bits get them back.
+sweep. That name, when empty, needs no receipt. Both refuse a folder with a mount
+on or below it, or when the mounts cannot be read. Directories lacking the owner's
+rwx bits get them back.
+
+In a Docker install the container's `/tmp` belongs to the worker alone, so there the
+same sweep also removes every other top-level folder, file and link, whatever its
+name, once nothing in it changed for 24 hours. It goes by ctime, because unpacked,
+copied and hard-linked files keep old modification times. An entry stays if it, or
+anything in it, belongs to another user, if a live process uses it, or if the rules
+above for outside repositories and mounts keep it. Use means: cwd, open or mapped
+file, bound Unix socket, or a path in the command line or environment, also a relative
+one. A socket bound under a relative name keeps every entry with a socket file of that
+name. Relative paths of another user's process are not resolved. When a process of our
+user or root cannot be inspected, such as a second app instance, everything changed
+since it started stays too. A process that keeps a path only in its memory, and
+touches it less than once a day, is not detected. Put anything that must last
+elsewhere. This part does not run for previews, dev instances and tests, when `TMPDIR`
+names another folder, or when `/tmp` is itself a mount (it may be shared). On desktop
+installs folders without a receipt are never touched.
+
 Set `AI_SHUFFLE_SCRATCH_REAPER=0` to disable this maintenance task.
 
-Sweeps bound processes (10,000), descriptors (100,000) and elapsed time (two
-seconds per pass), not tree size: a large tree is first checked, then deleted,
-over passes ten seconds apart. A round starts every 30 minutes. An entry counts
-as recent by the earlier of its modification and change times. A deletion that
-fails or gets nowhere is logged once with its reason and retried next round.
-Uninspectable unrelated non-root UIDs cannot enter these private trees. The only uninspectable root processes exempted are known
-init ancestors (`tini`, `docker-init`, or PID 1 `init`/`systemd`): they predate the
-scratch, cannot inherit its descriptors/cwd, and are trusted not to open it later.
-Normal app startup makes processes non-dumpable. Readable status and exact
-Python entry-point argv identify same-user `app.main` instances (including
-runners), `app.preview_process`, and the exact agent-isolation app shim; these
-do not block sweeping other prefixes. Their own live-owner receipts protect
-scratch, but an orphaned preview app can retain a dead launcher's preview tree.
-Whenever the scan exempts an opaque `app.main` or `app.preview_process`, it skips
-all `ai-shuffle-preview-*` trees for that sweep; pytest/CI and other prefixes
-remain eligible. The non-dumpable `docker/container_runtime.py run` supervisor is also
-exempt only when it is an ancestor: it starts/reaps children without opening
-their scratch. A single-threaded zombie has already closed its files and cwd, so
-it does not count either. Other uninspectable root or same-user processes fail
-closed, logging each distinct reason at most once a day. A process retaining scratch cwd/fds
-before switching all its UIDs to another user remains a known narrow gap.
-These sweeps do not clean generic `tmp*`, `probe-`, `cdp-`, `ci-` or legacy
-unmarked trees.
+Sweeps bound processes (10,000), descriptors (100,000) and elapsed time (two seconds
+per pass), not tree size: a large tree is first checked, then deleted, over passes ten
+seconds apart. A round starts every 30 minutes. In a receipted folder an entry counts
+as recent by the earlier of its modification and change times. A deletion that fails
+or gets nowhere is logged once with its reason and retried next round. Uninspectable
+unrelated non-root UIDs cannot enter these private trees. The only uninspectable root
+processes exempted are known init ancestors (`tini`, `docker-init`, or PID 1
+`init`/`systemd`): they predate the scratch, cannot inherit its descriptors/cwd, and
+are trusted not to open it later. Normal app startup makes processes non-dumpable.
+Readable status and exact Python entry-point argv identify same-user `app.main`
+instances (including runners), `app.preview_process`, and the exact agent-isolation
+app shim; these do not block sweeping other prefixes. Their own live-owner receipts
+protect scratch, but an orphaned preview app can retain a dead launcher's preview
+tree. Whenever the scan exempts an opaque `app.main` or `app.preview_process`, it
+skips all `ai-shuffle-preview-*` trees for that sweep; pytest/CI and other prefixes
+remain eligible. The non-dumpable `docker/container_runtime.py` supervisor (with no
+action, as the image starts it, or `run`, as an update does) is also exempt only when
+it is an ancestor: it starts/reaps children without opening their scratch. A
+single-threaded zombie has already closed its files and cwd, so it does not count
+either. Other uninspectable root or same-user processes stop the cleaning of receipted
+folders, logging each distinct reason at most once a day. A process retaining scratch
+cwd/fds before switching all its UIDs to another user remains a known narrow gap.
+Outside a Docker install's own `/tmp` these sweeps do not clean generic `tmp*`,
+`probe-`, `cdp-`, `ci-` or legacy unmarked trees.
 
 For a disposable Linux preview, build the frontend, run
 `python -m app.preview stamp`, then use

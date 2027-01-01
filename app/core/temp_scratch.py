@@ -81,17 +81,19 @@ def removal_name(path):
     return path if path.name.endswith(REMOVED) else path.with_name(path.name + REMOVED)
 
 
-def refuse_mounts(*folders):
-    """Raise OSError if anything is mounted on or below one of the folders.
+def mount_points():
+    """Where anything is mounted. A bind mount from the same filesystem looks like
+    a plain directory to stat."""
+    return [re.sub(rb"\\([0-7]{3})", lambda octal: bytes([int(octal[1], 8)]), line.split(b" ")[4])
+            for line in MOUNTS.read_bytes().split(b"\n") if line]
 
-    A bind mount from the same filesystem looks like a plain directory to stat.
-    """
+
+def refuse_mounts(*folders):
+    """Raise OSError if anything is mounted on or below one of the folders."""
     folders = [os.fsencode(os.path.join(os.path.realpath(folder.parent), folder.name)) for folder in folders]
-    for line in MOUNTS.read_bytes().split(b"\n"):
-        if line:
-            mount = re.sub(rb"\\([0-7]{3})", lambda octal: bytes([int(octal[1], 8)]), line.split(b" ")[4])
-            if any(mount == folder or mount.startswith(folder + b"/") for folder in folders):
-                raise OSError(errno.EBUSY, "Mount inside scratch")
+    for mount in mount_points():
+        if any(mount == folder or mount.startswith(folder + b"/") for folder in folders):
+            raise OSError(errno.EBUSY, "Mount inside scratch")
 
 
 def open_directory(name, device, *, parent=None):

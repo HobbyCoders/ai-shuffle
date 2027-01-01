@@ -2,7 +2,7 @@
 // in later calls. fal is played by a stubbed fetch, under the real client.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeFalModel, falJobResult, falJobStatus } from '../dist/providers/fal-generic.js';
@@ -54,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
   globalThis.fetch = realFetch;
   process.env = { ...env };
 });
