@@ -18,14 +18,18 @@ const MAX_MARKS = 40_000;
 /** Words in a row that make text the app's. */
 const RUN = 3;
 
-interface Insertion {
-	at: number;
-	marks: number[];
-	/** Too long to keep whole: until it is a day old, nothing counts as typed. */
-	cut?: boolean;
+/** Each fingerprint and when it was last seen. */
+type Marks = Map<number, number>;
+
+/** What is stored: marks by time, and when a page last left out recent marks. */
+interface Saved {
+	marks: number[][];
+	cut?: { at: number; page: string };
 }
 
-let insertions: Insertion[] = [];
+/** Whose cut it was: the page that made it still knows all of its marks. */
+const page = Math.random().toString(36).slice(2);
+let here: Marks = new Map();
 
 /** Words, or single characters in scripts written without spaces. */
 const wordsOf = (line: string) =>
@@ -47,42 +51,57 @@ function runs(words: string[], length: number): number[] {
 /** What is remembered of a line: each run of words, or a shorter line whole. */
 const marksOf = (words: string[]) => (words.length ? runs(words, Math.min(RUN, words.length)) : []);
 
-function saved(): Insertion[] {
+function saved(): Saved {
 	try {
-		const value: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
-		return Array.isArray(value) ? value.filter((i): i is Insertion => typeof i?.at === 'number' && Array.isArray(i.marks)) : [];
-	} catch {
-		return [];
-	}
+		const value: Partial<Saved> | null = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+		if (Array.isArray(value?.marks)) return { marks: value.marks.filter(Array.isArray), cut: value.cut };
+	} catch { /* unreadable: nothing known */ }
+	return { marks: [] };
 }
 
-/** What this page and the browser's other tabs remember, newest first. */
-function known(): Insertion[] {
+/** What this page and the browser's other tabs remember. */
+function known(): Marks {
 	const since = Date.now() - KEEP_FOR;
-	const all = new Map<string, Insertion>();
-	// This page's own last: it holds an insertion whole that storage cut.
-	for (const i of [...saved(), ...insertions]) if (i.at > since) all.set(`${i.at}:${i.marks[0]}`, i);
-	return [...all.values()].sort((a, b) => b.at - a.at);
+	const all: Marks = new Map();
+	const add = (mark: number, at: number) => { if (at > since && at > (all.get(mark) ?? 0)) all.set(mark, at); };
+	for (const [at, ...marks] of saved().marks) for (const m of marks) add(m, at);
+	for (const [m, at] of here) add(m, at);
+	return all;
 }
 
-/** Remember `text` as the app's, but for `typed` where the user's words end it. */
+/** Whether another page's marks from the last day did not fit in storage. */
+function forgot(): boolean {
+	const { cut } = saved();
+	return !!cut && cut.page !== page && cut.at > Date.now() - DAY;
+}
+
+/** `lines` without the ones the user wrote: each once, the last that is exactly it. */
+function withoutTyped(lines: string[], typed: string): string[] {
+	const left = lines.map(line => line.trim());
+	for (const own of typed.split('\n').map(line => line.trim()).filter(Boolean)) {
+		const at = left.lastIndexOf(own);
+		if (at >= 0) left.splice(at, 1);
+	}
+	return left;
+}
+
+/** Remember `text` as the app's, but for the whole lines of it in `typed`. */
 export function noteAppWritten(text: string, typed = ''): void {
-	const own = typed.trim();
-	const given = own && text.trimEnd().endsWith(own) ? text.trimEnd().slice(0, -own.length) : text;
-	const marks = [...new Set(given.split('\n').flatMap(line => marksOf(wordsOf(line))))];
+	const marks = withoutTyped(text.split('\n'), typed).flatMap(line => marksOf(wordsOf(line)));
 	if (!marks.length) return;
-	const same = (i: Insertion) => i.marks.length === marks.length && i.marks.every((m, n) => m === marks[n]);
-	insertions = [{ at: Date.now(), marks }, ...known().filter(i => !same(i))];
-	let room = MAX_MARKS;
-	const kept = insertions.flatMap((i, n) => {
-		const fits = i.marks.length <= room;
-		// Only the newest is cut to fit; an older one that does not fit goes whole.
-		const keep = fits ? i : n === 0 ? { ...i, marks: i.marks.slice(0, room), cut: true } : null;
-		room -= keep?.marks.length ?? 0;
-		return keep ? [keep] : [];
-	});
+	here = known();
+	for (const m of marks) here.set(m, Date.now());
+	const newest = [...here].sort((a, b) => b[1] - a[1]);
+	const times = new Map<number, number[]>();
+	for (const [m, at] of newest.slice(0, MAX_MARKS)) {
+		const found = times.get(at);
+		if (found) found.push(m);
+		else times.set(at, [m]);
+	}
+	const lost = newest[MAX_MARKS]?.[1] ?? 0;
+	const cut = lost > Date.now() - DAY ? { at: lost, page } : saved().cut;
 	try {
-		localStorage.setItem(KEY, JSON.stringify(kept));
+		localStorage.setItem(KEY, JSON.stringify({ marks: [...times].map(([at, found]) => [at, ...found]), cut }));
 	} catch {
 		// Storage is full or refused: this page still knows.
 	}
@@ -90,10 +109,8 @@ export function noteAppWritten(text: string, typed = ''): void {
 
 /** What the user wrote in `prompt`: undefined for all of it, '' for none. */
 export function typedPart(prompt: string): string | undefined {
-	const all = known();
-	if (!all.length) return undefined;
-	if (all.some(i => i.cut && i.at > Date.now() - DAY)) return '';
-	const marks = new Set(all.flatMap(i => i.marks));
+	if (forgot()) return '';
+	const marks = known();
 	// Lines without words (a code fence, a blank one) say nothing either way.
 	const lines = prompt.split('\n').filter(line => wordsOf(line).length);
 	const typed = lines.filter(line => {
@@ -106,6 +123,6 @@ export function typedPart(prompt: string): string | undefined {
 
 /** Forget everything: the account changed. */
 export function resetAppWritten(): void {
-	insertions = [];
+	here = new Map();
 	try { localStorage.removeItem(KEY); } catch { /* nothing kept */ }
 }

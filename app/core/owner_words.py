@@ -10,6 +10,7 @@ guessed from the text.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Any, Dict, Optional
 
 from app.db import turns as turns_db
@@ -54,15 +55,19 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
 
 def written_answers(question: Any, answer: Any) -> str:
     """The answers of a stored envelope that are not the card's own options:
-    a skipped or dismissed question has none."""
+    a skipped or dismissed question has none. Neither has one that shares its
+    key with another: the envelope holds one answer for both."""
     questions = question.get("questions") if isinstance(question, dict) else None
     if not isinstance(questions, list) or not isinstance(answer, dict):
         return ""
+    cards = [(str(item.get("question") or item.get("header") or f"question_{index}"), item)
+             for index, item in enumerate(questions) if isinstance(item, dict)]
+    asked = Counter(key for key, _ in cards)
     written = []
-    for index, item in enumerate(questions):
-        if not isinstance(item, dict) or item.get("picker"):
+    for key, item in cards:
+        if item.get("picker") or asked[key] > 1:
             continue
-        given = answer.get(str(item.get("question") or item.get("header") or f"question_{index}"))
+        given = answer.get(key)
         options = [str(o.get("label") if isinstance(o, dict) else o) for o in item.get("options") or []]
         for part in given if isinstance(given, list) else [given]:
             if isinstance(part, str) and part.strip() and not _picked(

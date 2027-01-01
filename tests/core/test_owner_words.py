@@ -81,14 +81,22 @@ def test_an_answer_is_picked_only_when_the_card_could_have_sent_it(labels, sever
     assert owner_words.written_answers(card, {"Which?": given}) == ("" if picked else given)
 
 
+def test_questions_that_share_their_text_teach_nothing():
+    card = {"questions": [{"question": "Which approach?", "options": ["Small"]},
+                          {"question": "Which approach?", "options": ["Large"]}]}
+    assert owner_words.written_answers(card, {"Which approach?": "Large"}) == ""
+
+
 def test_a_waiting_message_shows_which_part_was_typed(mock_db):
     from app.api.chat_ws_handler import _v2_queue_view
 
     turns_db.enqueue_turn("s-view", "user", prompt="Change this: blue", person_entered=True,
                           payload={turns_db.OWNER_WORDS_KEY: "blue"})
     turns_db.enqueue_turn("s-view", "user", prompt="typed", person_entered=True)
-    first, second = _v2_queue_view("s-view")
-    assert first["owner_words"] == "blue" and "owner_words" not in second
+    turns_db.enqueue_turn("s-view", "user", prompt="I prefer staging", person_entered=True,
+                          payload={"question_request_id": "q-old"})  # queued before the update
+    first, second, third = _v2_queue_view("s-view")
+    assert first["owner_words"] == "blue" and "owner_words" not in second and third["owner_words"] == ""
 
 
 @pytest.mark.parametrize("stated, words", [("make it blue", "make it blue"), ("", ""), (None, "the whole message"), (7, "the whole message")])

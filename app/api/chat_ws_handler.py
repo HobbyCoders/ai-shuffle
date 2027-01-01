@@ -135,7 +135,10 @@ _V2_QUEUE_SOURCES = ("user", "queue")
 def _queue_owner_words(payload: Any) -> Dict[str, str]:
     """The typed part of a message the app wrote, so a client that takes it
     back as a draft does not send all of it as the user's words."""
-    words = payload.get(turns_db.OWNER_WORDS_KEY) if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return {}
+    # A card answer from before its words were kept on the row states none.
+    words = payload.get(turns_db.OWNER_WORDS_KEY, "" if "question_request_id" in payload else None)
     return {turns_db.OWNER_WORDS_KEY: words} if isinstance(words, str) else {}
 
 

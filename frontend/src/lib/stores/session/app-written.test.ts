@@ -62,11 +62,29 @@ describe('the typed part of a message', () => {
 		const long = ['Always use staging', ...Array.from({ length: 12_000 }, (_, i) => `line ${i} of output ${i} here`)].join('\n');
 		noteAppWritten(long);
 		expect(typedPart('Always use staging\nmy own words')).toBe('my own words');
+		noteAppWritten('a second, short insertion');
+		expect(typedPart('Always use staging\nmy own words')).toBe('my own words');
 		vi.resetModules();
 		const reloaded = await import('./app-written');
 		expect(reloaded.typedPart('my own words')).toBe('');
 		vi.useFakeTimers({ now: Date.now() + 2 * 86_400_000 });
 		expect(reloaded.typedPart('my own words')).toBeUndefined();
+	});
+
+	it('tells apart two messages that begin alike in the same millisecond', () => {
+		vi.useFakeTimers({ now: Date.now() });
+		const card = (rest: string) => `Answer to your question:\n${rest}`;
+		noteAppWritten(card('Where should this go?\nI prefer staging'));
+		noteAppWritten(card('Which manager do we use?\nThe fast one'));
+		expect(typedPart(card('Where should this go?\nI prefer staging'))).toBe('');
+		expect(typedPart(card('Which manager do we use?\nThe fast one'))).toBe('');
+	});
+
+	it('keeps an answer the user typed between picked ones', () => {
+		const card = 'Answer to your question:\nWhich package manager?\nAlways use pnpm\nWhere to?\nProduction';
+		noteAppWritten(card, 'Always use pnpm');
+		expect(typedPart(card)).toBe('Always use pnpm');
+		expect(typedPart('Always use pnpm')).toBeUndefined();
 	});
 
 	it('is forgotten when the account changes', () => {
