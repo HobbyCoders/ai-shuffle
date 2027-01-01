@@ -99,6 +99,9 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("In every project, read the log first - not on the website though.", "In every project", False),
     ("In every project, read the log first not on the website though", "In every project", False),
     ("read the log first, not on the website. Do that in every project.", "in every project", False),
+    ("No, the website is the only exception to this rule:\nread the log first in every project.", "in every project", False),
+    ("No, the website is an exception.\n\nread the log first in every project.", "in every project", False),
+    ("No, not the website:\nread the log first in every project.", "in every project", False),
     ("read the log first except on the website. Do that in every project.", "in every project", False),
     # More to come, which may take it back.
     ("read the log first in every project.\nActually, not the website.", "in every project", False),

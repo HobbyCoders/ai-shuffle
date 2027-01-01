@@ -212,8 +212,9 @@ _NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|th
 _NOT = re.compile(r"\b(?:no|not|never|stop|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
 _ORDER = re.compile(r"\W*(?:(?:no(?! (?:need|reason|point)\b)|ok|please|and|so|also)\b\W*)*(?:(?:never|stop|do not|don['’]?t)\b)?")
-_THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase)\b")
-_EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|unless|apart from|aside from|other than|besides|but|only)\b")
+# An exception or this project named anywhere in the message, before or after.
+_EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|unless|apart from|aside from|other than|besides|but|only|here"
+                     r"|this (?:one|project|repo|repository|app|site|codebase))\b")
 # Words that add nothing to the lesson: "no, ... and do that in every project".
 _BARE = frozenset("a also always and applies apply as do from goes i it mean no now ok please rule same so that this "
                   "use want yes".split())
@@ -224,9 +225,9 @@ def _bare(text: str) -> bool:
 
 
 def _limited(text: str) -> bool:
-    """Whether an instruction may leave something out: a "not" that is more
-    than its first word ("never push to main"), an exception, this project."""
-    return bool(_THIS_ONE.search(text) or _EXCEPT.search(text) or _NOT.search(_ORDER.sub("", text, count=1)))
+    """Whether an instruction may leave something out: it has a "not" that is
+    more than its first word ("never push to main")."""
+    return bool(_NOT.search(_ORDER.sub("", text, count=1)))
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
@@ -243,10 +244,13 @@ def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     for entry in entries:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
-        text = strip_reminders(str(entry.get("text", "")))
-        sentences = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n", text)))]
+        text = strip_reminders(str(entry.get("text", ""))).strip()
+        sentences = ["", *map(_normal, re.split(r"(?<=[.;!?])\s+|\n\s*\n", text))]
         scope = _EVERY_PROJECT.search(sentences[-1])
         if (scope and (said in scope[0] or scope[0] in said)
+                # On its last line too: one more line may be an afterthought.
+                and scope[0] in _normal(text.splitlines()[-1])
+                and not _EXCEPT.search(_NOT_JUST_THIS.sub("", _normal(text)))
                 and _widens(scope, sentences[-2], sentences[-1], lesson)):
             return True
     return False
@@ -260,7 +264,7 @@ def _widens(scope: re.Match, previous: str, sentence: str, lesson: str) -> bool:
     # the last sentence has it: of two, the scope may be about the other.
     told = [part for part in re.split(r"[,;:]|\b(?:and|but|then|while|so)\b", before) if not _bare(part)]
     closes = bool(_CLOSING.match(after))
-    if sentence.endswith("?") or _THIS_ONE.search(before) or _EXCEPT.search(before):
+    if sentence.endswith("?"):
         return False
     if not closes:
         return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence and not _limited(after)
