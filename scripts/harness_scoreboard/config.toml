@@ -3,15 +3,15 @@
 # scoreboard: results from different settings are never mixed.
 
 [model]
-id = "openai/gpt-6-luna"
+id = "openai/gpt-6.1-terra"
 effort = "medium"
 # USD per million tokens, from fluid/fluid/providers/pricing.py (a test keeps
 # them equal). Every arm is priced from its token counts with this one table,
 # because each harness estimates its own cost differently or not at all. Harbor
 # does not report cache writes, so their 25% surcharge is left out for all arms.
-input = 0.10
-cached_input = 0.01
-output = 0.50
+input = 1.00
+cached_input = 0.05
+output = 5.00
 
 [run]
 seed = 20270101
