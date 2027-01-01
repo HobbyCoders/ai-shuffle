@@ -1,0 +1,71 @@
+# The harness scoreboard: same model, same effort, same tasks, different harness.
+# See docs/benchmarks/scoreboard.md. Changing anything here starts a new
+# scoreboard: results from different settings are never mixed.
+
+[model]
+id = "openai/gpt-6-luna"
+effort = "medium"
+# USD per million tokens, from fluid/fluid/providers/pricing.py (a test keeps
+# them equal). Every arm is priced from its token counts with this one table,
+# because each harness estimates its own cost differently or not at all. Harbor
+# does not report cache writes, so their 25% surcharge is left out for all arms.
+input = 0.10
+cached_input = 0.01
+output = 0.50
+
+[run]
+seed = 20270101
+concurrent = 4
+# Fluid arms install the same packages as Codex, which is slow on some hosts.
+agent_setup_timeout_multiplier = 4
+# Retries cover broken environments and provider outages, never a wrong answer.
+max_retries = 2
+pilot_attempts = 1
+full_attempts = 3
+full_tasks = 30
+
+# ``baseline`` is what the others are compared with.
+[[arm]]
+id = "codex"
+label = "Codex"
+baseline = true
+name = "codex"
+kwargs = { version = "0.180.0" }
+
+[[arm]]
+id = "pi"
+label = "Pi"
+import_path = "benchmarks.harbor.pi_agent:PiAgent"
+kwargs = { version = "1.12.0" }
+
+[[arm]]
+id = "fluid-tools"
+label = "Fluid, plain tools"
+import_path = "benchmarks.harbor.fluid_agent:FluidAgent"
+
+[[arm]]
+id = "fluid-code"
+label = "Fluid, code mode"
+import_path = "benchmarks.harbor.fluid_agent:FluidAgent"
+kwargs = { code_mode = true }
+
+[public]
+dataset = "terminal-bench/terminal-bench-2"
+# The eligible pool: every easy or medium Terminal-Bench 2.0 task whose time
+# limit is 20 minutes or less, without the ones that need to download a large
+# model or dataset. In the December 2026 smoke run every harness failed nearly
+# all of five harder tasks, which separates nothing.
+pilot_tasks = 30
+pool = [
+  "adaptive-rejection-sampler", "break-filter-js-from-html", "build-cython-ext",
+  "build-pmars", "chess-best-move", "cobol-modernization", "code-from-image",
+  "constraints-scheduling", "db-wal-recovery", "extract-elf",
+  "financial-document-processor", "fix-git", "gcode-to-text", "git-leak-recovery",
+  "git-multibranch", "headless-terminal", "kv-store-grpc", "large-scale-text-editing",
+  "largest-eigenval", "log-summary-date-ranges", "merge-diff-arc-agi-task",
+  "modernize-scientific-stack", "multi-source-data-merger", "nginx-request-logging",
+  "openssl-selfsigned-cert", "overfull-hbox", "polyglot-c-py", "prove-plus-comm",
+  "pypi-server", "pytorch-model-cli", "pytorch-model-recovery", "qemu-alpine-ssh",
+  "qemu-startup", "query-optimize", "raman-fitting", "regex-log", "sanitize-git-repo",
+  "sqlite-db-truncate", "sqlite-with-gcov", "tune-mjcf", "vulnerable-secret",
+]
