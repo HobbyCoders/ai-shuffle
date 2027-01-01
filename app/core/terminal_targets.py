@@ -206,7 +206,9 @@ class PeerTerminal(StreamTerminal):
         if self._peer_closed:
             return
         self._peer_closed = True
-        self._stop_input()
+        if self._sender:
+            self._sender.cancel()
+        self._drop_input(TerminalError("terminal_exited", "This terminal has exited.", 409))
         logger.info("peer terminal closed worker=%s terminal=%s", self.target["worker_id"], self.id)
         try:
             # Revocation only reduces access, so it remains valid if the owner
@@ -219,20 +221,16 @@ class PeerTerminal(StreamTerminal):
             await self._client.aclose()
 
     async def kill(self):
-        self._closing = True
-        self._stop_input()  # Before any await: a sender already scheduled must not start.
         try:
             await super().kill()
         finally:
             await self._close_peer()
 
-    def _stop_input(self):
-        if self._sender:
-            self._sender.cancel()
-        self._drop_input(TerminalError("terminal_exited", "This terminal has exited.", 409))
+    def _takes_input(self):
+        return not (self._closing or self._peer_closed or self.state == service.STATE_EXITED)
 
     def _require_open(self):
-        if self._closing or self._peer_closed or self.state == service.STATE_EXITED:
+        if not self._takes_input():
             raise TerminalError("terminal_exited", "This terminal has exited.", 409)
 
     async def write(self, data):
@@ -245,24 +243,27 @@ class PeerTerminal(StreamTerminal):
         self._send_soon()
 
     def _send_soon(self):
-        if not (self._closing or self._peer_closed) and (self._sender is None or self._sender.done()):
+        if self._takes_input() and (self._sender is None or self._sender.done()):
             self._sender = asyncio.create_task(self._send())
 
     async def _send(self):
-        """Send the waiting size and input, one call at a time so order holds."""
-        while self.pending_size or self._input:
+        """Send the waiting size and input, one call at a time so order holds.
+
+        Each turn makes one call, so nothing is sent once the shell starts to
+        close, whichever way it closes.
+        """
+        while self._takes_input() and (self.pending_size or self._input):
             paste = False
             try:
                 if self.pending_size:
                     (cols, rows), self.pending_size = self.pending_size, None
                     await self.call("resize", cols=cols, rows=rows)
-                if self._input:
-                    item = self._input.popleft()
-                    paste = not isinstance(item, bytearray)
-                    if paste:
-                        await self._send_paste(*item)
-                    else:
-                        await self.call("write", data=base64.b64encode(item).decode("ascii"))
+                elif isinstance(self._input[0], bytearray):
+                    data = base64.b64encode(self._input.popleft()).decode("ascii")
+                    await self.call("write", data=data)
+                else:
+                    paste = True
+                    await self._send_paste(*self._input.popleft())
             except TerminalError as exc:
                 # The rest of a command whose start may be lost must not run.
                 # A paste tells its own caller; anything else lost goes to the viewers.

@@ -191,11 +191,25 @@ async def test_closing_drops_waiting_input(shell, op):
     assert len(sent(shell)) == 1
 
 
-async def test_closing_right_after_typing_sends_nothing(shell):
+@pytest.mark.parametrize("close", ["close", "shutdown"])
+@pytest.mark.parametrize("resizing", [False, True])
+async def test_nothing_more_is_sent_once_closing_starts(shell, close, resizing):
+    if resizing:  # Closing starts while a resize is on its way, with input behind it.
+        shell.relay.hold("resize")
+        shell.terminal.resize(91, 31)
+        await until(lambda: shell.relay.ops("resize"))
     await shell.terminal.write(b"echo late\r")
-    shell.terminal.resize(91, 31)
-    await shell.source.close(shell.terminal.id, by="owner")  # The sender has not run yet.
-    assert not sent(shell) and not shell.relay.ops("resize")
+    paste = asyncio.ensure_future(shell.terminal.paste("late"))
+    if resizing:
+        await asyncio.sleep(0)
+        shell.relay.release("resize")
+    # Without a yield in between, a sender already scheduled runs after this starts.
+    await (shell.source.close(shell.terminal.id, by="owner") if close == "close" else shell.source.shutdown())
+    with pytest.raises(service.TerminalError) as closed:
+        await asyncio.wait_for(paste, 5)
+    assert closed.value.code == "terminal_exited"
+    await asyncio.wait_for(shell.terminal.task, 5)
+    assert not sent(shell)
 
 
 async def test_a_failed_resize_is_reported(shell):
