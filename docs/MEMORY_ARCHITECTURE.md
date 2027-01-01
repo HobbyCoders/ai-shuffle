@@ -352,6 +352,58 @@ rules (valid 90 days from its last use, least used archived past 160). A new
 learned rule past the 24-rule limit archives the learned rule changed longest
 ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
 
+**Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
+memory that lets an agent act. Each is a whole message the owner wrote, word
+for word. They are not facts: they live in the store's `grants` field
+(`FactStore.grants`), which Remember, deduplication, supersession and trimming
+do not reach.
+
+When a chat closes, `standing.read` has a model sort every message the owner
+wrote in it: gives lasting leave, limits what agents may do, or neither. No
+pattern picks the chats or the messages: on 416 fresh messages the patterns
+tried first missed 69 of 85 ways to take leave back, a small model none or one.
+One that gives is put to the model again on its own, and it has to copy the
+words that make it last, which the host looks for in the message; any other
+answer than the ones asked for counts as none. The text, its time (`said_at` on the
+journal line, when it was sent) and its sender come from the journal, never from
+the model. Leave counts only with `allows`: the host knows the installation's
+owner sent it (`app/core/owner_words.py::words_sent`), which a message forwarded
+by another worker is not, and only when the journal holds the message whole and
+unchanged. Of a long one it keeps the part past its usual cut in `rest`, and
+always the end, so a limit there is read. The newest messages are read first and
+each is saved as it is settled (`ReflectionState.heard`): a pass that stops, for
+the daily budget say, loses nothing and leaves no permission whose later
+messages are unread. What a chat could not get read when it closed (the budget was
+spent, the provider down, the worker restarted) is read with the next chat that
+closes in the same project (`standing.unread`).
+
+A message that limits, or that was to give leave and cannot, is kept beside them
+(`ask.…`), because the chat that gave leave may close, or its copy arrive, after
+the one that took it back. Its words go after 180 days; its time stays, so what
+was never compared with it never comes to stand. A Forget purges the journal, but
+an owner's message not read yet stays for this reader alone
+(`SkillStore.purge_forgotten_evidence`): it may take leave back. One that
+may be about what was forgotten gives no leave, goes to no other chat's model and
+is kept by its time alone.
+`standing.settle` has the model compare each permission with everything
+said after it, each pair once: the permission is gone, holds but for a part
+(shown under it as an `EXCEPT` line), or is not concerned. A chat compares only
+what counts in its own project, since its model may be another provider's.
+**Until every later
+message is compared it does not stand**, so a late copy, a failed call or an
+answer that makes no sense means agents ask as usual. Joining two copies keeps
+the latest times and the strictest answer, also of an ended one, so workers agree
+in any order. Without a project a permission holds in the folder itself, on
+that worker (`standing.place`).
+
+They reach the owner's chats, and their agents', as a pinned note of their own,
+never as part of `# Memory`; a copy still waiting to be put back after a Claude
+Code compaction is dropped once the list has changed, and a chat that was ever
+told of one, here or on the worker it came from, is told when none stands.
+Permission prompts, the
+Vault and the other host gates do not read them; `model_override` does, by the
+models the second answer names, each of which the message has to hold.
+
 Skills and consolidation do not run in reflection mode.
 
 **The review inbox of older builds.** Before this, a fact reflection could

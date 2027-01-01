@@ -339,6 +339,74 @@ def test_the_roster_lists_routing_memories_under_the_subagent_default(world):
     assert mo.ROUTING_HEADER not in _contract(session_id=None)
 
 
+def _allow(text, *models):
+    import time
+
+    from fluid.codemode import standing
+
+    facts = store_for_owner("local")._facts
+    [key] = facts.merge_grants({standing.key_for(text, "global"): {
+        "scope": "global", "text": text, "said_at": time.time(), "models": models}})
+    return facts, key
+
+
+def test_the_owners_own_standing_message_routes_until_it_is_taken_back(world):
+    from fluid.codemode import standing
+
+    facts, key = _allow("From now on use Opus for reviews, in every project.", "Opus")
+    assert mo.remembered_by_owner("parent", "opus").id == key
+    assert mo.remembered_by_owner("parent", "haiku") is None
+    assert f"[{key}]" in mo.routing_block("parent")
+    standing.end(facts, key)
+    assert mo.remembered_by_owner("parent", "opus") is None
+
+
+def test_it_routes_by_the_models_it_allows_not_by_every_name_in_it(world):
+    from fluid.codemode import standing
+
+    facts, key = _allow("From now on use Haiku instead of Opus for reviews, in every project.", "Haiku")
+    assert mo.remembered_by_owner("parent", "haiku").id == key
+    assert mo.remembered_by_owner("parent", "opus") is None
+    routed = [line for line in mo.routing_block("parent").splitlines() if key in line]
+    assert len(routed) == 1 and "instead of Opus" in routed[0]  # shown in his own words
+    standing.end(facts, key)
+    _allow("Stop asking me before you merge PRs that Opus reviewed, in every project.")  # no model to use
+    assert mo.remembered_by_owner("parent", "opus") is None
+
+
+def test_one_with_an_exception_or_not_yet_compared_routes_nothing(world):
+    import time
+
+    from fluid.codemode import standing
+
+    facts, key = _allow("From now on use Opus for reviews, in every project.", "Opus")
+    limit = "Ask me first when the review is big."
+    [ask] = facts.merge_grants({standing.key_for(limit, "global", "ask."): {
+        "scope": "global", "text": limit, "said_at": time.time() + 1}})
+    assert mo.remembered_by_owner("parent", "opus") is None and standing.live(facts, None) == []
+    facts.merge_grants({key: {**facts.grants()[key], "checked": {ask: "part"}}})
+    assert mo.remembered_by_owner("parent", "opus") is None and len(standing.live(facts, None)) == 1
+
+
+def test_a_chat_without_a_project_routes_by_the_folder_it_runs_in(world, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fluid.codemode.skills import project_key_for
+
+    monkeypatch.setattr(mo, "_live_cwd", lambda session_id: str(tmp_path))
+    store = store_for_owner("local")
+    store.save_memory("Use Opus for reviews.", protected=True, provenance="user", when="When reviewing",
+                      scope=project_key_for(tmp_path))
+    from app.db import database
+    row = dict(database.get_session("parent"), project_v2_id=None, project_id=None, worktree_path=None)
+    monkeypatch.setattr(database, "get_session", lambda session_id: row)
+    assert mo.remembered_by_owner("parent", "opus") is not None
+    monkeypatch.undo()
+    state = SimpleNamespace(adapter=SimpleNamespace(_options=SimpleNamespace(cwd=tmp_path)))
+    monkeypatch.setattr("app.core.session_pool.get_session_pool", lambda: SimpleNamespace(peek=lambda sid: state))
+    assert mo._live_cwd("parent") == str(tmp_path)
+
+
 # Shared, explicit expected outcomes: which models each wording authorizes.
 _WORDING_MATRIX = json.loads((Path(__file__).parents[2] / "fluid/tests/fixtures/memory-routing-wording.json").read_text())
 

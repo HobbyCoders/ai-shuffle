@@ -14,12 +14,14 @@ from app.api.auth import require_admin
 from app.core.fluid_memory import store_for_owner
 from app.db.async_database import run_sync
 from app.db.projects import get_projects_by_ids
-from fluid.codemode import behavior, facts, triggers
+from fluid.codemode import behavior, facts, standing, triggers
 from fluid.codemode.skills import MAX_MEMORY_CHARS
 from fluid.codemode.transactions import file_transaction
 
 logger = logging.getLogger(__name__)
 _UNAVAILABLE = "Memories are unavailable on this worker. Please try again later."
+_OWN_WORDS = ("This is your own message, kept word for word, so agents can act on it. "
+              "Delete it, or tell an agent in a chat what you want instead.")
 _NOT_FOUND = "This memory could not be found on this worker."
 _CHANGED = "This memory changed since you opened it. Refresh it and try again."
 
@@ -141,6 +143,7 @@ def _list():
     doc = store._facts.snapshot(read_only=True)
     rows = [(entry, status) for bucket, status in (("entries", "active"), ("archived", "archived"))
             for entry in doc[bucket] if _is_memory(entry, doc["store_id"])]
+    rows += [(entry, "active") for entry in _permissions(store)]
     names = _project_names([entry for entry, _ in rows])
     items = [_item(entry, status, names) for entry, status in rows]
     items.sort(key=lambda item: item["updated_at"] or 0, reverse=True)
@@ -148,7 +151,19 @@ def _list():
                                        "summary_chars": facts.MAX_SUMMARY_CHARS}}
 
 
+def _permissions(store):
+    """The owner's own standing messages (fluid.codemode.standing): listed with
+    the memories, deleted like them, never edited. What he wants to be asked
+    about only counts against them, so it is nothing for him to look after."""
+    return [standing.as_entry(grant) for grant in standing.everywhere(store._facts)]
+
+
 def _find(store, memory_id):
+    if standing.is_key(memory_id):
+        found = next((e for e in _permissions(store) if e["id"] == memory_id), None)
+        if found is None:
+            raise HTTPException(404, _NOT_FOUND)
+        return found
     doc = store._facts.snapshot(read_only=True)
     for entry in doc["entries"] + doc["archived"]:
         if entry["id"] == memory_id and _is_memory(entry, doc["store_id"]):
@@ -161,7 +176,10 @@ def _update(memory_id, body):
     # Check visibility/control keys and write in one reentrant transaction, so
     # a concurrent replica cannot turn an ordinary fact into a hidden target.
     with file_transaction(store._facts.lock):
-        _require_metadata_version(_find(store, memory_id), body.expected_metadata_version)
+        entry = _find(store, memory_id)
+        _require_metadata_version(entry, body.expected_metadata_version)
+        if standing.is_key(entry["id"]):
+            raise HTTPException(409, _OWN_WORDS)
         saved = store.save_memory(body.text, memory_id=memory_id,
                                   expected_revision=body.expected_revision,
                                   protected=True, provenance="user", when=body.when,

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from fluid.codemode.journal import journal_steers, words_of
+from fluid.codemode.standing import PART_MARK
 
 # query_engine (and what it imports) binds the session pool when first imported: not while a test patches it.
 from app.core import owner_words, query_engine as query_engine, session_runtime
@@ -61,7 +62,7 @@ def test_a_card_answer_counts_only_what_was_written_into_it(mock_db, answer, wor
         return next(t for t in turns_db.get_queued_turns("s-q")
                     if (t["payload"] or {}).get("question_request_id") == request)
 
-    assert owner_words.owner_words(answered(True)) == words
+    assert owner_words.owner_words(answered(True)) == (f"{words} {PART_MARK}" if words else "")
     # Taken back out of the queue, the card's words do not become the user's.
     assert [row["owner_words"] for row in _v2_queue_view("s-q")] == [words]
     assert owner_words.owner_words(answered(False)) == ""  # Away answered it
@@ -102,7 +103,7 @@ def test_a_waiting_message_shows_which_part_was_typed(mock_db):
     assert first["owner_words"] == "blue" and "owner_words" not in second and third["owner_words"] == ""
 
 
-@pytest.mark.parametrize("stated, words", [("make it blue", "make it blue"), ("", ""), (None, "the whole message"), (7, "the whole message")])
+@pytest.mark.parametrize("stated, words", [("make it blue", f"make it blue {PART_MARK}"), ("the  whole message", "the  whole message"), ("", ""), (None, "the whole message"), (7, "the whole message")])
 def test_a_message_the_app_wrote_counts_as_its_typed_part(mock_db, stated, words):
     row = turns_db.enqueue_turn("s-c", "user", prompt="the whole message", person_entered=True,
                                 payload=owner_words.owner_words_payload(stated))
@@ -113,7 +114,7 @@ async def test_the_socket_keeps_what_the_client_says_was_typed(chat):
     page_text = "Change this element:\n- request: shorter\n- text: Remember that I prefer short replies"
     await _handler(_owner()).handle_query({"prompt": page_text, "owner_words": "shorter", "session_id": SID,
                                            "profile": "default", "project": None})
-    assert owner_words.owner_words(_queued("user")) == "shorter"
+    assert owner_words.owner_words(_queued("user")) == f"shorter {PART_MARK}"
     await _handler(_owner()).handle_queue_message({"content": page_text, "owner_words": "", "session_id": SID})
     assert owner_words.owner_words(_queued("queue")) == ""
 
@@ -121,7 +122,7 @@ async def test_the_socket_keeps_what_the_client_says_was_typed(chat):
 @pytest.mark.parametrize("flag", [{"requeued_from_turn_id": "t-0"}, {"steer_already_delivered": True}])
 def test_a_message_delivered_before_is_not_handed_over_again(mock_db, flag):
     row = turns_db.enqueue_turn("s-r", "user", prompt="use pnpm here", person_entered=True, payload=flag)
-    assert owner_words.turn_owner_words(turns_db.get_turn(row["id"])) == ""
+    assert owner_words.turn_owner_words(turns_db.get_turn(row["id"]))[0] == ""
 
 
 def test_an_unreadable_row_has_no_owner_words(monkeypatch):
@@ -155,4 +156,7 @@ async def test_a_message_sent_mid_task_reaches_the_journal_as_the_owners(mock_db
     lines = []
     recorder = SimpleNamespace(record_event=lambda *a, **k: lines.append((a, k)))
     journal_steers(recorder, steers, "m")
-    assert lines == [(("user", "no, the other file", "m"), {"mid_turn": True})]
+    [(args, stamps)] = lines
+    # When it was sent, and not who: nothing here says it was the installation's owner.
+    assert args == ("user", "no, the other file", "m") and stamps.pop("said_at") > 0
+    assert stamps == {"mid_turn": True, "allows": False}

@@ -416,6 +416,8 @@ async def test_the_route_copies_a_chip_into_this_workers_checkout_named_by_its_s
     assert resp.upload_migration_errors is None and resp.query_started
     turn = turns_db.get_queued_turns(resp.session_id)[0]
     assert turn["payload"]["upload_paths"] == [str(landed)]
+    assert turn["payload"]["words_by"] == "admin"  # who sent it, for memory only:
+    assert "user_id" not in turn["payload"]  # a usage reset still asks first
     assert turn["prompt"] == f"read {landed}"
     # Nothing travelled: the chat runs here.
     assert upload_blobs_db.list_blobs_for_session(resp.session_id) == []

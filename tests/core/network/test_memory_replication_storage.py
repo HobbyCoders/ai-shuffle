@@ -221,3 +221,25 @@ def test_a_peers_unscreened_summary_never_clears_the_local_one(root, tmp_path, m
     [copy] = SkillStore(root).memories()
     assert copy.summary == RULE_SUMMARY
     assert "ghp_" not in json.dumps(SkillStore(root)._facts.export())
+
+
+def test_a_standing_permission_and_its_end_travel_in_the_barrier_record(root, tmp_path):
+    from types import SimpleNamespace
+
+    from fluid.codemode import standing
+
+    def records():
+        out = memory_records._fact_records(SimpleNamespace(device_id="peer"), peer._facts.export(), "hash")
+        return [(rid, json.loads(content)) for rid, (_kind, _scope, content, _digest) in out.items()]
+
+    peer, here = _peer(tmp_path / "peer", "The build runs on port 9000."), SkillStore(root)
+    said = {"text": "Stop asking me before you merge.", "said_at": time.time() - 5}
+    [key] = peer._facts.merge_grants({standing.key_for(said["text"], "project:a"): {**said, "scope": "project:a"}})
+    group = records()
+    assert memory_records._merge_fact_group("local", group) == len(group) == 2
+    [held] = standing.live(here._facts, "project:a")
+    assert (held["text"], len(here.memories())) == (said["text"], 1)
+    standing.end(peer._facts, key)
+    memory_records._merge_fact_group("local", records())
+    memory_records._merge_fact_group("local", group)  # the old copy, applied late
+    assert standing.live(here._facts, "project:a") == []

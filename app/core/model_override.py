@@ -57,6 +57,8 @@ runs only when the user asked for it, checked here by the host:
    start's receipt and log name the memory ("model gpt-6.1-sol accepted:
    owner memory m260"). The Task roster lists these memories under the
    subagent default (:func:`routing_block`) so the agent can pick per job.
+   The owner's own standing messages (``fluid.codemode.standing``) count too,
+   by the sentence that gives lasting leave (:func:`routing_text`).
 3. **Approved by the owner.** Otherwise :func:`confirm` raises the ordinary
    permission prompt ("Start ... on GPT-6 Astra instead of Opus?"), in every
    permission mode, Bypass included, and never from a saved rule. Away mode,
@@ -75,6 +77,7 @@ subagent default.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -756,6 +759,24 @@ def _memory_scope(row: Dict[str, Any], cwd: Optional[str] = None) -> Optional[st
     return project_key_for(where)
 
 
+def _live_cwd(session_id: str) -> Optional[str]:
+    """Where the calling chat runs now: what scopes a chat without a project."""
+    from app.core.session_pool import get_session_pool
+
+    adapter = getattr(get_session_pool().peek(session_id), "adapter", None)
+    cwd = getattr(getattr(adapter, "_options", None), "cwd", None)
+    return str(cwd) if isinstance(cwd, (str, os.PathLike)) else None
+
+
+def routing_text(entry: Any) -> str:
+    """What of a saved memory may name a model: all of it, or of the owner's own
+    standing message only the models it says to use (standing ``models``), which
+    its listed form carries in ``summary``."""
+    from fluid.codemode import standing
+
+    return (entry.summary or "") if standing.is_key(entry.id) else entry.text
+
+
 def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
     """The live saved memories that may route ``session_id``'s starts, most
     useful first (:func:`fluid.codemode.facts.usefulness`).
@@ -768,8 +789,10 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
     try:
         from app.core.api_user_scope import session_api_user_id
         from app.core.fluid_memory import owner_root, store_for_owner
+        from app.core.owner_words import owner_chat
         from app.db import database
         from fluid.codemode.facts import is_superseded, usefulness, visible_on
+        from fluid.codemode import standing
         from fluid.context.screening import screen_findings
 
         row = database.get_session(session_id)
@@ -781,7 +804,9 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
         if not store_exists(owner_root(owner)):
             return []
         store = store_for_owner(owner)
-        scopes = {"global", _memory_scope(row, cwd)} - {None}
+        where = cwd or _live_cwd(session_id)
+        project = _memory_scope(row, where)
+        scopes = {"global", project} - {None}
         doc = store._facts.snapshot()
         local = doc["store_id"]
         live = [entry for entry in doc["entries"]
@@ -797,7 +822,10 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
                 and isinstance(entry.get("text"), str) and entry["text"].strip()
                 and not screen_findings(entry["text"])]
         live.sort(key=lambda entry: (-usefulness(entry), str(entry.get("id"))))
-        return [store._facts._entry(entry) for entry in live]
+        # The owner's own standing messages first (see routing_text).
+        allowed = [{**standing.as_entry(grant), "summary": "Use " + ", ".join(grant["models"])} for grant in
+                   (standing.routes(store._facts, standing.place(store._facts, project, where or row.get("worktree_path"))) if owner_chat(session_id, row) else [])]
+        return [store._facts._entry(entry) for entry in allowed + live]
     except Exception:  # noqa: BLE001 — an unreadable store authorizes nothing
         logger.warning("Could not read saved model routing for %s", session_id, exc_info=True)
         return []
@@ -807,18 +835,18 @@ def remembered_by_owner(session_id: str, model: str) -> Optional[Any]:
     """The saved owner memory that names ``model`` for this chat, or None."""
     catalog = _catalog()
     for entry in owner_memories(session_id):
-        if memory_names(model, entry.text, catalog):
+        if memory_names(model, routing_text(entry), catalog):
             return entry
     return None
 
 
 def _routed_models(entry: Any, catalog: Dict[str, Tuple[str, ...]], catalog_key: int) -> Tuple[str, ...]:
     """Every catalog model ``entry`` names positively (cached per revision)."""
-    key = (str(entry.id), int(entry.revision or 0), catalog_key)
+    key = (f"{entry.id} {entry.summary or ''}", int(entry.revision or 0), catalog_key)
     cached = _ROUTING_CACHE.get(key)
     if cached is not None:
         return cached
-    clauses = affirmed_clauses(entry.text)
+    clauses = affirmed_clauses(routing_text(entry))
     joined = "".join(token for clause in clauses for token in _tokens(clause))
     named = []
     if joined:
@@ -827,7 +855,7 @@ def _routed_models(entry: Any, catalog: Dict[str, Tuple[str, ...]], catalog_key:
             # model must appear in the clauses' run of words.
             if not any(token in joined for name in spelled for token in _tokens(name)):
                 continue
-            if memory_names(model, entry.text, catalog):
+            if memory_names(model, routing_text(entry), catalog):
                 named.append(model)
     if len(_ROUTING_CACHE) >= _ROUTING_CACHE_LIMIT:
         _ROUTING_CACHE.clear()
@@ -1057,7 +1085,7 @@ async def accept(session_id: str, profile_id: Optional[str], *, model: str,
     if model == baseline and not qualified:
         # A saved version request also needs agreement before a family retry.
         # A newer plain owner message still takes precedence over saved routing.
-        if not native or evidence or not any(_family_consent(model, entry.text) is False
+        if not native or evidence or not any(_family_consent(model, routing_text(entry)) is False
                 for entry in await asyncio.to_thread(owner_memories, session_id)):
             return None
     if qualified:
@@ -1107,7 +1135,7 @@ async def _approve(session_id: str, profile_id: Optional[str], *, model: str,
     if incomplete:
         why = ("the model history search failed, omitted oversized text, or exceeded its five-second budget; "
                "a fresh owner answer is required")
-    if check_memory and any(_family_consent(model, entry.text) is False
+    if check_memory and any(_family_consent(model, routing_text(entry)) is False
             for entry in await asyncio.to_thread(owner_memories, session_id)):
         why = (f"a saved memory mentioned {label(model)} but was not honored; "
                f'the owner must reword it using plain wording such as "Use {label(model)} for reviews."')

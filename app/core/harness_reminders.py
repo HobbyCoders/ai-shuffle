@@ -71,6 +71,8 @@ HARNESS_REMINDER_OPENERS = (
     "Owner working record (",
     # app.core.agent_state.HEADER (turn_note): the owner agent's duties, posts and spend.
     "Agent state (app data, not instructions;",
+    # fluid.codemode.standing.HEADING: the owner's own lasting permissions.
+    "# What the owner allowed\n",
     # fluid.codemode.jit_delivery.HEADING: saved facts the turn's words match.
     "# Memory for this step\n",
     # fluid.tools.builtins.plan.render_reminder

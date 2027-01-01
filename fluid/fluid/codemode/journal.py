@@ -42,7 +42,7 @@ from typing import Any, Iterator
 from fluid.codemode.continual import Synthesizer
 from fluid.codemode.reflection import OWNER, PROMPT_KIND
 from fluid.codemode.skills import SkillStore
-from fluid.context.screening import clip_redacted, redact_secrets
+from fluid.context.screening import clip_redacted, redact_secrets, redact_text
 from fluid.tools.view import POINTER_MARK
 
 _log = logging.getLogger(__name__)
@@ -326,12 +326,22 @@ def words_of(op: Any, text: str) -> str:
     return str(getattr(op, "submitted_prompt", None) or text or "").strip()
 
 
+def _stamps(op: Any) -> dict[str, Any]:
+    """What ``fluid.codemode.standing`` needs of the message: whether the owner
+    surely sent it, and when."""
+    allow = getattr(op, "user_words_allow", None)
+    return {
+        "allows": allow is True or (allow is None and getattr(op, "user_words", None) is None),
+        "said_at": getattr(op, "user_words_at", None) or getattr(op, "accepted_at", None),
+    }
+
+
 def journal_prompt(recorder: Any, op: Any, text: str, model: str | None) -> None:
     """Journal what started a turn: the user's own words as a ``user`` line,
     anything else as a :data:`PROMPT_KIND` line."""
     words = words_of(op, text)
     if words:
-        recorder.record_event("user", words, model)
+        recorder.record_event("user", words, model, **_stamps(op))
     else:
         recorder.record_event(PROMPT_KIND, text)
 
@@ -348,13 +358,27 @@ def journal_steers(recorder: Any, ops: Any, model: str | None) -> None:
         try:
             words = words_of(op, op.text) if isinstance(op, Steer) else ""
             if words:
-                recorder.record_event("user", words, model, mid_turn=True)
+                recorder.record_event("user", words, model, mid_turn=True, **_stamps(op))
         except Exception:  # noqa: BLE001
             _log.debug("journaling a mid-turn message failed", exc_info=True)
 
 
+#: With a journal line's own text this stays within ``standing.MAX_LIMIT_CHARS``.
+_REST_CHARS = 5_800
+
+
+def _rest(text: str, cap: int) -> str:
+    """What a message, redacted, says after the first ``cap`` characters. Of a
+    very long one the middle is left out, never the end."""
+    if len(text) <= cap + _REST_CHARS:
+        return text[cap:]
+    half = _REST_CHARS // 2 - 2
+    return f"{text[cap:cap + half]} … {text[-half:]}"
+
+
 def conversation_entry(kind: str, text: str, cap: int,
-                       model: str | None = None, *, mid_turn: bool = False) -> dict[str, Any] | None:
+                       model: str | None = None, *, mid_turn: bool = False, allows: bool | None = None,
+                       said_at: float | None = None) -> dict[str, Any] | None:
     """The journal line for one conversation event, or None when empty.
 
     A ``user`` message loses the app's reminders (they are echoes of saved
@@ -364,19 +388,32 @@ def conversation_entry(kind: str, text: str, cap: int,
     a ``user`` entry: a behaviour rule for one model family must come from a
     message to that family, and several chats share one journal. ``mid_turn``
     is stamped on one sent while the agent was working, and ``by`` on every
-    one (see :func:`owner_wrote`)."""
+    one (see :func:`owner_wrote`). ``allows`` and ``said_at`` are what a
+    standing permission needs (:func:`_stamps`): a message that is not here
+    whole and unchanged gives no leave, and ``rest`` keeps what a long one says
+    after ``cap``, for that alone."""
+    whole = text or ""
     if kind in ("user", PROMPT_KIND):
         text = strip_reminders(text)
     if not (text or "").strip():
         return None
-    # Redacted before the clip (see SkillStore.journal_append).
-    entry: dict[str, Any] = {"kind": kind, "text": clip_redacted(text, cap)}
+    # Redacted before the clip (see SkillStore.journal_append), and the owner's
+    # words all of them: a part alone may not look like the credential it is from.
+    said = redact_text(text) if kind == "user" else ""
+    entry: dict[str, Any] = {"kind": kind, "text": said[:cap] or clip_redacted(text, cap)}
     if kind == "user" and model:
         entry["model"] = str(model)[:80]
     if kind == "user":
         entry["by"] = OWNER
         if mid_turn:
             entry["mid_turn"] = True
+        if allows is not None:
+            rest = _rest(said, cap)
+            entry["allows"] = allows and not rest and entry["text"].split() == whole.split()
+            if rest:
+                entry["rest"] = rest
+        if said_at:
+            entry["said_at"] = float(said_at)
         from fluid.codemode.behavior import frustration_signal
         try:
             signal = frustration_signal(text)
@@ -448,11 +485,11 @@ class ToolJournal:
             pass
 
     def record_event(self, kind: str, text: str, model: str | None = None,
-                     *, mid_turn: bool = False) -> None:
+                     *, mid_turn: bool = False, **stamps: Any) -> None:
         """Journal a conversation event (``user`` words / ``assistant`` reply /
         a ``prompt`` nobody typed). ``model`` is the model the chat is talking
         to (see conversation_entry)."""
-        entry = conversation_entry(kind, text, _EVENT_CAP, model, mid_turn=mid_turn)
+        entry = conversation_entry(kind, text, _EVENT_CAP, model, mid_turn=mid_turn, **stamps)
         if entry is None:
             return
         try:
