@@ -59,15 +59,22 @@ def instance(tmp_path):
     _kill(app)
 
 
-def test_a_sigkilled_launcher_is_cleaned_up_after(instance):
+@pytest.mark.parametrize("deleting", [False, True])
+def test_a_sigkilled_launcher_is_cleaned_up_after(instance, deleting):
     launcher, app, status, scratch = instance
     start = guardian.identity(launcher.pid)
     launcher.send_signal(signal.SIGKILL)
     launcher.wait(10)
+    (scratch / "data" / "read-only").mkdir()
+    (scratch / "data" / "read-only" / "file").touch()
+    (scratch / "data" / "read-only").chmod(0o500)
+    if deleting:  # killed in the middle of its own clean-up
+        scratch.rename(guardian.removal_name(scratch))
     done = guardian.watch(status, scratch, launcher.pid, start, poll=0.05)
     _wait_for(lambda: app.poll() is not None)  # the app's group was SIGKILLed
     assert app.returncode == -signal.SIGKILL
-    assert not status.exists() and not scratch.exists()
+    assert not status.exists() and not list(scratch.parent.glob(scratch.name + "*"))
+    assert any("removed owned scratch" in line for line in done)
     assert any("killed app" in line for line in done)
     log = status.with_name("dev.json.guardian.log").read_text()
     assert f"launcher {launcher.pid} died before its teardown" in log

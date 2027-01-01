@@ -893,12 +893,30 @@ and xdist), rather than failing one test and continuing; local-ci retains its
 SystemExit-based unwind. Staged/custom stop handlers are preserved. SIGKILL and host crashes
 cannot run finalizers. Approved workers periodically sweep only private (0700),
 allowlisted, ownership-receipted scratch older than six hours, skipping live
-owners, process cwd/open descriptors, symlinks, checkouts and separate git stores.
+owners, process cwd/open descriptors and symlinks. Repositories and worktrees
+wholly inside such a folder go with it. The folder stays if deleting it would
+damage something outside (a repository in it serves an existing outside worktree,
+also through `core.worktree`), or if it holds a worktree of an existing outside
+repository. Git itself reads each repository's config, one short `git config` call
+per file. The folder also stays if that cannot be told: a separate git store that
+does not say where its working folder is, a config with an include, a config that
+git cannot read or not in a second, or a git file that is not a small regular
+file. Borrowed objects do not count: a shared clone inside goes, and an outside
+clone borrowing from a repository inside (`git clone --shared`) is not detected.
+
+Both the normal clean-up and the sweep first rename the folder to `*.removed` and
+delete the receipt last, so a folder cut off at any point is finished by a later
+sweep. That name, when empty, needs no receipt. Folders without one are otherwise
+never touched. Both refuse a folder with a mount on or below it, or when the
+mounts cannot be read. Directories lacking the owner's rwx bits get them back.
 Set `AI_SHUFFLE_SCRATCH_REAPER=0` to disable this maintenance task.
 
-Sweeps separately bound processes (10,000), descriptors (100,000), tree entries,
-removals and elapsed time. Uninspectable unrelated non-root UIDs cannot enter
-these private trees. The only uninspectable root processes exempted are known
+Sweeps bound processes (10,000), descriptors (100,000) and elapsed time (two
+seconds per pass), not tree size: a large tree is first checked, then deleted,
+over passes ten seconds apart. A round starts every 30 minutes. An entry counts
+as recent by the earlier of its modification and change times. A deletion that
+fails or gets nowhere is logged once with its reason and retried next round.
+Uninspectable unrelated non-root UIDs cannot enter these private trees. The only uninspectable root processes exempted are known
 init ancestors (`tini`, `docker-init`, or PID 1 `init`/`systemd`): they predate the
 scratch, cannot inherit its descriptors/cwd, and are trusted not to open it later.
 Normal app startup makes processes non-dumpable. Readable status and exact
@@ -910,8 +928,9 @@ Whenever the scan exempts an opaque `app.main` or `app.preview_process`, it skip
 all `ai-shuffle-preview-*` trees for that sweep; pytest/CI and other prefixes
 remain eligible. The non-dumpable `docker/container_runtime.py run` supervisor is also
 exempt only when it is an ancestor: it starts/reaps children without opening
-their scratch. Other uninspectable root or same-user processes fail closed,
-logging the disabled sweep once per worker. A process retaining scratch cwd/fds
+their scratch. A single-threaded zombie has already closed its files and cwd, so
+it does not count either. Other uninspectable root or same-user processes fail
+closed, logging each distinct reason at most once a day. A process retaining scratch cwd/fds
 before switching all its UIDs to another user remains a known narrow gap.
 These sweeps do not clean generic `tmp*`, `probe-`, `cdp-`, `ci-` or legacy
 unmarked trees.

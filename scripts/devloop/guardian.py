@@ -22,7 +22,8 @@ then:
   launcher, and PostgreSQL's private socket directory.
 
 After a normal teardown there is nothing left and it exits quietly.
-Standard library only, and it inherits no environment but PATH/LANG.
+Standard library only (``app.core.temp_scratch`` is too), and it inherits no
+environment but PATH/LANG.
 """
 from __future__ import annotations
 
@@ -36,8 +37,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
+
+from app.core.temp_scratch import removal_name, remove_scratch
 
 ROOT = Path(__file__).resolve().parents[2]
 POLL_SECONDS = 0.5
@@ -202,6 +206,8 @@ def _private_socket_dir(value: object) -> Path | None:
 def cleanup(status_path: Path, scratch: Path, launcher_pid: int, launcher_identity: str) -> list[str]:
     """Undo what the dead launcher left behind; returns what was done."""
     done: list[str] = []
+    if not os.path.lexists(scratch):
+        scratch = removal_name(scratch)  # the launcher died while deleting it
     status = _read_owned_json(status_path)
     names_launcher = bool(status) and status.get("pid") == launcher_pid \
         and status.get("pid_identity") == launcher_identity
@@ -239,8 +245,10 @@ def cleanup(status_path: Path, scratch: Path, launcher_pid: int, launcher_identi
             status_path.unlink(missing_ok=True)
             done.append(f"removed stale status {status_path}")
     if owned:
-        shutil.rmtree(scratch, ignore_errors=True)
-        action = "failed to remove owned scratch" if scratch.exists() else "removed owned scratch"
+        with suppress(OSError):
+            remove_scratch(scratch)
+        left = scratch.exists() or removal_name(scratch).exists()
+        action = "failed to remove owned scratch" if left else "removed owned scratch"
         done.append(f"{action} {scratch}")
     return done
 
