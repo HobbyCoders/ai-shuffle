@@ -100,10 +100,10 @@ def test_prompts_describe_how_the_app_really_delivers_requests_and_notes():
     # The guidance follows the request, so the request is above it, never below.
     sent = session_runtime._with_voice_note("user: fix it", {
         "voice_delegation": True, "voice_instructions": voice_prompts.DELEGATION_INSTRUCTIONS})
-    assert sent.index("user: fix it") < sent.index("The message above holds the request")
-    # The labels the voice tells spoken notes from background by.
+    assert sent.index("user: fix it") < sent.index("The request is above this note")
+    # The labels the voice tells spoken notes from background by; a transport may put its own lead before them.
     for prefix, label in ((SPOKEN_NOTE_PREFIX, "Work update to tell now"), (NOTE_PREFIX, "Work update (data")):
-        assert prefix.startswith(label)
+        assert label in prefix
         assert f'"{label}"' in voice_prompts.LIVE_INSTRUCTIONS
 
 

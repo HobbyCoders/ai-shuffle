@@ -721,8 +721,8 @@ CONVERSATION_TOOL = {
     "type": "function", "name": "submit_to_chat",
     "description": "Submit the user's substantive request to this same conversation's agent and selected model. Normal Chat/Code tool and permission ceilings apply. Returns a queued turn; never claim completion before its result.",
     "parameters": {"type": "object", "properties": {"request": {"type": "string", "description": (
-        "What the user asked for, with every name, number and limit they gave and anything it refers to from "
-        "earlier in the call. Only this text is sent, so add nothing they did not say.")}},
+        "The user's request, with the names, numbers and limits they gave. Fill in what it refers to from "
+        "earlier in the call, without inventing details.")}},
                    "required": ["request"], "additionalProperties": False},
 }
 # A held spoken note (a finished job, an approval question) is delivered once
