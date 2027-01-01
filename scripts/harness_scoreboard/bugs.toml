@@ -1,0 +1,203 @@
+# Bugs we really fixed, as benchmark tasks. ``fix`` is the merged commit, whose
+# tests are the hidden tests. ``report`` states the symptom and every behaviour
+# those tests check, and never names the change that fixed it. ``skip`` leaves
+# out a hidden test that only passes with a name the fix itself introduced.
+# Check one with: python -m scripts.harness_scoreboard check-bugs <id>
+
+[[bug]]
+id = "branch-shares-tag-name"
+fix = "1bc91c532dc529d4e52bb3d0d9d93c71a6291680"
+tests = ["tests/core/test_git_status_reads.py"]
+report = """
+`get_current_branch` in the Git service returns the wrong name for a subfolder \
+of a repository when a tag has the same name as the checked-out branch. With a \
+branch `release` and a tag `release`, asking for the repository root returns \
+`release`, but asking for a subfolder returns `heads/release`. It must return \
+`release` in both cases. A detached HEAD and a branch without commits must \
+still return `None`, and reading the root must still not start Git."""
+
+[[bug]]
+id = "project-name-limits"
+fix = "a73bd189623eac299fe8b705f9ea50494023b19c"
+tests = ["tests/api/test_project_name_limits.py", "tests/api/test_project_setup.py"]
+report = """
+Project names are limited to 1-100 characters when a project is created, but \
+`PUT /api/v1/projects/{id}` accepts an empty or longer name, stores it, and then \
+answers 500. From then on `GET /api/v1/projects` answers 500 too, so the whole \
+project list is gone. The update must answer 422 and store nothing. A project \
+that already holds such a name must still be listed and opened with its full \
+stored name, editing only its description must work, and it must be possible to \
+rename it.
+
+Project setup has a related fault: when the chosen name is already taken, a \
+number is added to keep it unique (`Name 2`). For a name at the 100-character \
+limit the result is too long and setup fails after the folder was created. Only \
+as much of the name as needed must be cut off, so that the name and its number \
+together are exactly 100 characters."""
+
+[[bug]]
+id = "revoked-device-sign-out"
+fix = "095c0274deec90f5efc1655997baa672f00ed2fe"
+tests = ["tests/api/test_mobile_hub.py"]
+report = """
+A phone whose account device was revoked is never signed out. When the account \
+hub is asked about a device it answers 403 if the device was revoked and 401 if \
+the worker's own link was revoked. `account_hub.require_active` treats both like \
+an outage: every request fails with 503 and the saved session keeps resolving. \
+It must fail with 401 in both cases, the outage grace period must not apply, and \
+the session token must stop resolving. The stored session itself is left alone: \
+each later use of the token asks the hub again. Real outages (429 and 5xx \
+answers) stay as they are: a recent confirmation still covers for them within \
+the grace period, and without one they fail with 503."""
+
+[[bug]]
+id = "checkpoint-tool-result-order"
+fix = "3e4dc9dd83a3f7b94c6515cb01ffc572f8dcbaef"
+tests = ["tests/core/test_fluid_transcript.py"]
+report = """
+Some chats fail on every turn with "API Error: 400 due to tool use concurrency \
+issues" after their Claude Code transcript is rebuilt from a Fluid compaction \
+checkpoint (`app/core/provider/fluid_transcript.py`). It happens when a user row \
+in the checkpoint holds both tool results and text, for example the text "Tool \
+loaded." beside a result. The API requires a user message to start with the tool \
+results that answer the calls before it, but the rebuilt message starts with the \
+text."""
+
+[[bug]]
+id = "superseded-stream-resent"
+fix = "f3606a30cd5d65e589f0e63c144ffe7eaad2b94e"
+tests = ["tests/core/network/test_stale_incarnation_tail.py"]
+report = """
+Workers sync by exchanging operations. Each operation belongs to an origin \
+device and an incarnation of that device's stream; restoring a device from a \
+backup starts a new, higher incarnation. A peer that already holds a newer \
+incarnation refuses operations from an earlier one for good, so its watermark \
+there never moves, and another worker that still holds the old operations sends \
+them again on every pull and push.
+
+`ops_since` and `exchange_batch` in `app/db/network.py` must leave out an \
+origin's operations when the watermarks passed in show a newer incarnation of \
+that origin. A peer that has not seen the newer incarnation must still get them. \
+Watermarks come from a peer and may hold malformed incarnation keys such as \
+"x", "-3", "02" or "²": those must neither raise nor count as an incarnation."""
+
+[[bug]]
+id = "reminder-scan-stalls"
+fix = "2411b16ddbf30a32f028414289627c2215397b8c"
+tests = ["tests/core/test_harness_reminders.py"]
+report = """
+`strip_harness_reminders` in `app/core/harness_reminders.py` can freeze the \
+server. A message with 200,000 newlines and an unfinished reminder block, or \
+many reminder openings without a matching close, takes so long that event \
+streaming stops for everyone. Such input must be handled in well under a second. \
+The output must stay exactly what it is today for every input, including which \
+blocks count as reminders and how the whitespace around them is treated."""
+
+[[bug]]
+id = "rewind-access-rule"
+fix = "dce03f7b87368f7db52eaffa9991a196b14d6371"
+tests = ["tests/api/test_session_transcript_account_rule.py", "tests/core/network/test_rewind_control.py"]
+skip = ["tests/core/network/test_rewind_control.py::test_access_checked_before_forwarding"]
+report = """
+Rewinding a chat checks access less strictly than reading it. A paired phone \
+that belongs to a member account gets 403 when it reads the owner's chat, but \
+`POST /api/v1/commands/rewind/execute/{session_id}` and the same path with \
+`/legacy` answer 200. Both must follow the rule that reading a transcript \
+follows, for paired devices, administrators and API keys, both on the worker \
+that runs the chat and on one that only mirrors it. A caller without access gets \
+403 with the detail "Access denied to this session", whatever the request asks \
+for, before the request is looked up or passed on to another worker."""
+
+[[bug]]
+id = "timed-out-prompt-stays-open"
+fix = "d1befe0f1513b1c0f2fe3c9529447500b6578fbd"
+tests = ["tests/core/test_model_override.py"]
+report = """
+When nobody answers a permission prompt in time, `PermissionHandler` refuses the \
+call but leaves the stored prompt pending until a later clean-up. The same \
+question can then be asked again beside the old card, and a late Yes on the old \
+card is accepted for a call that was already refused.
+
+Once the wait runs out, the stored prompt must be in state `expired` before the \
+call returns, and the chat's event log must hold one `interaction.expired` event \
+for it with reason `ttl`. A late answer to it then gets the error "Request not \
+found". If an answer is stored at the same moment the wait runs out, the answer \
+counts: the call goes ahead and no expired event is written."""
+
+[[bug]]
+id = "guessed-base-branch"
+fix = "56225c15ddb1271e528e813c56cdd0df9f856c56"
+tests = ["tests/core/test_inject_env_retired.py"]
+report = """
+A chat that works in a Git worktree is told its base branch in the environment \
+section of its prompt. When the app has no record of the base branch, or the \
+record is empty, the chat is told "Base branch: main", which is wrong for many \
+projects. An unknown base branch must stay unknown: the session's runtime facts \
+hold `None` for it and the prompt has no "Base branch" line. A known base branch \
+is shown as before."""
+
+[[bug]]
+id = "unlisted-plugin-miss"
+fix = "d86fc98e80dd10fff7bf89d75c01d19bdacbef4e"
+tests = ["tests/api/test_project_scoped_resources_api.py", "tests/core/test_plugin_implicit.py"]
+report = """
+Installing a plugin that its marketplace does not list fails differently \
+depending on where it is installed. A user-wide install raises \
+`PluginNotInMarketplace` when the marketplace's listing is certain and a plain \
+`ValueError` when it is not (for example after a failed refresh). Installing to a \
+project always raises the plain `ValueError`. Both must follow the same rule. \
+Also, a marketplace that is a local folder which no longer exists cannot prove \
+that a plugin is unlisted, so that case must raise the plain `ValueError`. The \
+message stays the same in every case."""
+
+[[bug]]
+id = "moved-chat-loses-history"
+fix = "9221596952468b4a1847ed636ec83001a9465bae"
+tests = ["tests/core/network/test_rest_mirrored_transcript.py"]
+report = """
+When a chat moves to another worker, the worker it left shows it from a mirror \
+of the new owner's events. Turns from before the move that exist only in the old \
+worker's own transcript store disappear from `GET /api/v1/sessions/{id}` and \
+`GET /api/v1/sessions/{id}/live`.
+
+Both must show the stored messages that are older than the mirror's first \
+message, followed by the mirror's messages. Nothing may appear twice: when the \
+mirror already starts with the store's first prompt, show the mirror alone. \
+Stored messages newer than the start of the mirror are out of date and stay \
+hidden."""
+
+[[bug]]
+id = "empty-checkout-blocks-follow-up"
+fix = "248e333967f7e6ed65ab8ff2ac8c6f5141b54f74"
+tests = ["tests/core/test_pr1040_review_round1.py", "tests/core/test_worker_checkout_cwd_lock_followup.py"]
+report = """
+A worker chat runs in its own Git worktree, which is removed when it was never \
+changed. Sometimes the removal stops part-way: Git no longer lists the worktree, \
+but an empty folder stays at its path and the worker's branch still exists. A \
+later message to that worker then fails with "its dedicated checkout is no \
+longer on its assigned branch", and the check before a turn refuses it as well. \
+In that state the checkout must be restored at the same path, on the worker's \
+own branch. A folder that holds anything must never be replaced."""
+
+[[bug]]
+id = "republished-branch-pr"
+fix = "2d5e34ef66a349d825ba2978b25bc095ff20aa5a"
+tests = ["tests/core/test_session_pr_state.py"]
+skip = ["tests/core/test_session_pr_state.py::test_republished_branch_invalidates_cached_miss"]
+report = """
+The sidebar shows the pull request that belongs to a chat's branch. If the chat \
+rewrites its commits and pushes them under a new branch name, the pull request \
+opened from that new branch is never found, because the two branches share no \
+commit of their own. The chat stays on "Pushed" after the merge.
+
+The reconcile in `app/core/session_pr_state.py` must also find a pull request \
+from a branch in the same repository whose newest commit has exactly the same \
+files as one of the chat branch's own commits. Only the chat's own work counts: \
+content the base already had, commits merged in from the base, and states that a \
+revert brought back to the base's content must never claim someone else's pull \
+request, and GitHub must not be asked about such branches. A pull request from a \
+fork, or one that targets the chat's own branch, is not a match. If several \
+branches match, an open pull request wins over a closed one. It must still be \
+found after the merged result was merged back into the chat's branch. The \
+lookups that exist today stay as they are and run first; this one is only tried \
+when they find nothing."""

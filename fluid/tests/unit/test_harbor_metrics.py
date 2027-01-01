@@ -50,6 +50,7 @@ def adapter(monkeypatch):
             "BaseInstalledAgent": object, "CliFlag": Mock(),
             "with_prompt_template": lambda func: func,
         },
+        "harbor.agents.capabilities": {"AgentCapabilities": Mock()},
         "harbor.agents.agent_auth_resolution": {
             "ModelConnectionSpec": Mock(), "resolve_auth_file": _resolve_auth_file,
         },

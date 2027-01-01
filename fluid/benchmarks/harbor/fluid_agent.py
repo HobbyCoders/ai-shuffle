@@ -61,6 +61,7 @@ from harbor.agents.installed.base import (
     with_prompt_template,
 )
 from harbor.agents.agent_auth_resolution import ModelConnectionSpec, resolve_auth_file
+from harbor.agents.capabilities import AgentCapabilities
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.utils.env import parse_bool_env_value
@@ -142,6 +143,9 @@ class FluidAgent(BaseInstalledAgent):
     # which is exactly the name fluid reads. Harbor 0.25 moved this class and
     # dropped the old ``passthrough`` option; this needs Harbor 0.25 or newer.
     MODEL_CONNECTION = ModelConnectionSpec()
+
+    # Harbor refuses the reasoning_effort kwarg for an agent that does not say so.
+    capabilities = AgentCapabilities(reasoning_effort=True)
 
     CLI_FLAGS = [
         CliFlag("code_mode", cli="--code-mode", type="bool",
