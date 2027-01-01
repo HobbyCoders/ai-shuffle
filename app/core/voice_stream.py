@@ -214,8 +214,9 @@ def _spoken_order(entries) -> list[dict]:
 
 
 def _finished(text: str) -> bool:
-    """``text`` ends a sentence. An "um" after it finishes nothing."""
-    return _SENTENCE_END.search(_TRAILING_NOISE.sub("", text)) is not None
+    """``text`` holds words and ends a sentence. An "um" finishes nothing."""
+    words = _TRAILING_NOISE.sub("", text)
+    return not is_noise(words) and _SENTENCE_END.search(words) is not None
 
 
 def _same_thought(said: list[dict], reply: list[dict], after: dict) -> bool:
