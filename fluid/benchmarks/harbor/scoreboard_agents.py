@@ -7,6 +7,9 @@ that is uneven: Fluid's output includes what its tools printed, so a task about
 call, so its outages look like wrong answers. Here each harness is judged only
 by the last error it reports itself, with the same patterns. An error that is
 the harness's own fault matches none of them and stays a failed task.
+
+Every harness also starts from the same machine: the same system packages, and
+Node from nvm on PATH.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from types import SimpleNamespace
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 from harbor.agents.installed.base import (
     AgentAuthenticationError,
@@ -26,6 +29,7 @@ from harbor.agents.installed.base import (
     NonZeroAgentExitCodeError,
 )
 from harbor.agents.installed.codex import Codex
+from harbor.agents.installed.node_install import nvm_node_install_snippet
 from harbor.agents.installed.pi import Pi
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
@@ -77,8 +81,22 @@ def pi_error(line: str) -> str:
     return str(message.get("errorMessage") or "") if message.get("stopReason") == "error" else ""
 
 
-class ScoreboardCodex(Codex):
-    ERROR_PATTERNS = [*Codex.ERROR_PATTERNS, *_OUTAGES]
+class SameMachine:
+    """The same system packages and Node for every harness.
+
+    Harbor's lists differ per harness, and a model finds what they install.
+    Debian's npm is left out: it is 600 packages and minutes per trial, and on
+    glibc every harness that needs Node gets it from nvm."""
+
+    async def ensure_system_dependencies(self, environment: BaseEnvironment, dependencies: tuple[str, ...]) -> None:
+        wanted = dict.fromkeys((*_SYSTEM_PACKAGES, *dependencies))
+        if await self._get_system_package_manager(environment) != "apk":
+            wanted = [name for name in wanted if name not in ("nodejs", "npm")]
+        await super().ensure_system_dependencies(environment, tuple(wanted))
+
+
+class ScoreboardCodex(SameMachine, Codex):
+    ERROR_PATTERNS: ClassVar[list[ErrorPattern]] = [*Codex.ERROR_PATTERNS, *_OUTAGES]
 
     @override
     def _classify_exec_error(self, command: str, result: Any) -> NonZeroAgentExitCodeError:
@@ -89,8 +107,18 @@ class ScoreboardCodex(Codex):
         return super()._classify_exec_error(command, result)
 
 
-class ScoreboardFluid(FluidAgent):
-    ERROR_PATTERNS = [*FluidAgent.ERROR_PATTERNS, *_OUTAGES]
+class ScoreboardFluid(SameMachine, FluidAgent):
+    ERROR_PATTERNS: ClassVar[list[ErrorPattern]] = [*FluidAgent.ERROR_PATTERNS, *_OUTAGES]
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        await super().install(environment)
+        # Fluid needs no Node, but the other harnesses' shells have one.
+        await self.exec_as_agent(
+            environment,
+            command="if ! [ -f /etc/alpine-release ]; then set -euo pipefail; "
+                    f"{nvm_node_install_snippet()} && "
+                    "printf '\n. \"$HOME/.nvm/nvm.sh\"\n' >> \"$HOME/.local/bin/env\"; fi")
 
     @override
     def _classify_exec_error(self, command: str, result: Any) -> NonZeroAgentExitCodeError:
@@ -99,15 +127,8 @@ class ScoreboardFluid(FluidAgent):
         return super()._classify_exec_error(command, result)
 
 
-class ScoreboardPi(Pi):
-    ERROR_PATTERNS = [*Pi.ERROR_PATTERNS, *_OUTAGES]
-
-    @override
-    async def install(self, environment: BaseEnvironment) -> None:
-        # Harbor installs fewer system packages for Pi than for Codex, and
-        # those pull in a compiler and python3 that a model finds on PATH.
-        await self.ensure_system_dependencies(environment, _SYSTEM_PACKAGES)
-        await super().install(environment)
+class ScoreboardPi(SameMachine, Pi):
+    ERROR_PATTERNS: ClassVar[list[ErrorPattern]] = [*Pi.ERROR_PATTERNS, *_OUTAGES]
 
     @override
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:

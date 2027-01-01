@@ -16,7 +16,7 @@ output = 5.00
 [run]
 seed = 20270101
 concurrent = 4
-# Fluid arms install the same packages as Codex, which is slow on some hosts.
+# Each trial installs its harness from the network, which is slow on some hosts.
 agent_setup_timeout_multiplier = 4
 # Retries cover broken environments and provider outages, never a wrong answer.
 max_retries = 2

@@ -212,6 +212,7 @@ def harbor_agents(monkeypatch):
 def test_harbor_accepts_every_arm(harbor_agents, tmp_path):
     from harbor.agents.factory import AgentFactory
     from harbor.models.job.config import JobConfig
+    from harbor.trial.network_policy import inference_endpoint_host
 
     job = JobConfig.model_validate(bundle.job_config(CONFIG, bundle.pilot_tasks(CONFIG), 1))
     flags = {}
@@ -219,11 +220,39 @@ def test_harbor_accepts_every_arm(harbor_agents, tmp_path):
         AgentFactory.run_preflight(agent)
         built = AgentFactory.create_agent_from_config(agent, logs_dir=tmp_path / arm)
         flags[arm] = built.build_cli_flags()
+        # Without this a task that blocks the internet blocks the model too.
+        assert inference_endpoint_host(built.model_connection.inference_base_url) == "api.openai.com", arm
         dumped = json.loads(agent.model_dump_json())
         assert report._arm_of(dumped, bundle.agent_configs(CONFIG)) == arm
     assert all("medium" in f for f in flags.values()), flags
     assert ("--code-mode" in flags["fluid-tools"], "--code-mode" in flags["fluid-code"]) == (False, True)
     assert not any("--continual" in f for f in flags.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manager, node", [("apt-get", False), ("apk", True)])
+async def test_every_arm_gets_the_same_system_packages(harbor_agents, tmp_path, manager, node):
+    from types import SimpleNamespace
+
+    class Machine:
+        def __init__(self):
+            self.installs = []
+
+        async def exec(self, command, **_):
+            if "printf" in command and "apt-get dnf" in command:
+                return SimpleNamespace(return_code=0, stdout=manager, stderr="")
+            if f"{manager} " in command:
+                self.installs.append(command)
+            return SimpleNamespace(return_code=int(command.startswith("command -v")), stdout="", stderr="")
+
+    got = {}
+    for name, needs in (("Codex", ("curl", "bash", "nodejs", "npm", "ripgrep")), ("Pi", ("curl",)), ("Fluid", ())):
+        agent = getattr(harbor_agents, f"Scoreboard{name}")(logs_dir=tmp_path / name, model_name=CONFIG["model"]["id"])
+        machine = Machine()
+        await agent.ensure_system_dependencies(machine, needs)
+        got[name] = machine.installs
+    assert got["Codex"] and got["Codex"] == got["Pi"] == got["Fluid"]
+    assert ("npm" in got["Codex"][0]) is node
 
 
 @pytest.mark.parametrize("error, outage", [
