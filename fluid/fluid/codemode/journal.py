@@ -307,8 +307,61 @@ class FrictionDetector:
         }
 
 
+#: Journal ``kind`` for the text that started a turn and that the user did not
+#: write: another agent's brief or message, a finished task, a wake, a card the
+#: app composed. Its own kind, never a flag on ``user``: every reader of
+#: ``user`` lines takes them as the user's word, so one that does not know this
+#: kind leaves the line out instead of learning an agent's prompt as the user's.
+PROMPT_KIND = "prompt"
+
+
+def words_of(op: Any, text: str) -> str:
+    """What the user themself wrote in the message ``op`` carries, or "".
+
+    The host's own statement (``op.user_words``) decides. Without one, a turn
+    or steer that came from the user is theirs, ``submitted_prompt`` (what was
+    typed, before a command was expanded) ahead of ``text``."""
+    stated = getattr(op, "user_words", None)
+    if stated is not None:
+        return str(stated).strip()
+    if getattr(op, "automatic", False):
+        return ""
+    if getattr(op, "origin", None) is not None:  # a steer names who speaks
+        return text.strip() if op.origin == "user" else ""
+    if getattr(op, "source", "user") != "user":
+        return ""
+    return str(getattr(op, "submitted_prompt", None) or text or "").strip()
+
+
+def journal_prompt(recorder: Any, op: Any, text: str, model: str | None) -> None:
+    """Journal what started a turn: the user's own words as a ``user`` line,
+    anything else as a :data:`PROMPT_KIND` line."""
+    words = words_of(op, text)
+    if words:
+        recorder.record_event("user", words, model)
+    else:
+        recorder.record_event(PROMPT_KIND, text)
+
+
+def journal_steers(recorder: Any, ops: Any, model: str | None) -> None:
+    """Journal the user's own messages among ``ops``, delivered while a turn
+    ran. They are often the plainest corrections there are ("no, the other
+    file"). Never raises: learning never breaks a turn."""
+    from fluid.events.ops import Steer
+
+    if recorder is None:
+        return
+    for op in ops:
+        try:
+            words = words_of(op, op.text) if isinstance(op, Steer) else ""
+            if words:
+                recorder.record_event("user", words, model, mid_turn=True)
+        except Exception:  # noqa: BLE001
+            _log.debug("journaling a mid-turn message failed", exc_info=True)
+
+
 def conversation_entry(kind: str, text: str, cap: int,
-                       model: str | None = None) -> dict[str, Any] | None:
+                       model: str | None = None, *, mid_turn: bool = False) -> dict[str, Any] | None:
     """The journal line for one conversation event, or None when empty.
 
     A ``user`` message loses the app's reminders (they are echoes of saved
@@ -316,8 +369,9 @@ def conversation_entry(kind: str, text: str, cap: int,
     hit is stamped ``frustration`` so the learner reads the turn as a
     correction. ``model`` (the model the chat was talking to) is stamped on
     a ``user`` entry: a behaviour rule for one model family must come from a
-    message to that family, and several chats share one journal."""
-    if kind == "user":
+    message to that family, and several chats share one journal. ``mid_turn``
+    is stamped on one sent while the agent was working."""
+    if kind in ("user", PROMPT_KIND):
         text = strip_reminders(text)
     if not (text or "").strip():
         return None
@@ -325,6 +379,8 @@ def conversation_entry(kind: str, text: str, cap: int,
     entry: dict[str, Any] = {"kind": kind, "text": clip_redacted(text, cap)}
     if kind == "user" and model:
         entry["model"] = str(model)[:80]
+    if kind == "user" and mid_turn:
+        entry["mid_turn"] = True
     if kind == "user":
         from fluid.codemode.behavior import frustration_signal
         try:
@@ -396,10 +452,12 @@ class ToolJournal:
         except Exception:
             pass
 
-    def record_event(self, kind: str, text: str, model: str | None = None) -> None:
-        """Journal a conversation event (``user`` prompt / ``assistant`` reply).
-        ``model`` is the model the chat is talking to (see conversation_entry)."""
-        entry = conversation_entry(kind, text, _EVENT_CAP, model)
+    def record_event(self, kind: str, text: str, model: str | None = None,
+                     *, mid_turn: bool = False) -> None:
+        """Journal a conversation event (``user`` words / ``assistant`` reply /
+        a ``prompt`` nobody typed). ``model`` is the model the chat is talking
+        to (see conversation_entry)."""
+        entry = conversation_entry(kind, text, _EVENT_CAP, model, mid_turn=mid_turn)
         if entry is None:
             return
         try:

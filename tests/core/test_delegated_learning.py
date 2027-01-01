@@ -196,6 +196,7 @@ class Run:
     async def turn(self, prompt: str) -> list:
         async def collect() -> list:
             seen: list = []
+            self.adapter.set_turn_user_words(prompt)  # as the app states for a typed turn
             await self.adapter.send_query(prompt)
             async for message in self.adapter.receive_events():
                 seen.append(message)

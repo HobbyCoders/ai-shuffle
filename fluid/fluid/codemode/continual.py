@@ -2424,6 +2424,8 @@ class Synthesizer:
                 else " (frustrated)" if kind == "user" and e.get("frustration")
                 else ""
             )
+            if kind == "user" and e.get("mid_turn"):
+                scope_hint += " (while the agent was working)"
             # The model family the chat was talking to (several chats share
             # one journal): a family-specific rule must come from its own.
             label = kind
@@ -2431,6 +2433,8 @@ class Synthesizer:
                 from fluid.codemode.behavior import family_for
                 label = f"user to {family_for(e['model'])}"
             return [f"[{label}]{scope_hint} {str(e.get('text', '')).strip()}"]
+        if kind == "prompt":  # journal.PROMPT_KIND
+            return [f"[not the user] {_clip(str(e.get('text', '')).strip(), OK_TOOL_OUTPUT_CHARS)}"]
         if kind == "tool":
             # JSON-surface call (ToolJournal): one compact line, clipped
             # like a successful cell when it succeeded.
@@ -2522,7 +2526,7 @@ class Synthesizer:
                 if tag[1]:
                     label += f", agent {tag[1]}"
                 lines.append(f"--- {label} ---")
-            if e.get("kind", "cell") not in ("user", "assistant", "remember", "friction", "tool"):
+            if e.get("kind", "cell") not in ("user", "prompt", "assistant", "remember", "friction", "tool"):
                 cell_no += 1
             rendered = "\n".join(self._render_entry(e, cell_no))
             if len(rendered) > clip:

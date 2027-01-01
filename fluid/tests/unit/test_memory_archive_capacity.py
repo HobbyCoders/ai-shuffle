@@ -45,6 +45,32 @@ def test_the_archive_has_no_size_limit(tmp_path, monkeypatch):
     assert "losses" not in store._facts.snapshot()
 
 
+def test_a_full_store_keeps_new_facts_and_learned_rules(tmp_path, monkeypatch):
+    """Ranked by use alone, a full store archived every new fact at the next
+    save and every learned rule first: neither had been counted as used."""
+    from fluid.codemode import behavior
+
+    monkeypatch.setattr(facts, "MAX_AGENT_LIVE", 8)  # so two new facts are spared
+    real = time.time
+    store = SkillStore(tmp_path)
+    monkeypatch.setattr(facts.time, "time", lambda: real() - 30 * memory_health.DAY)
+    used = [store.save_memory(f"Used backend receipt number {i}", durable=True) for i in range(8)]
+    rule = "When naming a branch: use the ticket number."
+    store.save_memory(rule, provenance="user", durable=True, key=behavior.rule_key("all", rule),
+                      when="When working with the owner")
+    monkeypatch.setattr(facts.time, "time", real)
+    monkeypatch.setattr(store._facts._db, "recent_uses", lambda since: {m.id: 5 for m in used})
+    for i in range(4):
+        store.save_memory(f"Fresh frontend finding number {i}", durable=True)
+
+    live = {m.text for m in store.memories()}
+    assert rule in live
+    assert {t for t in live if t.startswith("Fresh")} == {
+        "Fresh frontend finding number 2", "Fresh frontend finding number 3"}
+    # A burst of new facts takes its fixed share and no more.
+    assert sum(t.startswith("Used") for t in live) == 6
+
+
 def test_loss_counters_are_local_not_imported_from_replicas(tmp_path, monkeypatch):
     source = SkillStore(tmp_path / "source")
     fill(source, monkeypatch)

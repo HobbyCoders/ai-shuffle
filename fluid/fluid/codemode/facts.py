@@ -40,7 +40,10 @@ _log = logging.getLogger(__name__)
 #   use: a delivery, a Recall or a save renews it for AGENT_TTL, and one
 #   unused that long retires to the archive, where Recall still finds it.
 #   Past MAX_AGENT_LIVE live facts the least used one (deliveries plus
-#   Recalls in the last VALUE_WINDOW) is archived too. Never a refusal.
+#   Recalls in the last VALUE_WINDOW) is archived too. Never a refusal. The
+#   NEW_FACT_ROOM newest are spared for NEW_FACT_GRACE, so a new fact gets
+#   the time to be used. Behaviour rules share the lifetime, not the limit
+#   (:func:`_in_pool`).
 #
 # ``durable`` stays on the record because older workers still tier by it.
 MAX_EXPLICIT = 512
@@ -50,6 +53,9 @@ EXPLICIT_FULL_MESSAGE = (
     "one first; nothing was saved.")
 AGENT_TTL = 90 * 86400
 VALUE_WINDOW = 60 * 86400
+# How many of the newest agent facts the live limit spares, and for how long.
+NEW_FACT_ROOM = 40
+NEW_FACT_GRACE = 14 * 86400
 # Archived facts are kept this long past their expiry (or retirement), so
 # an expiry can be undone by saving the fact again for a year, and Recall
 # finds them until then. The archive has no size cap.
@@ -531,6 +537,21 @@ def usefulness(entry):
     """Eviction and display rank: last activity plus credit for recalls."""
     activity = max(float(entry.get("updated_at") or 0), float(entry.get("last_recalled_at") or 0))
     return activity + min(int(entry.get("uses") or 0), MAX_USE_CREDIT) * USE_CREDIT
+
+
+def _in_pool(entry):
+    """Whether ``entry`` competes for a place among the MAX_AGENT_LIVE agent
+    facts. A learned behaviour rule does not: every chat it applies to reads
+    it in full, which no delivery or Recall counts, so ranked by use it would
+    always go first. Rules have their own limit (behavior.MAX_LEARNED_RULES)."""
+    return not entry.get("protected") and not _is_rule_key(entry.get("key"))
+
+
+def _created(entry):
+    try:
+        return float(entry.get("created_at") or entry.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def tier(entry):
@@ -1022,8 +1043,8 @@ class FactStore:
                     if len(set(old.get("alternatives", []) + [old["text"]])) == 1:
                         old.pop("conflicted", None)
                         old.pop("alternatives", None)
-                    room = old.get("protected") or sum(
-                        not e.get("protected") for e in doc["entries"]) < MAX_AGENT_LIVE
+                    room = old.get("protected") or _is_rule_key(old.get("key")) or sum(
+                        _in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE
                     if (old.get("retired_reason") == "superseded" and room
                             and (old.get("protected") or old.get("expires_at", now + 1) > now)):
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
@@ -1076,12 +1097,21 @@ class FactStore:
         # Past MAX_AGENT_LIVE agent facts the least used ones (deliveries
         # plus Recalls in the last VALUE_WINDOW, then recency) move to the
         # archive. Nothing is dropped for room; user-saved facts are never
-        # moved (a full owner tier refuses the next save instead).
+        # moved (a full owner tier refuses the next save instead), and nor
+        # are behaviour rules (_in_pool). The NEW_FACT_ROOM newest facts
+        # still inside NEW_FACT_GRACE go last: in a full store every new fact
+        # has no uses yet, so ranking by use alone archived each one at the
+        # next save, before a chat could use it. The room is a fixed share,
+        # so a burst of new facts never pushes out the ones in use.
         live = doc["entries"]
-        pool = [e for e in live if not retained(e)]
+        pool = [e for e in live if _in_pool(e)]
         if len(pool) > MAX_AGENT_LIVE:
             value = self._db.recent_uses(now - VALUE_WINDOW)
-            ranked = sorted(pool, key=lambda e: (e.get("id") == keep, value.get(e.get("id"), 0),
+            fresh = sorted((e for e in pool if _created(e) > now - NEW_FACT_GRACE),
+                           key=lambda e: (_created(e), str(e.get("id"))), reverse=True)
+            new = {id(e) for e in fresh[:min(NEW_FACT_ROOM, MAX_AGENT_LIVE // 4)]}
+            ranked = sorted(pool, key=lambda e: (e.get("id") == keep, id(e) in new,
+                                                 value.get(e.get("id"), 0),
                                                  usefulness(e), str(e.get("id"))))
             gone = {id(e) for e in ranked[:len(pool) - MAX_AGENT_LIVE]}
             doc["entries"] = [e for e in live if id(e) not in gone]

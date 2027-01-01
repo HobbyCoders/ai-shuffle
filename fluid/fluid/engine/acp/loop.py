@@ -641,7 +641,7 @@ class AcpLoop:
             self._interrupted.clear()
             self._turn_task = asyncio.create_task(self._run_turn(op))
         elif isinstance(op, Steer):
-            await self._steer(op.text, op.id, op.origin)
+            await self._steer(op.text, op.id, op.origin, op=op)
         elif isinstance(op, AgentMessage):
             # Another agent's words, as every other engine hands them over:
             # defanged, in the peer marker with its sender and provenance.
@@ -1521,7 +1521,7 @@ class AcpLoop:
                                              requested_model=self.model or "", served_model=instead,
                                              provider=self.provider, rerouted=True, reason="not_offered"))
             if not isinstance(op, Resume):  # a retry's prompt is journaled already
-                self._journal_event("user", content)
+                self._journal_prompt(op, content)
             await self._drive(sid, turn_id, user_node, content)
         except asyncio.CancelledError:
             raise
@@ -1679,14 +1679,25 @@ class AcpLoop:
         if mapper is not None:
             mapper.stalled = (phrase, name)
 
+    def _journal_prompt(self, op: Any, blocks: Sequence[Any]) -> None:
+        """Hand what started the turn to the learner journal. Never raises:
+        learning never breaks a turn."""
+        if self._journal is None:
+            return
+        from fluid.codemode.journal import journal_prompt
+
+        try:
+            self._journal.begin_turn()
+            text = " ".join(b.text for b in blocks if isinstance(b, Text)).strip()
+            journal_prompt(self._journal, op, text, self.model or self._current_config("model"))
+        except Exception:  # noqa: BLE001
+            logger.debug("ACP journal prompt record failed", exc_info=True)
+
     def _journal_event(self, kind: str, blocks: Sequence[Any]) -> None:
-        """Hand one turn's user text or reply to the learner journal. Never
-        raises: learning never breaks a turn."""
+        """Hand one turn's reply to the learner journal. Never raises."""
         if self._journal is None:
             return
         try:
-            if kind == "user":
-                self._journal.begin_turn()
             text = " ".join(b.text for b in blocks if isinstance(b, Text)).strip()
             self._journal.record_event(kind, text, self.model or self._current_config("model"))
         except Exception:  # noqa: BLE001
@@ -1714,7 +1725,8 @@ class AcpLoop:
                 cost = float(value)
         return usage, cost
 
-    async def _steer(self, text: str, steer_id: str | None, origin: str, *, sender: str | None = None) -> None:
+    async def _steer(self, text: str, steer_id: str | None, origin: str, *, sender: str | None = None,
+                     op: Steer | None = None) -> None:
         """Send ``text`` into the running turn as a further prompt.
 
         The user's own steer goes as their plain words: here it is a prompt of
@@ -1804,6 +1816,10 @@ class AcpLoop:
             # Taken after the turn closed (no place left in it): no receipt,
             # and nothing of it stays in the turn as delivered.
             if self._mapper is mapper and self._steering_open:
+                if op is not None:
+                    from fluid.codemode.journal import journal_steers
+
+                    journal_steers(self._journal, [op], self.model or self._current_config("model"))
                 await self._emit(SteerDelivered(session_id=self.session_id, turn_id=mapper.turn_id,
                                                 steers=[receipt]))
             elif placed is not None:

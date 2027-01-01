@@ -66,6 +66,37 @@ async def test_engine_journals_the_user_prompt_without_reminders(tmp_path, promp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("turn, line", [
+    ({"user_words": "rename it"}, ("user", "rename it")),         # the host names the user's part
+    ({"user_words": ""}, ("prompt", "whole prompt")),             # an agent's brief, a finished task
+    ({"source": "unpark"}, ("prompt", "whole prompt")),           # no statement: the source decides
+    ({"automatic": True}, ("prompt", "whole prompt")),
+    ({}, ("user", "whole prompt")),                               # a bare engine's user turn
+])
+async def test_only_the_users_own_words_are_journaled_as_theirs(tmp_path, turn, line) -> None:
+    loop = _loop(tmp_path)
+    await loop.submit(UserTurn(content="whole prompt", **turn))
+    await loop.wait_turn()
+    entries = [(e["kind"], e["text"]) for e in SkillStore(tmp_path).journal_entries()]
+    assert entries == [line, ("assistant", "ok")]
+
+
+def test_a_message_folded_into_a_running_turn_is_journaled_once(tmp_path) -> None:
+    from fluid.events.ops import AgentMessage, Steer
+
+    loop = _loop(tmp_path)
+    loop._pending_steers = [
+        Steer(text="no, the other file"),
+        Steer(text="a task finished", origin="system"),
+        AgentMessage(sender="peer", text="I prefer tabs"),
+    ]
+    loop._take_steers()
+    loop._take_steers()
+    [entry] = SkillStore(tmp_path).journal_entries()
+    assert (entry["kind"], entry["text"], entry["mid_turn"]) == ("user", "no, the other file", True)
+
+
+@pytest.mark.asyncio
 async def test_cli_host_scratch_reminder_reaches_model_but_not_journal(tmp_path):
     from fluid.cli.host import CliHost
     from fluid.config.model import HarnessConfig

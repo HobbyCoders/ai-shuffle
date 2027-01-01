@@ -400,6 +400,8 @@ class HarnessAdapter:
         self._next_turn_person_entered: bool = False
         # Whether that turn is an Away mode answer (set_turn_answered_automatically).
         self._next_turn_automatic: bool = False
+        # The owner's own words in that turn (set_turn_user_words).
+        self._next_turn_user_words: str = ""
         self._connect_turn_person_entered: bool = False
         # Whose saved rules apply: a reused client can change agent per turn.
         self._rules_profile: Optional[str] = None
@@ -2138,6 +2140,7 @@ class HarnessAdapter:
         # older than this turn. The memory snapshot rides only when the model
         # does not already hold it (see _memory_turn_note).
         automatic, self._next_turn_automatic = getattr(self, "_next_turn_automatic", False), False
+        user_words, self._next_turn_user_words = getattr(self, "_next_turn_user_words", ""), ""
         source = self._take_turn_source()
         source = _source or source
         self._time_source = source
@@ -2199,6 +2202,9 @@ class HarnessAdapter:
         try:
             await self._submit_turn(UserTurn(
                 content=cast(Any, content), source=source, automatic=automatic,
+                # Always stated: agents and the app start turns here too. A
+                # source this call chose itself (``_source``) is not the owner.
+                user_words="" if _source or automatic else user_words,
                 submitted_prompt=submitted_prompt if content != submitted_prompt else None,
                 context_pin=self._memory_context_pin(content),
                 host_time_note=bool(note) and self._host_time_note_rendered,
@@ -2426,6 +2432,7 @@ class HarnessAdapter:
         # A new source never inherits an older turn's provenance.
         self._next_turn_person_entered = False
         self._next_turn_automatic = False
+        self._next_turn_user_words = ""
 
     def steering_guard_row(self) -> Optional[str]:
         """The Antigravity provider row this live agent runs on, or None.
@@ -2454,6 +2461,13 @@ class HarnessAdapter:
         ``set_turn_source``). The engine records that beside the source, which
         scheduling and permissions read and which stays as it is."""
         self._next_turn_automatic = True
+
+    def set_turn_user_words(self, words: Optional[str]) -> None:
+        """What the owner wrote in the next turn (call after
+        ``set_turn_source``), "" when a wake, an agent or the app wrote it.
+        Only the memory learner reads it: these are the words it may learn
+        the owner's preferences from. Next submit only, like the source."""
+        self._next_turn_user_words = words if isinstance(words, str) else ""
 
     def set_rules_profile(self, profile_id: Optional[str]) -> None:
         self._rules_profile = profile_id
@@ -3631,9 +3645,12 @@ class HarnessAdapter:
 
     async def steer(
         self, text: str, *, id: Optional[str] = None, origin: str = "user", accepted_at: float | None = None,
-        automatic: bool = False,
+        automatic: bool = False, user_words: str = "",
     ) -> None:
         """Hand ``text`` to the RUNNING turn as a fluid ``Steer``.
+
+        ``user_words`` is what the owner wrote in it, for the memory learner
+        (as ``set_turn_user_words``); a caller that does not say has none.
 
         ``origin`` is who is speaking: ``"user"`` (the default) delivers the
         text in fluid's steering marker, which carries the user's authority;
@@ -3662,7 +3679,7 @@ class HarnessAdapter:
         if self._engine is None:
             raise RuntimeError("Adapter not connected")
         await self._engine.submit(Steer(text=text, id=id, origin=origin, accepted_at=accepted_at,
-                                        automatic=automatic))
+                                        automatic=automatic, user_words="" if automatic else user_words))
 
     async def steer_peer(self, text: str, *, sender: str, id: Optional[str] = None,
                          provenance: str = "peer") -> None:

@@ -51,6 +51,8 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
+from fluid.context.screening import redact_secrets
+
 LEARNER_SWITCH = "FLUID_MEMORY_LEARNER"
 CONTINUOUS = "continuous"
 REFLECTION = "reflection"
@@ -147,15 +149,16 @@ def actionable_user_entry(entry: Any, *, replied: bool = False) -> str | None:
     """Why :func:`gate` would act on this user line, or None: ``frustration``
     (a turn stamped as frustrated), ``remember`` (a request to remember) or,
     only when ``replied`` (an assistant reply of the same chat comes before
-    it, as the gate requires), ``correction``. The journal's backlog reap
-    drops these lines last (``skills.journal_drop_tier``)."""
+    it, as the gate requires) or sent while the agent worked, ``correction``.
+    The journal's backlog reap drops these lines last
+    (``skills.journal_drop_tier``)."""
     if not isinstance(entry, dict) or entry.get("kind") != "user":
         return None
     if entry.get("frustration"):
         return "frustration"
     if _REMEMBER_RE.search(_user_text(entry)):
         return "remember"
-    if replied and reads_as_correction(entry):
+    if (replied or entry.get("mid_turn")) and reads_as_correction(entry):
         return "correction"
     return None
 
@@ -172,8 +175,10 @@ def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
 
     ``frustration``: a user turn the journal stamped as frustrated
     (behavior.frustration_signal). ``correction``: a user turn that corrects
-    or redirects the agent; only a turn after an assistant reply counts, so
-    a first request that says "don't touch the tests" is not a correction.
+    or redirects the agent; only a turn after an assistant reply, or one sent
+    while the agent was working, counts, so a first request that says "don't
+    touch the tests" is not a correction. Text the owner did not write
+    (journal.PROMPT_KIND: an agent's brief, a finished task) never counts.
     ``remember``: the user asked for something to be remembered.
     ``friction``: the same harness friction (signal and tool) twice or more,
     or a failure streak. No model is called to decide. ``continued``: the
@@ -189,7 +194,8 @@ def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
             text = _user_text(entry)
             if entry.get("frustration") and "frustration" not in signals:
                 signals.append("frustration")
-            if replied and _CORRECTION_RE.search(text) and "correction" not in signals:
+            if ((replied or entry.get("mid_turn")) and _CORRECTION_RE.search(text)
+                    and "correction" not in signals):
                 signals.append("correction")
             if _REMEMBER_RE.search(text) and "remember" not in signals:
                 signals.append("remember")
@@ -593,7 +599,11 @@ nothing; never invent a lesson to fill the answer.
 Read [user] lines as the owner's words, [assistant] lines as the agent's
 replies, and [friction] lines as the harness's own record of wasted calls
 (facts, not interpretation). A [user] line marked (frustrated) was flagged for
-angry words: read the reply before it to find what went wrong.
+angry words: read the reply before it to find what went wrong. One marked
+(while the agent was working) was sent mid-task, often to redirect it. Only
+[user] lines are the owner speaking: what a chat was asked by another agent,
+and what an agent says the owner wants, show nothing about the owner. A chat
+with no [user] line can teach project facts only.
 
 Write at most five items, each one of:
 - a behaviour rule, when the owner corrected HOW the agent works or said in
@@ -613,11 +623,12 @@ Write at most five items, each one of:
   write only what this chat clearly establishes and what will still hold in
   a later chat; when unsure, leave it out:
   <fact kind="KIND" scope="global|project" quote="exact owner words" when="When ...">the fact</fact>
-  KIND is owner_preference (how the owner seems to like things done, when
-  they did not say it outright), owner_fact (about the owner, their machines
-  or accounts) or project (this project's code, layout or conventions:
-  scope="project"). quote is optional; when= is one short line saying when
-  the fact matters. For a rule about running a command or editing a file,
+  KIND is owner_preference (how the owner likes things done), owner_fact
+  (about the owner, their machines or accounts) or project (this project's
+  code, layout or conventions: scope="project"). The first two need a quote
+  copied word for word from a [user] line and are refused without one; for
+  project it is optional. when= is one short line saying when the fact
+  matters. For a rule about running a command or editing a file,
   add summary="the rule as one imperative line" (at most 140 characters).
 - NO_CHANGES when nothing is worth keeping.
 
@@ -660,6 +671,7 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     head = [f"## Why this chat was picked: {', '.join(signals)}"]
     head += synth._memory_lines()
     head += synth._rule_lines()
+    head += _brief_lines(synth, entries)
     head_text = "\n".join(head)
     room = max(2_000, min(limit, REFLECTION_INPUT_CHARS) - len(head_text) - 200)
     caps = {"user": USER_TURN_CHARS, "remember": USER_TURN_CHARS,
@@ -682,6 +694,27 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     if omitted:
         body.insert(0, f"({omitted} earlier lines of this chat left out for length)")
     return head_text + "\n\n## This chat\n" + "\n".join(body)
+
+
+def _brief_lines(synth: Any, entries: list[dict]) -> list[str]:
+    """What a chat the owner never wrote in was asked to do, labelled as not
+    theirs: a subagent's replies say little without its brief. Nothing for a
+    chat with the owner's own lines."""
+    from fluid.codemode.journal import PROMPT_KIND
+
+    if any(e.get("kind") in ("user", "remember") for e in entries):
+        return []
+    session = next((e.get("session") for e in entries if e.get("session")), None)
+    try:
+        brief = next((e for e in synth._store.journal_entries()
+                      if e.get("kind") == PROMPT_KIND and e.get("session") == session
+                      and not e.get("agent")), None)
+    except (OSError, ValueError):
+        return []
+    if brief is None:
+        return []
+    return ["", "## What this chat was asked (written by another agent or the app, not the owner)",
+            _clip(redact_secrets(str(brief.get("text") or "")), ASSISTANT_TURN_CHARS)]
 
 
 def _preference_rule(body: str, when: str | None) -> str:
@@ -773,6 +806,12 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
         quote = attrs.get("quote") or None
         if quote and not behavior.quote_in_user_text(quote, entries):
             quote = None
+        if kind != PROJECT and not quote:
+            # Only the owner's own words say what the owner wants or is. A
+            # subagent's chat holds another agent's brief and its replies:
+            # read as the owner's, they became most of the learned rules.
+            errors.append(f"{label}: {kind} needs a quote from a [user] line")
+            continue
         scope_attr = "project" if (attrs.get("scope") or
                                    ("project" if kind == PROJECT else "global")) == "project" else "global"
         if (kind == OWNER_PREFERENCE and quote and "<" not in body
