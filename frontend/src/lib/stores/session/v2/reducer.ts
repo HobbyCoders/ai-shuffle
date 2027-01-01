@@ -1462,6 +1462,21 @@ function appendAgentDeliveries(
 	return next;
 }
 
+/** Mark the reply a hidden app note follows. What the agent answers to the note
+ *  must not fold that reply away (work-log's `terminalProse`), and with no row
+ *  for the note nothing else tells the two apart. */
+function keepReplyBeforeNote(messages: ChatMessage[]): ChatMessage[] {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message.role === 'user' || message.metadata?.task_wake || message.metadata?.before_app_note) break;
+		if (message.role !== 'assistant' || message.type !== 'text' || !message.content?.trim()) continue;
+		const next = [...messages];
+		next[i] = { ...message, metadata: { ...message.metadata, before_app_note: true } };
+		return next;
+	}
+	return messages;
+}
+
 /** Parse one `<task-notification>` block into `systemData` for a system card. */
 function parseTaskNotification(block: string): Record<string, unknown> {
 	const usage: Record<string, number | string> = {};
@@ -2038,6 +2053,12 @@ function reduceInternal(
 			// below it, not more of the row above.
 			if (event.ends_reply === true) state = closeOpen(state);
 			const content = str(event.content);
+
+			// The app's own note to the agent (a check-in on long background work),
+			// which the server blanked (transcript_replay._wire): no row at all.
+			if (event.reminder_only === true) {
+				return { ...state, messages: keepReplyBeforeNote(state.messages), pendingPumpAck: null, pumpAckBuffer: '' };
+			}
 
 			// Background-task wake turns persist their synthesized prompt as a
 			// message.user event whose body is one or more <task-notification>

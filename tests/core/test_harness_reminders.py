@@ -390,6 +390,19 @@ def test_event_feed_wire_strips_backfilled_user_rows():
     assert _wire(other)["content"] == MEMORY
 
 
+@pytest.mark.parametrize("source,content,hidden", [
+    ("unpark", MEMORY, True),
+    ("unpark", _note(MEMORY), False),
+    # What a person sent stays a message, whatever it holds.
+    ("user", MEMORY, False), ("queue", MEMORY, False), (None, MEMORY, False),
+])
+def test_only_an_app_note_with_nothing_else_is_no_message(source, content, hidden):
+    from app.api.events import _wire
+
+    payload = {"content": content, **({"source": source} if source else {})}
+    assert _wire({"event_type": "message.user", "seq": 1, "payload": payload}).get("reminder_only", False) is hidden
+
+
 def test_share_safe_jsonl_export_strips_user_messages():
     from app.core.export_redaction import redact_export_jsonl
 

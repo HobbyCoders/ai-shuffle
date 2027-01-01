@@ -942,6 +942,49 @@ describe('work folds from wire events', () => {
 		expect(log.folded.map((entry) => entry.message)).toContain(wake);
 	});
 
+	// The app checks in on a chat that waits long for background work. Its note
+	// is for the agent: no row, and the reply it follows does not fold away.
+	it('shows no row for a check-in and keeps the replies either side of it', () => {
+		let state = initialState();
+		let seq = 0;
+		const apply = (type: string, fields: Record<string, unknown> = {}) => {
+			state = reduce(state, {
+				type, id: `check-in-${++seq}`, seq, session_id: 'check-in-test', turn_id: 'turn-1',
+				created_at: '2026-10-30T10:00:00Z', ...fields
+			} as WireEvent);
+			return buildDisplayItems(state.messages, {
+				isStreaming: state.isStreaming,
+				latestTurnUnsettled: state.isStreaming || Boolean(state.liveTurnId),
+				groupingEnabled: true
+			});
+		};
+		const checkIn = () => {
+			apply('turn.completed');
+			apply('turn.parked');
+			apply('turn.started', { continued: true });
+			apply('message.user', { content: '', source: 'unpark', reminder_only: true });
+		};
+		apply('turn.started');
+		apply('message.user', { content: 'Run the build', source: 'user' });
+		apply('assistant.text_delta', { text: 'Found two bugs. The build is running.' });
+		apply('tool.use', { tool_use_id: 'bash-1', name: 'Bash', input: { command: 'make' } });
+		apply('tool.result', { tool_use_id: 'bash-1', content_preview: 'started', is_error: false });
+		checkIn();
+		apply('tool.use', { tool_use_id: 'read-1', name: 'Read', input: { file_path: 'build.log' } });
+		apply('tool.result', { tool_use_id: 'read-1', content_preview: 'ok', is_error: false });
+		apply('assistant.text_delta', { text: 'Still building.' });
+		checkIn();
+		const live = apply('assistant.text_delta', { text: 'Nearly done.' });
+		const settled = apply('turn.completed');
+
+		const shown = ['Run the build', 'Found two bugs. The build is running.', 'Still building.', 'Nearly done.'];
+		expect(state.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['Run the build']);
+		for (const items of [live, settled]) {
+			const visible = collapsedVisibleMessages(items);
+			expect(visible.filter((m) => m.type !== 'tool_use').map((m) => m.content)).toEqual(shown);
+		}
+	});
+
 	// A long chat opens on its newest turns: the prompt its wakes belong to can
 	// be older than the first loaded row, and every tool then stood on its own.
 	it('folds the work after a wake whose own prompt is not loaded', () => {

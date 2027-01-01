@@ -330,6 +330,9 @@ def _wire(row: Dict[str, Any]) -> Dict[str, Any]:
         content = strip_harness_reminders(payload["content"])
         if content is not payload["content"]:
             payload = {**payload, "content": content}
+            if not content and payload.get("source") not in (None, "user", "queue"):
+                # The app's own note to the agent and nothing else: no message to show.
+                payload["reminder_only"] = True
     created_at = row.get("created_at")
     if hasattr(created_at, "isoformat"):
         created_at = created_at.isoformat()

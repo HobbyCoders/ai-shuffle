@@ -889,6 +889,10 @@ def _describe_rows(session_id: str, rows: list) -> Dict[str, str]:
     return described
 
 
+# First words of the check-in; harness_reminders hides it from client reads.
+CHECK_IN_OPENER = "This chat has waited "
+
+
 async def _check_in(
     session_id: str, commands: list, working: list, quiet: list, parked_seconds: int,
 ) -> bool:
@@ -934,7 +938,7 @@ async def _check_in(
         return "\n".join(lines)
 
     parts = [
-        f"This chat has waited {max(1, parked_seconds // 60)} minutes for background work that is "
+        f"{CHECK_IN_OPENER}{max(1, parked_seconds // 60)} minutes for background work that is "
         "STILL RUNNING. Nothing was stopped, and you are still woken when it ends."
     ]
     if quiet:

@@ -67,6 +67,9 @@ HARNESS_REMINDER_OPENERS = (
     "The owner declined this request:",
     # app.core.turn_scheduler.RESTART_STOP_HEADER
     "The app restarted and stopped these background tasks before they finished.",
+    # app.core.startup_reconcile.CHECK_IN_OPENER: the whole prompt of the turn that
+    # tells a parked chat its background work is still running.
+    "This chat has waited ",
     # app.core.working_record.HEADER (turn_note): every live chat's title.
     "Owner working record (",
     # app.core.agent_state.HEADER (turn_note): the owner agent's duties, posts and spend.
