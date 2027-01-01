@@ -298,9 +298,9 @@ async def test_revoked_device_closes_stream_and_refuses_new_input(peers):
     assert peers[0].count == 1
     await relay.revoke_device(DEVICE.key_id)
     assert peers[0].count == 0  # Closed by the revocation, not by the next check.
-    with pytest.raises(service.TerminalError):
-        await terminal.write(b"not delivered")
     await asyncio.wait_for(terminal.task, 5)
     assert terminal.state == service.STATE_EXITED and not relay._owners
+    with pytest.raises(service.TerminalError):
+        await terminal.write(b"not delivered")
     await peers[0].shutdown()
     await source.shutdown()

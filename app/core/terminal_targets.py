@@ -5,6 +5,8 @@ import asyncio
 import base64
 import logging
 
+import httpx
+
 from app.core import terminals as service
 from app.core.terminals import TerminalError
 from app.db.async_database import run_sync
@@ -13,6 +15,11 @@ from app.network import control, runners, terminal_relay, transport
 logger = logging.getLogger(__name__)
 PROBE_TIMEOUT_SECONDS = 3
 PROBE_CONNECT_SECONDS = 1
+# Typed input that may wait for the peer to answer the write before it.
+INPUT_MAX_PENDING_BYTES = 256 * 1024
+# Keep the connection through a pause in typing: opening one costs several
+# times the round trip of a key. Below the idle limit of common proxies (75 s).
+RELAY_KEEPALIVE_SECONDS = 60
 
 
 async def _peer_probe(worker_id):
@@ -118,6 +125,13 @@ class StreamTerminal(service.Terminal):
 
 
 class PeerTerminal(StreamTerminal):
+    """A shell on another worker.
+
+    Every relay call crosses the network, so nothing the owner does waits for
+    one: keys typed during a round trip go together in the next write, a resize
+    does not wait for the output poll, and one client keeps its connections.
+    """
+
     async def start(self, target, request, options):
         self.target = {"kind": "worker", "worker_id": target.worker_id}
         try:
@@ -125,11 +139,17 @@ class PeerTerminal(StreamTerminal):
         except PermissionError as exc:
             raise TerminalError("too_many_terminals", str(exc), 429) from None
         self.pending_size = None
+        self._pending_input = bytearray()
+        self._send_lock = asyncio.Lock()
+        self._sender = None
         self._peer_closed = False
+        self._client = httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(
+            keepalive_expiry=RELAY_KEEPALIVE_SECONDS))
         try:
             info = (await self.call("open", options=options, proof=target.proof.model_dump() if target.proof else None))["terminal"]
         except BaseException as exc:
             terminal_relay.forget(self.lease)
+            await self._client.aclose()
             logger.info("peer terminal open refused worker=%s code=%s by=%s", target.worker_id,
                         getattr(exc, "code", type(exc).__name__), self.created_by)
             raise
@@ -142,12 +162,15 @@ class PeerTerminal(StreamTerminal):
         self.task.add_done_callback(lambda _: terminal_relay.forget(self.lease))
 
     async def paste(self, text):
-        return (await self.call("paste", text=text))["mode"]
+        async with self._send_lock:  # After what was typed before it, before what is typed next.
+            await self._send_pending()
+            return (await self.call("paste", text=text))["mode"]
 
     async def call(self, op, **body):
         try:
             result = await control.call(self.target["worker_id"], "terminal",
-                                        {"lease": self.lease, "op": op, **body}, timeout=15, secure=True)
+                                        {"lease": self.lease, "op": op, **body}, timeout=15, secure=True,
+                                        client=self._client)
         except Exception as exc:
             raise TerminalError("peer_unavailable", "The terminal worker is unavailable or owner access expired.", 503) from exc
         if "error" in result:
@@ -161,16 +184,14 @@ class PeerTerminal(StreamTerminal):
     async def pump(self):
         try:
             while True:
-                if self.pending_size:
-                    cols, rows = self.pending_size
-                    self.pending_size = None
-                    await self.call("resize", cols=cols, rows=rows)
                 reply = await self.call("read")
                 data = base64.b64decode(reply["data"], validate=True)
                 if data:
                     self._on_output(data)
                 state = reply["terminal"]
-                self.busy = state["busy"]
+                if state["busy"] != self.busy:
+                    self.busy = state["busy"]
+                    self.broadcast_state()
                 if state["state"] == service.STATE_EXITED:
                     self._on_exit(state["exit_code"] or 0)
                     return
@@ -183,6 +204,8 @@ class PeerTerminal(StreamTerminal):
         if self._peer_closed:
             return
         self._peer_closed = True
+        if self._sender:
+            self._sender.cancel()
         logger.info("peer terminal closed worker=%s terminal=%s", self.target["worker_id"], self.id)
         try:
             # Revocation only reduces access, so it remains valid if the owner
@@ -192,6 +215,7 @@ class PeerTerminal(StreamTerminal):
             pass  # The recipient's lease deadline kills an unreachable PTY.
         finally:
             terminal_relay.forget(self.lease)
+            await self._client.aclose()
 
     async def kill(self):
         try:
@@ -202,12 +226,44 @@ class PeerTerminal(StreamTerminal):
     async def write(self, data):
         if self.state == service.STATE_EXITED:
             raise TerminalError("terminal_exited", "This terminal has exited.", 409)
-        await self.call("write", data=base64.b64encode(data).decode("ascii"))
+        if len(self._pending_input) + len(data) > INPUT_MAX_PENDING_BYTES:
+            raise TerminalError("terminal_unresponsive", "The terminal isn't reading input right now. Try again in a moment.", 409)
+        self._pending_input += data
+        self._send_soon()
+
+    def _send_soon(self):
+        if not self._peer_closed and (self._sender is None or self._sender.done()):
+            self._sender = asyncio.create_task(self._send())
+
+    async def _send(self):
+        async with self._send_lock:
+            try:
+                await self._send_pending()
+            except TerminalError as exc:
+                for viewer in list(self.viewers):
+                    viewer.push_state({"type": "error", "code": exc.code, "message": exc.message})
+
+    async def _send_pending(self):
+        """Send the waiting size and input, one call at a time so order holds."""
+        try:
+            while self.pending_size or self._pending_input:
+                if self.pending_size:
+                    (cols, rows), self.pending_size = self.pending_size, None
+                    await self.call("resize", cols=cols, rows=rows)
+                if self._pending_input:
+                    data = base64.b64encode(self._pending_input).decode("ascii")
+                    self._pending_input.clear()
+                    await self.call("write", data=data)
+        except TerminalError:
+            # The rest of a command whose start may be lost must not run.
+            self._pending_input.clear()
+            raise
 
     def resize(self, cols, rows):
         self.cols = service._clamp(cols, service.COLS_RANGE, self.cols)
         self.rows = service._clamp(rows, service.ROWS_RANGE, self.rows)
         self.pending_size = (self.cols, self.rows)
+        self._send_soon()
 
 
 class SSHTerminal(StreamTerminal):

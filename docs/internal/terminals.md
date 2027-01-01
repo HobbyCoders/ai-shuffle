@@ -728,6 +728,14 @@ All transport calls require `secure=True`; both inbound actions require the
 trusted HTTPS context. Plain HTTP and currently unsupported sealed-LAN control
 routes are refused rather than used as fallback.
 
+Input never waits for the network: keys typed while a write is on its way travel
+together in the next one, in order, with at most 256 KiB waiting. A write that
+fails is reported on the socket (`peer_unavailable`) and drops what waited behind
+it, so the tail of a command whose start was lost cannot run. A resize is sent at
+once, and a paste goes after the input typed before it. Each peer shell keeps one
+HTTP client open for its relay calls; a connection per call cost about three
+times the round trip of a key over the tunnel.
+
 `app/core/terminal_targets.py` adapts peer/SSH streams to the existing bounded
 terminal registry. SSH tasks belong to the Vault grant and close the
 connection on revocation, even if cancellation precedes the reader's start.

@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import time
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -189,7 +190,8 @@ NAMED_REFUSAL_ACTIONS = frozenset({"handoff", "session-move"})
 
 
 async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = None, *, timeout: float | None = None,
-               secure: bool = False, on_dispatch: Optional[Callable[[bool], None]] = None) -> Dict[str, Any]:
+               secure: bool = False, on_dispatch: Optional[Callable[[bool], None]] = None,
+               client: Optional[httpx.AsyncClient] = None) -> Dict[str, Any]:
     """POST a control action to the owner with a device token.
 
     ``secure`` sends only to the peer's HTTPS addresses, and raises
@@ -199,6 +201,8 @@ async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = Non
     that proves the peer did not apply it (no connection, or a rejected token).
     A caller cancelled while the last value is False (or before any call)
     knows the action was not applied; True means it may have been.
+    ``client`` is the caller's own, kept open between calls: a connection made
+    per call costs more round trips than the request. The caller closes it.
     """
     ctx = engine.require_context()
     known = ctx.member(device_id)
@@ -232,7 +236,7 @@ async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = Non
     failures: List[BaseException] = []
     tried: List[str] = []
     try:
-        async with httpx.AsyncClient(follow_redirects=False) as client:
+        async with httpx.AsyncClient(follow_redirects=False) if client is None else nullcontext(client) as client:
             for round_ in range(CONNECT_ROUNDS):
                 if round_:
                     await asyncio.sleep(CONNECT_RETRY_DELAY)
