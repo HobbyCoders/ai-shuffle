@@ -72,6 +72,8 @@ services:
       OWNER_PASSWORD: ${OWNER_PASSWORD:-}
       # Optional: each applies only once uncommented here (a line in .env alone
       # does not reach the container). The install guide explains each one.
+      # Allow more time for PostgreSQL recovery on slow storage (seconds).
+      # POSTGRES_STARTUP_TIMEOUT: "1800"
       # The reverse proxy's address, as AI Shuffle sees it:
       # TRUSTED_PROXIES: "172.18.0.1"
       # Ranges the built-in browser may open. This list replaces the localhost
@@ -372,6 +374,7 @@ For a home-volume ownership error, stop the container and set the host directory
 
 These are only needed in special cases. Uncomment the matching line under `environment:` in `compose.yaml` (or add `-e NAME=value` to `docker run`), then run `docker compose up -d`. A line in `.env` alone does not reach the container.
 
+- **`POSTGRES_STARTUP_TIMEOUT`** sets how long the container waits for PostgreSQL to accept an authenticated query (default 30 seconds, whole numbers from 1 to 86400). If recovery takes longer on slow storage, add a container variable named `POSTGRES_STARTUP_TIMEOUT` with value `1800` in Unraid to allow 30 minutes. Startup continues as soon as the database is ready. Shutdown timeouts stay unchanged.
 - **`BROWSER_SSRF_ALLOW`**: by default the built-in browser can open public websites and the container itself, but not your home network. List the address ranges it may also open, for example one service on your network.
 - **`BROWSER_SSRF_ALLOW_LOOPBACK`**: set `false` to stop the built-in browser from opening services inside the container too.
 - **`BROWSER_SSRF_BLOCK`**: ranges the browser must never open.

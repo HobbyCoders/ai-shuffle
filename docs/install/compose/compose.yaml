@@ -43,6 +43,8 @@ services:
       OWNER_PASSWORD: ${OWNER_PASSWORD:-}
       # Optional: each applies only once uncommented here (a line in .env alone
       # does not reach the container). The install guide explains each one.
+      # Allow more time for PostgreSQL recovery on slow storage (seconds).
+      # POSTGRES_STARTUP_TIMEOUT: "1800"
       # The reverse proxy's address, as AI Shuffle sees it:
       # TRUSTED_PROXIES: "172.18.0.1"
       # Ranges the built-in browser may open. This list replaces the localhost
