@@ -19,12 +19,12 @@ import { message, type RemoteChange } from '../shell/editable-collection.svelte'
 
 export type MemoryStatus = 'active' | 'archived';
 export type MemoryTier = 'user' | 'agent' | 'learned';
-export type MemoryFilter = 'active' | 'archived' | 'review' | 'all';
+export type MemoryFilter = 'active' | 'archived' | 'all';
 
 export interface MemoryItem {
 	id: string;
 	revision: number;
-	/** Moves with what `revision` misses: the when-line, sync conflicts, replacement links. */
+	/** Moves with what `revision` misses: the when-line, replacement links. */
 	metadata_version: string;
 	text: string;
 	when: string | null;
@@ -40,7 +40,6 @@ export interface MemoryItem {
 	summary?: string | null;
 	/** The line listed when no summary was written (its first sentence). */
 	derived_summary?: string | null;
-	needs_review: boolean;
 	this_worker_only: boolean;
 	created_at: number | null;
 	updated_at: number | null;
@@ -86,7 +85,6 @@ export const PAGE_SIZE = 100;
 export const FILTER_OPTIONS: { value: MemoryFilter; label: string }[] = [
 	{ value: 'active', label: 'Active' },
 	{ value: 'archived', label: 'Archived' },
-	{ value: 'review', label: 'Needs review' },
 	{ value: 'all', label: 'All' }
 ];
 
@@ -113,7 +111,6 @@ export const savedByText = (m: Pick<MemoryItem, 'tier'>): string => SAVED_BY[m.t
 /** The quiet line under a row: "You saved · All projects · 3d ago". */
 export function memoryMeta(m: MemoryItem): string {
 	return [
-		m.needs_review ? 'Needs review' : '',
 		m.status === 'archived' ? 'Archived' : '',
 		SAVED_LINE[m.tier],
 		m.scope_label,
@@ -125,7 +122,6 @@ export function memoryMeta(m: MemoryItem): string {
 
 export function matchesFilter(m: MemoryItem, filter: MemoryFilter): boolean {
 	if (filter === 'all') return true;
-	if (filter === 'review') return m.needs_review;
 	return m.status === filter;
 }
 
@@ -341,9 +337,11 @@ export class MemoryModel {
 		this.errors[id] = { message: 'Could not load the latest version. Your edits are still here.', conflict: true };
 	}
 
-	async save(id: string): Promise<boolean> {
+	/** Resolves to the saved memory's id: a past version brought back is saved
+	 * as the memory it belongs to. Null when nothing was saved. */
+	async save(id: string): Promise<string | null> {
 		const f = this.forms[id];
-		if (!f || !this.canSave(id)) return false;
+		if (!f || !this.canSave(id)) return null;
 		const sent = { text: f.text, when: f.when, summary: f.summary };
 		// Sent only when edited: omitted keeps the saved one, '' clears it (the derived line applies).
 		const summary = compact(sent.summary) !== compact(f.base.summary) ? { summary: compact(sent.summary) } : {};
@@ -358,25 +356,38 @@ export class MemoryModel {
 				expected_metadata_version: f.base.metadataVersion
 			});
 			this.#requests += 1;
+			const typed = this.#typedSince(id, sent);
+			if (saved.id !== id) {
+				this.items = [saved, ...this.items.filter((m) => m.id !== id && m.id !== saved.id)];
+				this.#keep = new Set([...this.#keep, saved.id]);
+				// Typing that happened while the save ran goes along, unless that
+				// memory has a draft of its own: then it stays here to be copied.
+				const stays = this.dirty(saved.id) && !!typed;
+				if (!this.dirty(saved.id)) this.forms[saved.id] = { ...formFromMemory(saved), ...typed };
+				if (!stays) delete this.forms[id];
+				delete this.remote[id];
+				// The version it replaced is in the archive now.
+				await this.load();
+				return stays ? id : saved.id;
+			}
 			this.items = this.items.map((m) => (m.id === id ? saved : m));
 			this.#keep = new Set([...this.#keep, id]);
-			const next = formFromMemory(saved);
 			// Typing that happened while the save ran is still the owner's draft.
-			const current = this.forms[id];
-			if (current && (current.text !== sent.text || current.when !== sent.when || current.summary !== sent.summary)) {
-				next.text = current.text;
-				next.when = current.when;
-				next.summary = current.summary;
-			}
-			this.forms[id] = next;
+			this.forms[id] = { ...formFromMemory(saved), ...typed };
 			delete this.remote[id];
-			return true;
+			return id;
 		} catch (e) {
 			this.#fail(id, e, 'change', 'Could not save this memory.');
-			return false;
+			return null;
 		} finally {
 			this.saving = null;
 		}
+	}
+
+	#typedSince(id: string, sent: { text: string; when: string; summary: string }): typeof sent | undefined {
+		const f = this.forms[id];
+		if (!f || (f.text === sent.text && f.when === sent.when && f.summary === sent.summary)) return undefined;
+		return { text: f.text, when: f.when, summary: f.summary };
 	}
 
 	async remove(id: string): Promise<boolean> {

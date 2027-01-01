@@ -1,17 +1,19 @@
 // Settings > Memory against a mocked memories API, so the page's writes can be
 // exercised on the preview cookie: filter, search, save, a stale save keeps the
-// draft, a refused write stays readable, delete asks first, phone Back is clean.
+// draft, a refused write stays readable, delete asks first, phone Back is clean,
+// an older version saved again opens as the memory it belongs to.
 import { runJourney } from './runner.mjs';
 import { expect, gotoApp, openPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 const STALE = 'This memory changed since you opened it. Refresh it and try again.';
-const memory = (id, text, extra = {}) => ({ id, revision: 1, metadata_version: 'meta-1', text, when: null, status: 'active', tier: 'agent', source: 'tool', scope: 'global', scope_label: 'All projects', always: false, needs_review: false, this_worker_only: false, created_at: 1.77e9, updated_at: 1.77e9, last_recalled_at: null, expires_at: null, uses: 0, ...extra });
+const memory = (id, text, extra = {}) => ({ id, revision: 1, metadata_version: 'meta-1', text, when: null, status: 'active', tier: 'agent', source: 'tool', scope: 'global', scope_label: 'All projects', always: false, this_worker_only: false, created_at: 1.77e9, updated_at: 1.77e9, last_recalled_at: null, expires_at: null, uses: 0, ...extra });
 const seed = () => [
  memory('a', 'The nightly build publishes at two in the morning.', { when: 'When checking the nightly build', expires_at: 1.9e9 }),
  memory('b', 'The greenhouse controller reports humidity every five minutes.', { tier: 'learned' }),
+ // An older version of b: saving it writes b, and b's words become the older version.
  memory('c', 'The old toolchain was retired in the spring.', { status: 'archived' }),
- memory('d', 'Two facts disagree about the staging address.', { needs_review: true }),
+ memory('d', 'Two facts disagree about the staging address.'),
 ];
 // Memory health opens its own pane; it is not a saved memory.
 const MEMORY_ROW = '.mem-list [data-settings-item]:not([data-settings-item="health"])';
@@ -40,6 +42,12 @@ await runJourney({ name: 'settings-memory', browser: async () => ({ context: { s
    if (api.mode === 'refused') return route.fulfill({ status: 403, json: { detail: 'Forbidden' } });
    const current = api.items.find(m => m.id === id);
    if (api.mode === 'stale') { current.text = 'Changed on another device.'; current.revision += 1; return route.fulfill({ status: 409, json: { detail: STALE } }); }
+   if (current.status === 'archived') {
+    const stands = api.items.find(m => m.id === 'b');
+    api.items = [...api.items.filter(m => m !== current), { ...stands, id: 'b-before', status: 'archived' }];
+    Object.assign(stands, { text: body.text, when: body.when, tier: 'user', revision: stands.revision + 1 });
+    return route.fulfill({ json: stands });
+   }
    Object.assign(current, { text: body.text, when: body.when, tier: 'user', revision: current.revision + 1 });
    return route.fulfill({ json: current });
   });
@@ -65,6 +73,23 @@ await runJourney({ name: 'settings-memory', browser: async () => ({ context: { s
   await page.getByText('The old toolchain was retired').filter({ visible: true }).first().waitFor();
   await page.locator('.mem-filters select').filter({ visible: true }).first().selectOption('active');
   await showing(page, 3);
+  await mark('an older version saved again opens as the memory it belongs to');
+  await page.locator('.mem-filters select').filter({ visible: true }).first().selectOption('archived');
+  await rows(page).filter({ hasText: 'The old toolchain' }).click();
+  await text(page).waitFor();
+  await text(page).fill('The old toolchain came back in the summer.');
+  await button(page, 'Save').click();
+  await saved(page);
+  await page.waitForFunction(() => new URL(location.href).searchParams.get('item') === 'b');
+  expect(await text(page).inputValue() === 'The old toolchain came back in the summer.', 'the saved words are open');
+  await mark('the list has the memory once, and the version it replaced');
+  if (phone) await page.goBack();
+  await rows(page).filter({ hasText: 'The greenhouse controller' }).waitFor();
+  await showing(page, 2);
+  expect(await rows(page).filter({ hasText: 'The old toolchain' }).count() === 1, 'the memory is listed once');
+  await page.locator('.mem-filters select').filter({ visible: true }).first().selectOption('active');
+  await showing(page, 3);
+  api.puts.length = 0;
   await mark('an edit saves only on Save, against the version it opened');
   await rows(page).filter({ hasText: 'nightly' }).click();
   await text(page).waitFor();

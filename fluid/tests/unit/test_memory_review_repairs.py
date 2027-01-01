@@ -90,7 +90,6 @@ def test_concurrent_owner_confirmation_beats_metadata_withdrawal_both_orders(tmp
             dest._facts.merge(incoming)
         row = next(e for e in dest.memories() + dest.archived_memories() if e.text == old.text)
         assert row.supersession_confirmed and row.superseded_by == global_id(vars(new))
-        assert not row.conflicted
         assert old.text not in dest.render_memory_section()
 
 

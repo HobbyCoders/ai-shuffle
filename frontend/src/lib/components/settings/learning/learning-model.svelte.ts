@@ -19,7 +19,6 @@ export interface LearnedRule {
 	new: boolean;
 	previous_text: string | null;
 	scope_label: string;
-	needs_review: boolean;
 	created_at: number | null;
 	updated_at: number | null;
 	expires_at: number | null;

@@ -811,11 +811,6 @@ class MemoryEntry:
     revision: int = 1
     key: str | None = None
     expires_at: float = 0.0
-    # Open conflicts only (facts.open_conflict), for prompts and listings. The
-    # stored flag is ``conflicted or conflict_settled``: anything that
-    # archives, retires or grants authority reads that.
-    conflicted: bool = False
-    conflict_settled: bool = False
     # Replica-stable global ID, not a worker-local mN. Explicit facts retain
     # their body and await owner resolution; inferred predecessors archive.
     superseded_by: str | None = None
@@ -1844,7 +1839,7 @@ class SkillStore:
         return self._facts.entries()
 
     def held_memories(self) -> list[MemoryEntry]:
-        return [m for m in self.memories() if m.provenance == "tool" or m.conflicted]
+        return [m for m in self.memories() if m.provenance == "tool"]
 
     def save_memory(self, text: str, memory_id: str | None = None,
                     scope: str | None = None, provenance: str | None = None,
@@ -1902,8 +1897,6 @@ class SkillStore:
         for archived, entries in ((False, self.memories()), (True, self.archived_memories())):
             for entry in entries:
                 if project is not None and entry.scope not in ("global", project):
-                    continue
-                if entry.conflicted:
                     continue
                 score = score_text(f"{entry.text} {entry.key or ''} {entry.when or ''}")
                 if score:
@@ -2071,7 +2064,7 @@ class SkillStore:
         render (a count line says other projects' exist). Entries pass the
         injection screen (text and when-line); a finding replaces that entry
         with a note naming the file. Tool-harvested facts carry a short
-        "unconfirmed" hint; conflicted entries stay out (Recall names them).
+        "unconfirmed" hint.
 
         Reading and ranking the store costs tens of milliseconds and every
         chat turn asks for this, so the result is kept and reused while
@@ -2168,14 +2161,7 @@ class SkillStore:
             )
         if not shown and not over_budget and not held and not in_archive:
             return EMPTY_MEMORY_SECTION + footer + rules_suffix, plan, valid_until
-        if held:
-            footer += (
-                f"\n\n({held} conflicted entr{'y' if held == 1 else 'ies'} "
-                "held back; Recall names "
-                f"{'it' if held == 1 else 'them'} and asks for the user's answer.)"
-            )
-        # Facts exist but none fit (one fact longer than the whole budget, or
-        # only conflicted ones): say so instead of "(no saved facts yet)",
+        # Facts exist but none fit (one fact longer than the whole budget): say so instead of "(no saved facts yet)",
         # which contradicted the footer's own count.
         always, index = shown[:plan["always"]], shown[plan["always"]:]
         body = "\n".join(index) if index else (
@@ -2218,7 +2204,7 @@ class SkillStore:
         """
         entries = list(self.memories() if entries is None else entries)
         in_archive = sum(1 for e in archived or ()
-                         if not e.conflicted and (project is None or e.scope in ("global", project)))
+                         if project is None or e.scope in ("global", project))
         from fluid.context.screening import screen_findings
 
         from fluid.codemode.facts import (
@@ -2297,9 +2283,6 @@ class SkillStore:
                 pinned.append((entry, f"- [{entry.id} r{entry.revision}; {entry.provenance}] {text} "
                                "(A replacement was proposed but never confirmed; the original rule remains usable.)"))
                 continue
-            if entry.conflicted:
-                held += 1
-                continue
             findings = screen_findings(entry.text) + screen_findings(entry.when or "")
             if findings:
                 pinned.append((entry, (
@@ -2335,12 +2318,16 @@ class SkillStore:
         # ALWAYS memories in full within their own budget; one that does not
         # fit (a replica merged past it) is listed first in the index instead
         # (an identity fact keeps its bounded text line).
-        always_room = ALWAYS_CHARS
+        # The newest get the room; the order shown stays the rank order.
+        always_room, roomy = ALWAYS_CHARS, set()
+        for entry, _ in sorted(always, key=lambda item: (item[0].updated_at, item[0].id), reverse=True):
+            if len(entry.text) <= always_room:
+                always_room -= len(entry.text)
+                roomy.add(entry.id)
         shown_always: list[tuple[MemoryEntry, str]] = []
         overflow: list[tuple[MemoryEntry, str]] = []
         for entry, line in always:
-            if len(entry.text) <= always_room:
-                always_room -= len(entry.text)
+            if entry.id in roomy:
                 shown_always.append((entry, line))
             else:
                 label = f"[{entry.id} r{entry.revision}; {entry.provenance}]"
@@ -2360,6 +2347,12 @@ class SkillStore:
         # Act-time rules claim room first (in rank order): a rule that must
         # shape an action is worth more here than one Recall can fetch later.
         # Index room is charged by the plain when-line; summaries come after.
+        # Before them, an ALWAYS memory its own room could not hold.
+        for entry, line in overflow:
+            if len(line) + 1 <= remaining:
+                remaining -= len(line) + 1
+                kept.add(entry.id)
+        act_first -= kept
         for entry, line in index:
             if entry.id not in act_first or (terms and off_domain(entry)):
                 continue
@@ -2373,7 +2366,7 @@ class SkillStore:
             # Recall finds it. Without a task it is listed last. In rank
             # order: once one line does not fit, the rest are counted, so a
             # short low-ranked line never jumps a longer relevant one.
-            if entry.id in act_first:
+            if entry.id in act_first or entry.id in kept:
                 continue
             if terms and off_domain(entry):
                 continue
@@ -2426,7 +2419,7 @@ class SkillStore:
             "out_of_scope": out_of_scope, "held": held, "other_checkout": other_checkout,
             "archived": in_archive, "recall_only": recall_only,
             # Screened live facts only, as the snapshot renders them: callers
-            # may retrieve omitted index lines, never withheld/conflicted/
+            # may retrieve omitted index lines, never withheld/
             # foreign-checkout text via this field.
             "eligible_lines": [line for _, line in shown_always + identity + index],
             # Act-time rules in scope; those listed with their summary (the

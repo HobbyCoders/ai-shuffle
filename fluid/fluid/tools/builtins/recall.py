@@ -127,12 +127,9 @@ def _fetch(ids: list[str], store: Any, project: str | None = None) -> ToolOutcom
         tags = _tags(entry, archived, successor)
         if entry.when and not _is_answer(entry):
             tags.insert(1, f"when: {entry.when}")
-        if entry.always and not _is_answer(entry):
+        if entry.always and not archived and not _is_answer(entry):
             tags.append("always applies")
         lines.append(f"- [{_memory_label(entry)}] {entry.text}  ({', '.join(tags)})")
-        if entry.conflicted and not _is_answer(entry):
-            lines.append(f"  Unresolved conflict; ask the user for the current fact, then correct "
-                         f"[{entry.id}] revision {entry.revision} with Remember.")
     missing = [i for i in ids if i not in seen]
     if missing:
         where = " in this project" if project is not None else ""
@@ -202,22 +199,6 @@ def _lookup(query: str, limit: int, store: Any, project: str | None) -> ToolOutc
         memory_hits = store.search_memories(query, limit=limit, project=project)
     except Exception as exc:
         return ToolOutcome(text=f"recall failed: {exc}", is_error=True)
-    conflicts = [e for e in store.memories() if e.conflicted and e.provenance != "tool"
-                 and (project is None or e.scope in ("global", project))
-                 and score(e.text + " " + (e.key or ""))]
-    # Two workers' wordings of one old "both stand" answer stay findable,
-    # without the instruction to re-ask the owner.
-    memory_hits.extend((e, False) for e in conflicts[:limit] if _is_answer(e)
-                       and all(found.id != e.id for found, _ in memory_hits))
-    for entry in conflicts[:limit]:
-        if _is_answer(entry):
-            continue
-        if entry.superseded_by:
-            lines.append(f"- [{entry.id}] Unconfirmed replacement proposal [{entry.superseded_by}]; "
-                         "both facts remain usable; neither overrides the other. "
-                         "Resolve this user-kept pair with the owner.")
-        lines.append(f"- [{entry.id}] Unresolved conflict; revision: {entry.revision}; key: {entry.key or 'unspecified'}. "
-                     "Ask the user for the current fact, then correct this ID and revision with Remember. Do not guess a value.")
     if memory_hits:
         successor = _local_ids(store) if any(e.superseded_by for e, _ in memory_hits) else {}
         lines.append("Memories:")
@@ -233,7 +214,7 @@ def _lookup(query: str, limit: int, store: Any, project: str | None) -> ToolOutc
             tags = _tags(entry, archived, successor)
             if entry.when and not findings and not _is_answer(entry):
                 tags.insert(1, f"when: {entry.when}")
-            if entry.always and not _is_answer(entry):
+            if entry.always and not archived and not _is_answer(entry):
                 tags.append("always applies")
             suffix = f"  ({', '.join(tags)})" if tags else ""
             lines.append(f"- [{_memory_label(entry)}] {entry.text}{suffix}")

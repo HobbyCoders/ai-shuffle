@@ -82,8 +82,7 @@ def _metadata_version(entry):
     state = [entry.get("when") or "", entry.get("when_basis"), bool(entry.get("always")),
              entry.get("summary") or "",
              [facts.metadata_stamp(entry, field) for field in facts.METADATA_FIELDS],
-             sorted((entry.get("clock") or {}).values()), facts.open_conflict(entry),
-             sorted(entry.get("alternatives") or []), entry.get("superseded_by"),
+             sorted((entry.get("clock") or {}).values()), entry.get("superseded_by"),
              bool(entry.get("supersession_confirmed"))]
     return hashlib.sha256(repr(state).encode()).hexdigest()[:_VERSION_CHARS]
 
@@ -117,8 +116,6 @@ def _item(entry, status, project_names):
                         else "Other project"),
         "always": facts.always_applies(entry),
         **_act_fields(entry),
-        "needs_review": bool(facts.open_conflict(entry) or (
-            entry.get("superseded_by") and not facts.is_superseded(entry))),
         "this_worker_only": bool(entry.get("worker")),
         "created_at": entry.get("created_at") or None,
         "updated_at": entry.get("updated_at") or None,
@@ -141,8 +138,8 @@ def _act_fields(entry):
 def _list():
     store = store_for_owner("local", initialize=False)
     doc = store._facts.snapshot(read_only=True)
-    rows = [(entry, status) for bucket, status in (("entries", "active"), ("archived", "archived"))
-            for entry in doc[bucket] if _is_memory(entry, doc["store_id"])]
+    rows = [(entry, status) for bucket, status in ((doc["entries"], "active"), (facts.listed_archive(doc), "archived"))
+            for entry in bucket if _is_memory(entry, doc["store_id"])]
     rows += [(entry, "active") for entry in _permissions(store)]
     names = _project_names([entry for entry, _ in rows])
     items = [_item(entry, status, names) for entry, status in rows]
@@ -186,7 +183,8 @@ def _update(memory_id, body):
                                   **({"summary": body.summary} if body.summary is not None else {}))
         # The stored row, not the returned MemoryEntry, carries the metadata stamps.
         entry = _find(store, saved.id)
-        return _item(entry, "active", _project_names([entry]))
+        live = any(e["id"] == saved.id for e in store._facts.snapshot(read_only=True)["entries"])
+        return _item(entry, "active" if live else "archived", _project_names([entry]))
 
 
 def _delete(memory_id, expected_revision, expected_metadata_version):
@@ -208,10 +206,6 @@ def _store_error(exc):
         "This fact was forgotten; an explicit restore request is required",
     ):
         return HTTPException(409, "This memory matches a previously deleted fact and cannot be saved here.")
-    if message == facts.EXPLICIT_FULL_MESSAGE.format(cap=facts.MAX_EXPLICIT):
-        return HTTPException(409, "Saved memory is full. Delete a user-saved memory before saving another.")
-    if message.startswith("ALWAYS memories in this scope share "):
-        return HTTPException(409, "Memories applied to every chat are full. Shorten this memory and try again.")
     validation = {
         f"Memory must contain 1–{MAX_MEMORY_CHARS} characters": f"Memory text must contain 1–{MAX_MEMORY_CHARS} characters.",
         "Memory contains a credential; save its location, not its value": "Memory text looks like a secret. Save its location, not its value.",

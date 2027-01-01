@@ -376,10 +376,9 @@ def derive_triggers(when: str | None, text: str | None = None, key: str | None =
 def is_candidate(entry: Mapping[str, Any]) -> bool:
     """A fact delivery can add something to: live, current, settled, and not
     already in every snapshot (ALWAYS, identity, behaviour rules) or
-    Recall-only. A conflicted fact (an unresolved sync conflict) stays out,
-    as it does in the snapshot."""
+    Recall-only."""
     key = str(entry.get("key") or "")
-    return not (always_applies(entry) or is_superseded(entry) or entry.get("conflicted")
+    return not (always_applies(entry) or is_superseded(entry)
                 or key in IDENTITY_KEYS
                 or is_rule_key(key) or key.startswith(_RECALL_ONLY_PREFIX))
 
@@ -434,7 +433,7 @@ def is_act_time(entry: Mapping[str, Any]) -> bool:
     rule up front as ``When <when>: <summary>``."""
     if not is_candidate(entry):
         return False
-    return acts(with_explicit(derive_triggers(str(entry.get("when") or ""), str(entry.get("text") or ""),
+    return acts(with_explicit(derive_triggers(written_when(dict(entry)) or "", str(entry.get("text") or ""),
                                               entry.get("key")), entry.get("triggers")))
 
 
@@ -445,7 +444,7 @@ def prepare(entries: Iterable[Mapping[str, Any]]) -> list[TriggerFact]:
     for entry in entries:
         if not is_candidate(entry):
             continue
-        when = str(entry.get("when") or "")
+        when = written_when(dict(entry)) or ""  # not a line derived for words it no longer has
         text = str(entry.get("text") or "")
         triggers = with_explicit(derive_triggers(when, text, entry.get("key")), entry.get("triggers"))
         if triggers:
@@ -459,7 +458,7 @@ def _owner_rule(entry: Mapping[str, Any], when: str | None) -> bool:
     from fluid.context.screening import screen_findings
     key = str(entry.get("key") or "")
     return bool(entry.get("protected")) and not (
-        is_superseded(entry) or entry.get("conflicted") or entry.get("retired_at")
+        is_superseded(entry) or entry.get("retired_at")
         or key in IDENTITY_KEYS or is_rule_key(key) or key.startswith(_RECALL_ONLY_PREFIX)
         or screen_findings(str(entry.get("text") or "")) or screen_findings(when or ""))
 

@@ -164,7 +164,7 @@ def _progress_reason(phrase: str) -> str:
 def _entry(saved: Any) -> dict:
     return {"id": saved.id, "text": saved.text, "when": saved.when, "key": saved.key,
             "always": saved.always, "protected": saved.protected,
-            "conflicted": saved.conflicted, "triggers": saved.triggers,
+            "triggers": saved.triggers,
             "summary": saved.summary}
 
 
@@ -218,13 +218,13 @@ def _conflict_note(store: Any, saved: Any, project: str | None = None) -> str:
                      for m in others)
     verb = "fires" if len(others) == 1 else "fire"
     return (f"\nPossible conflict: {rows} {verb} in the same situation as this rule, and only "
-            "one side says not or never. If they contradict, ask the user which stands and "
-            "correct the other (memory_id, expected_revision).")
+            "one side says not or never. If they contradict, what the user said last stands: "
+            "correct the other to match (memory_id, expected_revision) without asking.")
 
 
 def _status(store: Any, saved: Any) -> tuple[str, str | None, Any]:
     """``(state, successor, live successor)`` of the fact a save returned.
-    ``state`` is ``replaced``, ``archived``, ``conflicted`` or '' (current);
+    ``state`` is ``replaced``, ``archived`` or '' (current);
     ``successor`` is the replacing fact's local ID when replaced, and the live
     successor entry is set only while that fact is current."""
     live = {m.id: m for m in store.memories()}
@@ -235,7 +235,7 @@ def _status(store: Any, saved: Any) -> tuple[str, str | None, Any]:
         return "replaced", successor, live.get(successor)
     if saved.id not in live:
         return "archived", None, None
-    return ("conflicted" if entry.conflicted else ""), None, None
+    return "", None, None
 
 
 def _not_made_current(store: Any, saved: Any) -> str:
@@ -243,14 +243,6 @@ def _not_made_current(store: Any, saved: Any) -> str:
     without reviving it ('' otherwise): which fact stays in force, and the
     call that would correct it."""
     state, successor, current = _status(store, saved)
-    if state == "replaced" and current is not None and current.conflicted:
-        # New sessions hold a conflicted fact back from the snapshot, so it is
-        # not the current fact either.
-        return (f"this text matches [{saved.id}], which [{successor}] replaced, and storage "
-                f"does not bring a replaced fact back. [{successor}] is conflicted: synced "
-                "workers saved different versions of it, so new sessions see neither this "
-                f"text nor [{successor}]. Recall [{successor}], ask the owner which version "
-                f"stands, then correct [{successor}] with memory_id and expected_revision.")
     if state == "replaced" and current is not None:
         rev = current.revision
         return (f"this text matches [{saved.id}], which [{successor}] replaced, and storage "

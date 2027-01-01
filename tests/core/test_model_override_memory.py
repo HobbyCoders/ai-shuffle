@@ -264,7 +264,7 @@ async def test_answer_control_row_is_not_model_routing_authority(world):
     assert not result["ok"] and len(prompts) == 1
 
 
-@pytest.mark.parametrize("change", ["superseded", "archived", "conflicted", "other_worker", "injection"])
+@pytest.mark.parametrize("change", ["superseded", "archived", "other_worker", "injection"])
 async def test_a_memory_that_is_not_live_and_clean_does_not_count(world, change):
     _, prompts = world
     memory = _save("Bounded backend work runs on GPT 6.1 Sol")
@@ -276,8 +276,6 @@ async def test_a_memory_that_is_not_live_and_clean_does_not_count(world, change)
             replaces=[memory.id])
     elif change == "archived":
         _edit(memory.id, archive=True)
-    elif change == "conflicted":
-        _edit(memory.id, conflicted=True)
     elif change == "other_worker":
         _edit(memory.id, worker="some-other-store")
     else:
@@ -286,24 +284,18 @@ async def test_a_memory_that_is_not_live_and_clean_does_not_count(world, change)
     assert not result["ok"] and len(prompts) == 1
 
 
-async def test_a_keyed_memory_a_sync_contested_stays_out_after_the_contender_expires(world, tmp_path):
+async def test_an_agents_note_from_another_worker_does_not_stop_the_owners_routing(world, tmp_path):
     from fluid.codemode.skills import SkillStore
 
     _, prompts = world
     store = store_for_owner("local")
-    kept = store.save_memory("Bounded backend work runs on GPT 6.1 Sol", provenance="user",
-                             protected=True, key="routing.backend")
+    store.save_memory("Bounded backend work runs on GPT 6.1 Sol", provenance="user",
+                      protected=True, key="routing.backend")
     peer = SkillStore(tmp_path / "peer")
     peer.save_memory("Bounded backend work runs on Opus", provenance="session", key="routing.backend")
     store._facts.merge(peer._facts.export())
-    doc = store._load_memories()
-    next(e for e in doc["entries"] if "Opus" in e["text"])["expires_at"] = 1.0
-    store._save_memories(doc)
-    _save("The deploy window is Friday.")  # any write runs maintenance: the copy expires
-    assert [m.text for m in store.memories() if m.key == "routing.backend"] == [kept.text]
-    assert kept.id not in {e.id for e in mo.owner_memories("parent")}
-    result = await _task("gpt 6.1 sol")
-    assert not result["ok"] and len(prompts) == 1
+    assert (await _task("gpt 6.1 sol"))["ok"] and not prompts
+    assert mo.remembered_by_owner("parent", "opus") is None
 
 
 async def test_a_corrected_memory_stops_authorizing_at_the_next_start(world):

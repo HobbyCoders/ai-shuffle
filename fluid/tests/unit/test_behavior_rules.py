@@ -188,7 +188,7 @@ def test_no_one_can_move_a_rule_onto_a_slot_another_rule_holds(tmp_path):
         store.save_memory("When reporting to the owner: lead with the result.", memory_id=learned.id,
                           provenance="user", durable=True, key=kept.key)
     by_id = {m.id: m for m in store.memories()}
-    assert by_id[learned.id].key == learned.key and not by_id[kept.id].conflicted
+    assert by_id[learned.id].key == learned.key
 
 
 OWNER_WHEN = "When working with the owner"
@@ -212,13 +212,14 @@ def test_a_rule_copy_an_owner_edit_discards_stays_fenced_after_a_delete(tmp_path
     mine = a.save_memory(first, provenance="user", durable=True, key=key, when=OWNER_WHEN)
     b.save_memory(theirs, provenance="user", durable=True, key=key, when=OWNER_WHEN)
     a._facts.merge(b._facts.export())
-    current = next(m for m in a.memories() if m.id == mine.id)
-    assert current.conflicted
-    # The owner resolves the conflict by editing their copy, then deletes it.
-    kept = a.save_memory("When reporting: lead with the result, then the blocker.", memory_id=mine.id,
+    current = next(m for m in a.memories() if m.key == key)  # the newer of the two
+    assert current.text == theirs and mine.id in {m.id for m in a.archived_memories()}
+    # The owner edits the one that stands, then deletes it.
+    kept = a.save_memory("When reporting: lead with the result, then the blocker.", memory_id=current.id,
                          expected_revision=current.revision, provenance="user", protected=True, key=key)
     assert a.delete_memory(kept.id, explicit=True, purge_evidence=False)
-    _refused(a, "gpt", theirs)
+    for text in (first, theirs):
+        _refused(a, "gpt", text)
 
 
 def test_merged_rule_fences_are_the_same_whichever_worker_merges(tmp_path):
@@ -255,8 +256,8 @@ def _sorts_after(held):
 
 
 def _resolve_and_delete(store, rule_key):
-    current = next(m for m in store.memories() if m.key == rule_key)
-    assert current.conflicted
+    digest = rule_key.rsplit(".", 1)[-1]
+    [current] = [m for m in store.memories() if (m.key or "").endswith(digest)]
     kept = store.save_memory("When reporting: lead with the outcome.", memory_id=current.id,
                              expected_revision=current.revision, provenance="user",
                              protected=True, key=rule_key)
@@ -395,7 +396,7 @@ def test_resolving_a_cross_family_conflict_fences_each_wording_for_its_own_famil
                   key=behavior.rule_key("gpt", theirs), when=OWNER_WHEN)
 
 
-def test_keyed_facts_that_disagree_are_flagged_even_when_one_is_trimmed_for_room(tmp_path, monkeypatch):
+def test_keyed_facts_that_disagree_are_settled_also_when_room_is_short(tmp_path, monkeypatch):
     from fluid.codemode import facts
 
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
@@ -406,10 +407,12 @@ def test_keyed_facts_that_disagree_are_flagged_even_when_one_is_trimmed_for_room
     a._facts.merge(b._facts.export())
     doc = a._facts._load(read_only=True)
     copies = [e for e in doc["entries"] + doc["archived"] if e.get("key") == "profile.name"]
-    assert len(copies) == 2 and all(e.get("conflicted") for e in copies)
+    # The newer stands and the other is archived: neither is lost to the trim.
+    assert {e["text"]: bool(e.get("retired_at")) for e in copies} == {
+        "The owner's name is Avery.": False, "The owner's name is Blair.": True}
 
 
-def test_slot_contention_clears_once_a_candidate_is_retired(tmp_path):
+def test_two_workers_settle_a_slot_the_same_way_without_the_owner(tmp_path):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     b.save_memory("The owner's name is Blair.", provenance="session", key="profile.name")
     a.save_memory("The owner's name is Avery.", provenance="session", key="profile.name")
@@ -417,20 +420,19 @@ def test_slot_contention_clears_once_a_candidate_is_retired(tmp_path):
     b._facts.merge(a._facts.export())
 
     def slot(store):
-        return sorted((m.text, m.conflicted) for m in store.memories() if m.key == "profile.name")
+        return ([m.text for m in store.memories() if m.key == "profile.name"],
+                [m.text for m in store.archived_memories() if m.key == "profile.name"])
 
-    assert slot(a) == slot(b) == [("The owner's name is Avery.", True),
-                                  ("The owner's name is Blair.", True)]
-    blair = next(m for m in a.memories() if m.text == "The owner's name is Blair.")
-    assert a.retire_memory(blair.id, reason="duplicate")
-    assert slot(a) == [("The owner's name is Avery.", False)]
-    # The other worker settles too; its stale flag does not bring the conflict back.
+    assert slot(a) == slot(b) == (["The owner's name is Avery."], ["The owner's name is Blair."])
+    # Deleting the one that stands does not bring the older one back.
+    avery = next(m for m in a.memories() if m.key == "profile.name")
+    assert a.delete_memory(avery.id, explicit=True)
     b._facts.merge(a._facts.export())
     a._facts.merge(b._facts.export())
-    assert slot(a) == slot(b) == [("The owner's name is Avery.", False)]
+    assert slot(a)[0] == slot(b)[0] == []
 
 
-def test_a_concurrent_edit_of_one_fact_stays_flagged_through_maintenance(tmp_path):
+def test_concurrent_edits_of_one_fact_settle_on_the_later_one(tmp_path):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     first = a.save_memory("Deploys go to staging.", provenance="session")
     b._facts.merge(a._facts.export())
@@ -438,8 +440,14 @@ def test_a_concurrent_edit_of_one_fact_stays_flagged_through_maintenance(tmp_pat
     a.save_memory("Deploys go to prod.", memory_id=first.id, provenance="session")
     b.save_memory("Deploys go to canary.", memory_id=peer, provenance="session")
     a._facts.merge(b._facts.export())
+    b._facts.merge(a._facts.export())
     a.save_memory("The build cache is warm.", provenance="session")  # maintenance runs
-    assert [m.conflicted for m in a.memories() if m.text.startswith("Deploys")] == [True]
+    for store in (a, b):
+        [entry] = [e for e in store._facts.snapshot()["entries"] if e["text"].startswith("Deploys")]
+        assert entry["text"] == "Deploys go to canary."
+        # The edit that lost is a findable version of its own, the same on both.
+        [lost] = store.archived_memories()
+        assert lost.text == "Deploys go to prod." and lost.id != entry["id"]
 
 
 class _SavesDuringInference(Answer):
@@ -510,7 +518,7 @@ def test_an_expired_copy_does_not_hide_a_rule_moved_into_its_slot(tmp_path, monk
                               protected=True, key=gpt_key)
     store._facts.merge(store._facts.export())
     live = next(m for m in store.memories() if m.id == moved.id)
-    assert live.key == gpt_key and not live.conflicted
+    assert live.key == gpt_key
 
 
 def test_health_repair_keeps_a_rule_that_shares_text_with_a_fact_or_another_family(tmp_path):

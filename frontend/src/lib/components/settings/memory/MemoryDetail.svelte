@@ -43,7 +43,6 @@
 
 	const status = $derived.by(() => {
 		if (dirty) return { tone: 'warn', text: 'Unsaved changes' } as const;
-		if (item?.needs_review) return { tone: 'warn', text: 'Needs review' } as const;
 		if (item?.status === 'archived') return { tone: 'off', text: 'Archived' } as const;
 		return { tone: 'ok', text: 'Active' } as const;
 	});
@@ -69,7 +68,6 @@
 	const notes = $derived.by(() => {
 		if (!item) return [];
 		const lines: string[] = [];
-		if (item.needs_review) lines.push('This memory conflicts with another one, or a newer one replaced it. Saving your version settles it.');
 		if (item.status === 'archived') lines.push('This memory is archived, so agents aren’t using it. Saving makes it active again.');
 		if (item.tier === 'agent') lines.push('An agent saved this. Saving makes it yours, and it’s kept until you change it.');
 		if (item.tier === 'learned') lines.push('This was learned automatically. Saving makes it yours, and it’s kept until you change it.');
@@ -78,7 +76,10 @@
 	});
 
 	async function save() {
-		if (await model.save(id)) flashSaved();
+		const saved = await model.save(id);
+		if (!saved) return;
+		if (saved !== id) settingsNav.replaceItem(saved, CATEGORY);
+		flashSaved();
 	}
 
 	async function remove() {

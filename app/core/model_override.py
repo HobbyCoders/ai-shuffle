@@ -46,7 +46,7 @@ runs only when the user asked for it, checked here by the host:
    start. A model counts when a live memory names it positively: saved at
    the user's request (``protected``; an agent's own durable save and
    learned or inferred facts are the agent's word, not the owner's), not
-   harvested from tool output, not archived, superseded or conflicted,
+   harvested from tool output, not archived or superseded,
    visible on this worker, scoped ``global`` or to the calling chat's
    project, and clean under the injection screen. Names match exactly as
    in 1. A name only in a negated clause ("NEVER use any Fable model",
@@ -815,7 +815,7 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
                 # Recall-only, never routing authority.
                 and not str(entry.get("key") or "").startswith("memory.coexist.")
                 and entry.get("provenance", "session") != "tool"
-                and not is_superseded(entry) and not entry.get("conflicted")
+                and not is_superseded(entry)
                 and not entry.get("retired_at")
                 and visible_on(entry, local)
                 and entry.get("scope", "global") in scopes

@@ -26,17 +26,3 @@ async def test_skill_results_rank_before_limit_and_do_not_match_build_for_ui(tmp
     assert "- build:" not in result.text and "- theme:" not in result.text
     result = await handler({"query": "UI", "limit": 3}, ctx)
     assert "- build:" not in result.text
-
-
-async def test_conflicts_do_not_match_substrings(tmp_path):
-    store = SkillStore(tmp_path / "a")
-    other = SkillStore(tmp_path / "b")
-    store.save_memory("Build controller alpha.", key="build.controller", protected=True)
-    other.save_memory("Build controller beta.", key="build.controller", protected=True)
-    store._facts.merge(other._facts.export())
-    assert all(e.conflicted for e in store.memories())
-    ctx = ToolCtx(extra={"recall_store": store})
-    result = await handler({"query": "UI"}, ctx)
-    assert "Unresolved conflict" not in result.text
-    result = await handler({"query": "controller"}, ctx)
-    assert "Unresolved conflict" in result.text

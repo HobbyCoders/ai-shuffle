@@ -51,7 +51,7 @@ def test_question_when_line_implies_no_command():
 
 # --- candidates --------------------------------------------------------------
 
-def test_always_identity_rules_superseded_conflicted_and_pair_answers_are_not_candidates():
+def test_always_identity_rules_superseded_and_pair_answers_are_not_candidates():
     base = {"when": "When exporting widgets", "text": "Use the gizmo flag."}
     entries = [
         dict(base, id="keep"),
@@ -60,7 +60,6 @@ def test_always_identity_rules_superseded_conflicted_and_pair_answers_are_not_ca
         dict(base, id="rule", key="behavior.all.example"),
         dict(base, id="pair", key="memory.coexist.v2.a.b"),
         dict(base, id="old", superseded_by="keep"),
-        dict(base, id="disputed", conflicted=True),
     ]
     assert [e["id"] for e in entries if is_candidate(e)] == ["keep"]
     assert [f.id for f in prepare(entries)] == ["keep"]

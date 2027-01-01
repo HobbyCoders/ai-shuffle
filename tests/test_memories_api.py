@@ -84,7 +84,7 @@ def test_list_shape_tiers_archive_worker_visibility_and_read_only(world):
         if entry["id"] == learned.id:
             entry.update(created_at=0, updated_at=0, last_recalled_at=0)
         if entry["id"] == user.id:
-            entry.update(conflicted=True, updated_at=9_999_999_999)
+            entry.update(updated_at=9_999_999_999)
     store._save_memories(doc)
     before = contents(root)
     response = client.get(BASE)
@@ -99,7 +99,7 @@ def test_list_shape_tiers_archive_worker_visibility_and_read_only(world):
         "metadata_version": by_id[user.id]["metadata_version"],
         "when": "When writing updates", "status": "active", "tier": "user",
         "source": "user", "scope": "global", "scope_label": "All projects",
-        "always": True, "needs_review": True, "this_worker_only": False,
+        "always": True, "this_worker_only": False,
         "created_at": user.created_at, "updated_at": 9_999_999_999,
         "last_recalled_at": None, "expires_at": None, "uses": 0,
         "summary": None, "derived_summary": None, "act_time": False,
@@ -133,6 +133,20 @@ def test_read_legacy_store_and_archive_without_migrating_or_curation(world):
     assert {item["id"] for item in items} == {"m1", "m2"}
     assert next(item for item in items if item["id"] == "m1")["tier"] == "agent"
     assert contents(root) == before
+
+
+def test_saving_a_past_version_makes_it_the_one_that_stands(world, tmp_path):
+    client, root = world
+    store, peer = store_at(root), store_at(tmp_path / "peer")
+    save(store, "The user's name is Alpha.")
+    save(peer, "The user's name is Beta.")
+    store._facts.merge(peer._facts.export())
+    past = next(i for i in client.get(BASE).json()["items"] if i["status"] == "archived")
+    saved = client.put(f"{BASE}/{past['id']}", json={
+        "text": past["text"], "when": "When greeting the user", "expected_revision": past["revision"],
+        "expected_metadata_version": past["metadata_version"]})
+    assert saved.status_code == 200 and saved.json()["status"] == "active"
+    assert [i["text"] for i in client.get(BASE).json()["items"] if i["status"] == "active"] == [past["text"]]
 
 
 @pytest.mark.parametrize("hidden", ["remote", "control", "unknown"])
@@ -242,7 +256,7 @@ def test_when_only_edit_makes_copies_opened_before_it_stale(world):
     assert remove(client, entry.id, entry.revision).status_code == 204
 
 
-def test_replica_conflict_at_the_same_revision_makes_open_copies_stale(world, tmp_path):
+def test_a_sync_that_changes_a_memory_makes_open_copies_stale(world, tmp_path):
     client, root = world
     store = store_at(root)
     entry = save(store, text="The nightly build publishes at two.")
@@ -258,7 +272,7 @@ def test_replica_conflict_at_the_same_revision_makes_open_copies_stale(world, tm
     store._facts.merge(other._facts.export())
 
     item = client.get(BASE).json()["items"][0]
-    assert item["revision"] == 2 and item["needs_review"]
+    assert item["revision"] > 2 and item["text"] == "The nightly build publishes at four."
     assert item["metadata_version"] != opened
     before = store.memories_path.read_bytes()
     stale_save = client.put(f"{BASE}/{entry.id}", json={
@@ -338,7 +352,7 @@ def test_usage_does_not_make_an_open_copy_stale(world):
 
 
 @pytest.mark.parametrize("archived", [False, True])
-def test_when_only_edit_at_explicit_cap_and_archive_reactivation(world, monkeypatch, archived):
+def test_edits_in_a_full_store_and_archive_reactivation(world, monkeypatch, archived):
     client, root = world
     monkeypatch.setattr(facts, "MAX_EXPLICIT", 1)
     store = store_at(root)
@@ -359,8 +373,8 @@ def test_when_only_edit_at_explicit_cap_and_archive_reactivation(world, monkeypa
     assert corrected.status_code == 200
     assert corrected.json()["revision"] == entry.revision + 1
     inferred = store.save_memory("Another learned preference.")
-    refused = edit(client, inferred)
-    assert refused.status_code == 409 and "full" in refused.json()["detail"]
+    assert edit(client, inferred).status_code == 200  # kept by the owner: the older one makes room
+    assert [m.id for m in store.archived_memories()] == [entry.id]
 
 
 def test_identical_owner_edit_claims_provenance_and_clears_worker_tag(world):

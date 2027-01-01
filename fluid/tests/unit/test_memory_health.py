@@ -161,7 +161,7 @@ def test_duplicate_repair_keeps_a_shared_fact_beside_a_worker_only_copy(tmp_path
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     text = "The build cache lives in the cache folder."
     local = b.save_memory(text, per_worker=True)
-    shared = a.save_memory(text)
+    a.save_memory(text)
     b._facts.merge(a._facts.export())
     ids = {m.id for m in b.memories()}
     assert local.id in ids and len(ids) == 2
@@ -185,18 +185,15 @@ def test_near_duplicate_groups_are_reported_not_merged(tmp_path):
 
 # ─── capacity, snapshot, curation ───────────────────────────────────────────
 
-def test_user_facts_near_their_cap_need_attention(tmp_path, monkeypatch):
+def test_many_user_facts_are_nothing_to_look_after(tmp_path, monkeypatch):
     monkeypatch.setattr(facts, "MAX_EXPLICIT", 10)
     store = SkillStore(tmp_path)
-    for i in range(9):
+    for i in range(12):
         store.save_memory(f"User preference {i}", protected=True)
-    s = signal(memory_health.check(store), "capacity")
-    assert s["state"] == "attention" and "9 of 10" in s["reason"]
-    assert "new ones are refused" in s["reason"]
-    store.save_memory("User preference 9", protected=True)
-    s = signal(memory_health.check(store), "capacity")
-    assert s["state"] == "attention" and s["reason"].startswith("Memory is full")
-    assert s["detail"]["user_saved"] == 10
+    result = memory_health.check(store)
+    s = signal(result, "capacity")
+    assert s["state"] == "healthy" and "saves have room" in s["reason"] and s["detail"]["user_saved"] == 12
+    assert not any(x["alert"] for x in result["signals"])
 
 
 def test_snapshot_that_leaves_out_most_facts_is_informational(tmp_path, monkeypatch):
@@ -320,37 +317,41 @@ def _busy_store(store, monkeypatch):
     monkeypatch.setattr(store._facts._db, "write", busy)
 
 
-def _nearly_full(tmp_path, monkeypatch):
-    """A store whose user-saved facts are near their cap: an alert."""
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 10)
+def _lost(store, count=1):
+    edit(store, lambda doc: doc.update(losses={"explicit_dropped": count, "last_explicit_dropped_at": time.time()}
+                                       if count else {}))
+
+
+def _with_a_loss(tmp_path):
+    """A store an older version dropped a user-saved fact from: an alert."""
     store = SkillStore(tmp_path)
-    for i in range(9):
-        store.save_memory(f"User preference {i}", protected=True)
+    store.save_memory("User preference", protected=True)
+    _lost(store)
     return store
 
 
 def test_run_notifies_once_per_stretch_of_alerts(tmp_path, monkeypatch):
-    store = _nearly_full(tmp_path, monkeypatch)
+    store = _with_a_loss(tmp_path)
     now = time.time()
     first = memory_health.run(store, now=now)
     assert first["state"] == "attention" and first["notify"]
     memory_health.mark_notified(store, now=now)
     again = memory_health.run(store, now=now + 3600)
     assert again["state"] == "attention" and not again["notify"]
-    # Room again clears the stretch; a new stretch the next day notifies again.
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 100)
+    # No loss any more clears the stretch; a new stretch the next day notifies again.
+    _lost(store, 0)
     healthy = memory_health.run(store, now=now + 7200)
     assert healthy["state"] == "healthy" and not healthy["notify"]
     assert memory_health.load_state(store)["alert_since"] is None
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 10)
+    _lost(store)
     later = memory_health.run(store, now=now + 2 * DAY)
     assert later["notify"]
 
 
 def test_upgrade_carries_an_announced_stretch_over_without_a_second_bell(tmp_path, monkeypatch):
-    store = _nearly_full(tmp_path, monkeypatch)
+    store = _with_a_loss(tmp_path)
     now = time.time()
-    # What a build before alerts recorded: the same full store, announced
+    # What a build before alerts recorded: the same loss, announced
     # two days ago, and no alert_since.
     legacy = memory_health.run(store, now=now - 2 * DAY)
     legacy.pop("alert_since")
@@ -360,18 +361,18 @@ def test_upgrade_carries_an_announced_stretch_over_without_a_second_bell(tmp_pat
     state = memory_health.run(store, now=now)
     assert not state["notify"] and state["alert_since"] == now - 2 * DAY
     # The same signal with a new reason is new news.
-    legacy_reason = [s for s in legacy["signals"] if s["id"] == "capacity"][0]["reason"]
+    legacy_reason = [s for s in legacy["signals"] if s["id"] == "protected"][0]["reason"]
     for s in legacy["signals"]:
-        if s["id"] == "capacity":
+        if s["id"] == "protected":
             s["reason"] = "Learning has not run despite recent sessions."
     (tmp_path / memory_health.HEALTH_FILE).write_text(json.dumps(legacy))
     assert memory_health.run(store, now=now)["notify"]
     for s in legacy["signals"]:
-        if s["id"] == "capacity":
+        if s["id"] == "protected":
             s["reason"] = legacy_reason
     # A legacy stretch that was about something else does not swallow a new alert.
     for s in legacy["signals"]:
-        if s["id"] == "capacity":
+        if s["id"] == "protected":
             s["state"] = "healthy"
     legacy["signals"].append({"id": "learner", "state": "attention"})
     (tmp_path / memory_health.HEALTH_FILE).write_text(json.dumps(legacy))
@@ -393,10 +394,7 @@ def test_heuristic_attention_is_shown_but_never_notifies(tmp_path):
 
 
 def test_loss_and_refusal_signals_are_alerts(tmp_path, monkeypatch):
-    store = _nearly_full(tmp_path, monkeypatch)
-    assert signal(memory_health.check(store), "capacity")["alert"]
-    edit(store, lambda doc: doc.update(losses={"explicit_dropped": 1,
-                                               "last_explicit_dropped_at": time.time()}))
+    store = _with_a_loss(tmp_path)
     assert signal(memory_health.check(store), "protected")["alert"]
     _busy_store(store, monkeypatch)
     with pytest.raises(ValueError):

@@ -74,7 +74,6 @@ def test_independent_worker_reconciliation_converges_without_false_conflict(tmp_
     left_doc = next(e for e in a._facts.export()["entries"] if global_id(e) == global_id(vars(old)))
     right_doc = next(e for e in b._facts.export()["entries"] if global_id(e) == global_id(vars(old)))
     assert left_doc["clock"] == right_doc["clock"] and left.superseded_by == right.superseded_by
-    assert not left.conflicted and not right.conflicted
     assert OLD not in a.render_memory_section() and NEW in b.render_memory_section()
 
 
@@ -105,13 +104,13 @@ def test_replica_link_cannot_hide_owner_behind_untrusted_target(tmp_path, unsafe
     assert not find(dest, global_id(vars(old))).superseded_by
 
 
-def test_owner_confirmation_clears_legacy_conflicted_flag(tmp_path):
+def test_a_legacy_conflicted_flag_hides_neither_owner_fact(tmp_path):
     source = SkillStore(tmp_path / "source")
     old = source.save_memory(OLD, protected=True)
     new_text = "Backend subagent code tasks now use model Lyra."
     new = source.save_memory(new_text, protected=True)
     # A legacy learner linked these owner facts without clear replacement
-    # language; its false metadata-race conflict must not survive confirmation.
+    # language, and flagged the metadata race.
     packet = source._facts.export()
     packet["entries"][0].update(superseded_by=global_id(vars(new)),
                                 supersession_confirmed=False, conflicted=True)
@@ -122,10 +121,10 @@ def test_owner_confirmation_clears_legacy_conflicted_flag(tmp_path):
     assert not find(dest, global_id(vars(old))).superseded_by
     current = find(dest, global_id(vars(new)))
     dest.save_memory(new_text, memory_id=current.id, expected_revision=current.revision, protected=True)
-    assert not find(dest, global_id(vars(old))).conflicted
+    assert OLD in dest.render_memory_section()
     assert "owner question" not in dest.render_memory_section()
     source._facts.merge(dest._facts.export())
-    assert not find(source, global_id(vars(old))).conflicted
+    assert OLD in source.render_memory_section()
 
 
 @pytest.mark.parametrize("protected", [True, False])
@@ -308,7 +307,7 @@ def test_forgotten_link_rejects_invalid_replica_metadata(tmp_path, bad_link):
 @pytest.mark.parametrize("cycle", ["self", "pair"])
 def test_peer_deletion_bridge_cycle_restores_once(tmp_path, cycle):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    old = a.save_memory(OLD)
+    a.save_memory(OLD)
     middle = a.save_memory(NEW)
     final = a.save_memory(FINAL)
     b._facts.merge(a._facts.export())

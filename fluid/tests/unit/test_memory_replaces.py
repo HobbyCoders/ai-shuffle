@@ -185,7 +185,6 @@ def test_replacement_replicates_and_forget_restores_the_predecessors(tmp_path):
         assert archived[b_rule.text].superseded_by == global_id(vars(pref))
     # Merging back is a no-op, not a conflict.
     a._facts.merge(b._facts.export())
-    assert not any(e.conflicted for e in a.memories() + a.archived_memories())
     assert [e.text for e in live_routing(a)] == [PREFERENCE]
 
     # Forget of the replacement is the only deletion; the old rows come back.

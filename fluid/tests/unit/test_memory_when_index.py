@@ -90,7 +90,6 @@ def test_replication_carries_fields_and_settles_concurrent_when_edits(tmp_path):
     a._facts.merge(b._facts.export())
     b._facts.merge(a._facts.export())
     [left], [right] = a.memories(), b.memories()
-    assert not left.conflicted and not right.conflicted
     assert left.when == right.when == "When deploying the hub"  # the later edit's stamp
     assert left.text == right.text == DEPLOY
     # A metadata edit is not a new value: the revision stays where it was.
@@ -110,7 +109,7 @@ def test_concurrent_owner_always_and_backfill_when_both_survive(tmp_path):
     b._facts.merge(a._facts.export())
     for store in (a, b):
         [entry] = store.memories()
-        assert (entry.when, entry.always, entry.conflicted) == (DEPLOY_WHEN, True, False)
+        assert (entry.when, entry.always) == (DEPLOY_WHEN, True)
         assert entry.revision == 1
     # Idempotent: merging again changes nothing.
     before = a._facts.snapshot()["entries"]
@@ -131,7 +130,6 @@ def test_annotate_racing_a_text_edit_is_no_conflict_and_the_text_edit_wins(tmp_p
         b._facts.merge(a._facts.export())
     for store in (a, b):
         [entry] = store.memories()
-        assert not entry.conflicted
         assert entry.text == fixed.text and entry.revision == fixed.revision
         # B's line was written for the old text: listed by a derived line
         # and picked up by the backfill again, never pinned to the new text.
@@ -154,8 +152,7 @@ def test_an_owner_when_line_beats_a_later_backfill_line_from_an_unsynced_replica
         b._facts.merge(a._facts.export())
     for store in (a, b):
         [entry] = store.memories()
-        assert (entry.text, entry.when, entry.conflicted) == (
-            fixed.text, "When releasing anything", False)
+        assert (entry.text, entry.when) == (fixed.text, "When releasing anything")
     # The same holds without the text change: explicit outranks automatic.
     c, d = SkillStore(tmp_path / "c"), SkillStore(tmp_path / "d")
     other = c.save_memory(ROUTING, protected=True)
@@ -330,32 +327,17 @@ async def test_always_needs_the_owner_and_never_comes_from_an_agent(tmp_path):
     assert off.is_error and store.memories()[0].always
 
 
-async def test_always_budget_refusal_lists_the_current_always_memories(tmp_path):
+async def test_always_memories_past_their_room_show_the_newest_in_full(tmp_path):
     store = SkillStore(tmp_path)
-    first = store.save_memory("a" * 1500, protected=True, when="When alpha applies", always=True)
-    second = store.save_memory("b" * 1200, protected=True, when="When beta applies", always=True,
-                               scope="project:one")
-    before = store._facts.snapshot()["entries"]
+    store.save_memory("a" * 1500, protected=True, when="When alpha applies", always=True)
+    store.save_memory("b" * 1200, protected=True, when="When beta applies", always=True, scope="project:one")
     out = await remember({"text": "c" * 400, "when": "When gamma applies", "always": True,
                           "user_requested": True, "scope": "project"}, ctx(store, "project:one"))
-    assert out.is_error and f"share {ALWAYS_CHARS} characters" in out.text
-    assert f"[{first.id}] When alpha applies" in out.text
-    assert f"[{second.id}] When beta applies" in out.text
-    assert store._facts.snapshot()["entries"] == before
-    # Another project has room: the budget is per session view.
-    other = await remember({"text": "c" * 400, "when": "When gamma applies", "always": True,
-                            "user_requested": True, "scope": "project"}, ctx(store, "project:two"))
-    assert not other.is_error, other.text
-    # A global one counts against the fullest project.
-    glob = await remember({"text": "d" * 400, "when": "When delta applies", "always": True,
-                           "user_requested": True}, ctx(store))
-    assert glob.is_error and f"[{second.id}]" in glob.text
-    # Turning one off (an owner metadata edit) makes room.
-    store.save_memory(second.text, protected=True, memory_id=second.id,
-                      expected_revision=second.revision, always=False)
-    again = await remember({"text": "c" * 400, "when": "When gamma applies", "always": True,
-                            "user_requested": True, "scope": "project"}, ctx(store, "project:one"))
-    assert not again.is_error, again.text
+    assert not out.is_error, out.text
+    section = store.render_memory_section("project:one")
+    assert "b" * 1200 in section and "c" * 400 in section
+    assert "a" * 1500 not in section and "When alpha applies" in section  # listed: Recall has the text
+    assert "a" * 1500 in store.render_memory_section("project:two")  # the room is per project
 
 
 # ─── Recall ────────────────────────────────────────────────────────────────
@@ -519,6 +501,17 @@ def test_always_overflow_on_render_falls_back_to_the_index(tmp_path):
     # The overflowed one is counted once, as an index line.
     assert plan["in_scope"] == 3 and plan["shown_ids"].count(a.id) == 1
     assert len(plan["eligible_lines"]) == 3 and a.id not in plan["full_text_ids"]
+
+
+def test_an_overflowed_always_memory_gets_index_room_before_command_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(facts, "MAX_PROMPT_CHARS", 200)
+    store = SkillStore(tmp_path)
+    older = store.save_memory("a" * 1600, protected=True, when="When alpha", always=True)
+    store.save_memory("b" * 1600, protected=True, when="When beta", always=True)
+    for i in range(10):
+        store.save_memory(f"Never run tool {i} twice.", protected=True, when=f"When running tool {i}",
+                          triggers={"command": [f"tool{i}"]})
+    assert older.id in store.memory_snapshot_plan()["shown_ids"]
 
 
 def test_screening_withholds_bad_text_or_when_and_owner_pairs_stay_plain(tmp_path):

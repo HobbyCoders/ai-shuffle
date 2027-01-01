@@ -28,7 +28,6 @@ const rule = (over: Partial<LearnedRule> = {}): LearnedRule => ({
 	new: true,
 	previous_text: null,
 	scope_label: 'All projects',
-	needs_review: false,
 	created_at: now - 60,
 	updated_at: now - 60,
 	expires_at: now + 86_400 * 30,
