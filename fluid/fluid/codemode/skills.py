@@ -1949,7 +1949,7 @@ class SkillStore:
         if standing.is_key(memory_id):
             # A standing permission: only the owner ends it, and only their own
             # words bring it back. The chats behind it are not purged.
-            return explicit and standing.end(self._facts, memory_id, time.time())
+            return explicit and standing.end(self._facts, memory_id)
         deleted = self._facts.forget(memory_id, explicit=explicit, expected_revision=expected_revision,
                                      purge=purge_evidence)
         if deleted and explicit and purge_evidence:

@@ -205,7 +205,7 @@ def test_ending_holds_against_older_words_and_gives_way_to_newer(tmp_path):
 
 async def test_the_owner_can_have_an_agent_forget_it_at_once(tmp_path):
     store = SkillStore(tmp_path)
-    key = give(store, ts=time.time() - 10)
+    key = give(store, ts=time.time() + 60)  # said on a worker whose clock runs ahead
     ctx = SimpleNamespace(extra={"memory_store": store}, cwd=str(tmp_path), session_id="s")
     assert not store.delete_memory(key) and kept(store) == [LEAVE]  # never as automatic cleanup
     done = await forget.handler({"memory_id": key, "expected_revision": 1, "confirm": True}, ctx)

@@ -160,11 +160,14 @@ def join(held: Mapping[str, Any], more: Any) -> dict[str, dict]:
     return dict(sorted(out.items()))
 
 
-def end(facts: Any, key: str, at: float) -> bool:
-    """End the permission ``key`` as of ``at``; whether it stood."""
+def end(facts: Any, key: str, at: float | None = None) -> bool:
+    """End the permission ``key``; whether it stood. ``at``: when the owner said
+    so, which ends only what was said before. Without it, it ends now, also when
+    the worker it was said on has a clock that runs ahead."""
     held = facts.grants().get(key)
     if held is None or "text" not in held:
         return False
+    at = max(time.time(), held["said_at"]) if at is None else at
     return key in facts.merge_grants({key: {**held, "ended_at": at}})
 
 
