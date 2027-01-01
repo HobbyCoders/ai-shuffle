@@ -897,9 +897,10 @@ owners, process cwd/open descriptors and symlinks. Repositories and worktrees
 wholly inside such a folder go with it. The folder stays if deleting it would
 damage something outside (a repository in it serves an existing outside worktree,
 also through `core.worktree`), or if it holds a worktree of an existing outside
-repository. It also stays if that cannot be told: a separate git store that does
-not say where its working folder is, a config with an include or with quotes,
-escapes or a comment in `worktree`, or a git file that is not a small regular
+repository. Git itself reads each repository's config, one short `git config` call
+per file. The folder also stays if that cannot be told: a separate git store that
+does not say where its working folder is, a config with an include, a config that
+git cannot read or not in a second, or a git file that is not a small regular
 file. Borrowed objects do not count: a shared clone inside goes, and an outside
 clone borrowing from a repository inside (`git clone --shared`) is not detected.
 

@@ -113,7 +113,7 @@ def open_directory(name, device, *, parent=None):
 
 
 class _Pass:
-    """The limits of one deletion pass, and what came of it."""
+    """The limits of one walk over a folder being deleted, and what came of it."""
 
     def __init__(self, device, cutoff, deadline):
         self.device, self.cutoff, self.deadline = device, cutoff, deadline
@@ -122,42 +122,47 @@ class _Pass:
 
 
 def _empty(directory, run, *, keep=None):
-    """Delete what an open directory holds; False if the deadline came first."""
+    """Delete what an open directory holds; False if the deadline came first.
+
+    It deletes while it lists, so a directory too large to list in one pass still
+    shrinks. The listing may then skip entries: only a walk that finds nothing to
+    remove proves the folder empty.
+    """
     with os.scandir(directory) as entries:
-        entries = list(entries)
-    for entry in entries:
-        if entry.name == keep:
-            continue
-        if time.monotonic() >= run.deadline:
-            return False
-        try:
-            if entry.is_dir(follow_symlinks=False):
-                child = open_directory(entry.name, run.device, parent=directory)
-                try:
-                    if not _empty(child, run):
-                        return False
-                finally:
-                    os.close(child)
-                os.rmdir(entry.name, dir_fd=directory)
-            else:
-                if run.cutoff is not None and last_written(entry.stat(follow_symlinks=False)) > run.cutoff:
-                    raise ValueError("written to during deletion")
-                os.unlink(entry.name, dir_fd=directory)
-            run.removed = True
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            run.failure = run.failure or error
+        for entry in entries:
+            if entry.name == keep:
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    child = open_directory(entry.name, run.device, parent=directory)
+                    try:
+                        if not _empty(child, run):
+                            return False
+                    finally:
+                        os.close(child)
+                    os.rmdir(entry.name, dir_fd=directory)
+                else:
+                    if run.cutoff is not None and last_written(entry.stat(follow_symlinks=False)) > run.cutoff:
+                        raise ValueError("written to during deletion")
+                    os.unlink(entry.name, dir_fd=directory)
+                run.removed = True
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                run.failure = run.failure or error
+            # Not before the first entry: however slow the listing, each pass gets on.
+            if time.monotonic() >= run.deadline:
+                return False
     return True
 
 
 def remove_scratch(path, *, cutoff=None, deadline=float("inf")):
-    """Delete a scratch folder; False if the deadline came first.
+    """Delete a scratch folder; False if there is more to do in another call.
 
     It is renamed first and its receipt goes last, so that a folder cut off at
     any point stays known as ours: a later call or sweep finishes it. With
     ``cutoff``, a file written since then stops the deletion with ValueError.
-    A pass that could not delete anything raises OSError.
+    A call that could not delete anything raises OSError.
     """
     path = Path(path)
     if not Path("/proc/self/stat").exists():
@@ -174,18 +179,23 @@ def remove_scratch(path, *, cutoff=None, deadline=float("inf")):
         device = last.lstat().st_dev
     except FileNotFoundError:
         return True
-    run = _Pass(device, cutoff, deadline)
+    progress = False
     directory = open_directory(last, device)
     try:
-        finished = _empty(directory, run, keep=MARKER)
+        for _ in range(10):  # a folder that something keeps refilling must not hold us
+            run = _Pass(device, cutoff, deadline)
+            finished = _empty(directory, run, keep=MARKER)
+            progress = progress or run.removed
+            if not finished or not run.removed:
+                break
     finally:
         os.close(directory)
-    if not finished and run.removed:
-        return False
-    if run.failure:
+    if run.failure and not run.removed and (finished or not progress):
         raise run.failure
-    if not finished:
-        raise OSError(errno.ETIMEDOUT, "No time left to delete anything")
+    if not finished or run.removed:
+        if deadline == float("inf"):
+            raise OSError(errno.ENOTEMPTY, "Refilled during deletion", str(last))
+        return False
     (last / MARKER).unlink(missing_ok=True)
     last.rmdir()
     if last != path and os.path.lexists(path):

@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import stat
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 MAX_ENTRIES = 10000
 MAX_DESCRIPTORS = 100000
 SWEEP_SECONDS = 2.0
+GIT_SECONDS = 1.0
 INTERVAL_SECONDS = 1800
 CONTINUE_SECONDS = 10
 _disabled_logged = {}  # reason without its pid: when it was last logged
@@ -353,6 +355,7 @@ class Backlog:
     def __init__(self):
         self.names = []  # folders not dealt with yet; the last one is next
         self.tree = None  # the folder being checked: its identity and the paths not seen yet
+        self.cut = None  # the git store whose check the last deadline cut off
         self.more = False  # the last pass ran out of time, not out of work
         self.reported = set()
 
@@ -363,14 +366,15 @@ class Backlog:
 
 
 def _check_outside_git(path, target, root):
-    """Keep the tree if a git pointer in it leads out of it."""
+    """Keep the tree if a git pointer in it leads out of it; else where it leads."""
     resolved = os.path.realpath(os.path.join(os.path.dirname(path), target))
     if not Path(resolved).is_relative_to(root):
         try:
             os.lstat(resolved)
         except (FileNotFoundError, NotADirectoryError):
-            return  # made up by a test, or long gone: nothing is shared
+            return resolved  # made up by a test, or long gone: nothing is shared
         raise _Kept("it shares a git repository or worktree with a folder outside it")
+    return resolved
 
 
 def _read_git_file(path):
@@ -385,38 +389,66 @@ def _read_git_file(path):
 def _check_git_file(path, info, root):
     # .git: a linked worktree's or submodule's git directory. gitdir: the worktree
     # a repository serves. commondir: the repository a worktree's metadata is for.
+    source = path
     if stat.S_ISLNK(info.st_mode):
-        return _check_outside_git(path, path, root)
-    target = _read_git_file(path).rstrip("\r\n")  # other spaces belong to the path
+        source = _check_outside_git(path, path, root)
+        if not os.path.exists(source) or os.path.isdir(source):
+            return  # a directory in the tree is checked when its turn comes
+    target = _read_git_file(source).rstrip("\r\n")  # other spaces belong to the path
     if os.path.basename(path) == ".git":
         if not target.startswith("gitdir: "):
             return  # git does not accept it as a pointer either
         target = target.removeprefix("gitdir: ")
-    _check_outside_git(path, target, root)
+    _check_outside_git(path, target, root)  # git also starts from the link's own folder
 
 
-def _check_git_store(path, root):
-    """A store can serve a folder elsewhere without listing it as a worktree."""
-    config = ""
-    for name in ("config", "config.worktree"):
-        try:
-            config += _read_git_file(os.path.join(path, name)) + "\n"
-        except FileNotFoundError:
-            pass
-    # Not a parser of git's syntax: whatever is not plainly a path keeps the tree.
-    worktrees = re.findall(r"(?<![\w-])worktree[ \t]*=(.*)", config, re.I)
-    if re.search(r"\[include", config, re.I) or any(re.search(r'[#;"\\]', target) for target in worktrees):
+def _git_settings(text, deadline):
+    """The (key, value) pairs git reads in a configuration; None: a key without "="."""
+    # Git repeats the section's name for every key in it: 64 KB can become 500 MB.
+    if text.count("\n") * max(map(len, text.split("\n"))) > 8_000_000:
         raise _Kept("it holds a git configuration too complex to check")
-    for target in worktrees:
-        _check_outside_git(os.path.join(path, "config"), target.strip(" \t\r"), root)
-    if (not worktrees and os.path.basename(path) != ".git"
-            and not re.search(r"^[ \t]*(?:\[[^]\n]*\][ \t]*)?bare[ \t]*=[ \t]*true[ \t\r]*$", config, re.I | re.M)):
+    try:
+        # For standard input git would follow includes unless told otherwise.
+        result = subprocess.run(
+            ["git", "config", "--file", "-", "--no-includes", "--null", "--list"],
+            input=os.fsencode(text), capture_output=True, check=False, cwd="/",
+            env={"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1"},
+            timeout=min(GIT_SECONDS, deadline - time.monotonic()))
+    except OSError as error:
+        raise _Kept(f"git cannot be run to check its repositories ({error.strerror})")
+    if result.returncode or (text.strip() and not result.stdout):
+        raise _Kept("it holds a git configuration that git cannot read")
+    for entry in os.fsdecode(result.stdout).split("\0")[:-1]:
+        key, separator, value = entry.partition("\n")
+        yield key, value if separator else None
+
+
+def _check_git_store(path, root, deadline):
+    """A store can serve a folder elsewhere without listing it as a worktree."""
+    settings = {}
+    for name in ("config", "config.worktree"):
+        if name == "config.worktree" and "extensions.worktreeconfig" not in settings:
+            break  # git does not read it either
+        try:
+            text = _read_git_file(os.path.join(path, name))
+        except FileNotFoundError:
+            continue
+        for key, value in _git_settings(text, deadline):
+            if key.startswith(("include.", "includeif.")):
+                raise _Kept("it holds a git configuration that includes another file")
+            if key == "core.worktree":
+                _check_outside_git(os.path.join(path, name), value or "", root)
+            settings[key] = value
+    bare = settings.get("core.bare", "")
+    if (os.path.basename(path) != ".git" and not settings.get("core.worktree")
+            and not (bare is None or bare.lower() in {"true", "yes", "on", "1"})):
         # git init --separate-git-dir: the store does not say where its files are.
         raise _Kept("it holds a git store whose working folder is unknown")
 
 
-def _check_tree(root, pending, cutoff, device, deadline):
+def _check_tree(root, backlog, cutoff, device, deadline):
     """See every entry before any is deleted; False if the deadline came first."""
+    pending = backlog.tree[1]
     while pending:
         if time.monotonic() >= deadline:
             return False
@@ -429,7 +461,14 @@ def _check_tree(root, pending, cutoff, device, deadline):
                 os.close(open_directory(path, device))
             names = os.listdir(path)
             if "HEAD" in names and "objects" in names:
-                _check_git_store(path, root)
+                try:
+                    _check_git_store(path, root, deadline)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline and backlog.cut != path:
+                        backlog.cut = path  # it had the rest of this pass; next time it goes first
+                        pending.append(path)
+                        return False
+                    raise _Kept("git took too long to read a configuration in it")
             pending.extend(os.path.join(path, name) for name in names)
         elif os.path.basename(path) in {".git", "gitdir", "commondir"}:
             _check_git_file(path, info, root)
@@ -475,7 +514,7 @@ def _reap(path, references, cutoff, proc, deadline, backlog):
         identity = (info.st_dev, info.st_ino)
         if backlog.tree is None or backlog.tree[0] != identity:
             backlog.tree = (identity, [str(path)])
-        if not _check_tree(path, backlog.tree[1], cutoff, info.st_dev, deadline):
+        if not _check_tree(path, backlog, cutoff, info.st_dev, deadline):
             return None
         # Recheck identity immediately before the deletion, which follows no link.
         current = path.lstat()

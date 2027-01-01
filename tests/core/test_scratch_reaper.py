@@ -747,6 +747,9 @@ def test_ordinary_mentions_of_worktrees_in_a_config_do_not_keep_the_folder(tmp_p
     git(repo, "config", "extensions.worktreeConfig", "true")
     git(repo, "config", "branch.worktree-topic.remote", "origin")
     git(repo, "config", "remote.origin.url", str(path / "worktree" / "#1"))
+    git(repo, "config", "core.worktree", f"{path}/repo; # \"1\"")
+    with (repo / ".git" / "config").open("a") as config:
+        config.write(f"# worktree = {tmp_path}\n; [include] path = x\n")
     age(path)
     assert reaper.sweep(tmp_path, ttl=1) == 1
 
@@ -772,16 +775,108 @@ def test_unreadable_git_file_keeps_its_folder_without_blocking(tmp_path, kind, n
     assert (path / "payload").exists() and not other.exists()
 
 
-@pytest.mark.parametrize("filler", ["\n", " ", "[", "worktree", "bare "])
-def test_reading_a_strange_config_takes_no_time(tmp_path, filler):
-    path = stale(tmp_path)
+@pytest.mark.parametrize("nonsense, gone", [
+    (b"\n" * 60000, True), (b" " * 60000, True), (b"worktree" * 7500, True), (b"url = a\0b\n", True),
+    (b"url = \xff\xfe\n", True), (b"[" * 60000, False), (b"bare " * 12000, False), (b"u\0rl = a\n", False),
+    (bytes(range(256)) * 250, False), (b'[a "' + b"x" * 30000 + b'"]\n' + b"b\n" * 15000, False)])
+def test_strange_config_is_read_as_git_does_at_little_cost(tmp_path, caplog, nonsense, gone):
+    path, other = stale(tmp_path), stale(tmp_path, PREFIXES[1])
     git(path, "init", "-q", "--bare", "store.git")
-    with (path / "store.git" / "config").open("a") as config:
-        config.write("\n" + filler * (60000 // len(filler)))
+    with (path / "store.git" / "config").open("ab") as config:
+        config.write(nonsense)
     age(path)
+    backlog = reaper.Backlog()
+    backlog.names = [other.name, path.name]
     begin = time.thread_time()
+    assert reaper.sweep(tmp_path, ttl=1, backlog=backlog) == 1 + gone
+    assert time.thread_time() - begin < 0.5
+    assert path.exists() != gone and not other.exists()
+    assert ("git configuration" in caplog.text) != gone
+
+
+@pytest.mark.parametrize("config", [
+    "# worktree = .", "; worktree = .", "# bare = true", "[other]\nworktree = .", "[other]\nbare = true",
+    '[core "sub"]\nworktree = .\nbare = true', "bare = true\nbare = no", "worktree =", "[other]\nurl = \\\nworktree = ."])
+def test_store_with_an_outside_working_folder_needs_proof_to_go(tmp_path, config):
+    path, outside = stale(tmp_path), tmp_path / "outside"
+    git(tmp_path, "init", "-q", f"--separate-git-dir={path / 'store'}", str(outside))
+    with (path / "store" / "config").open("a") as stream:
+        stream.write(config + "\n")
+    # Git ignores this file, as the extension is off.
+    (path / "store" / "config.worktree").write_text("[core]\nbare = true\nworktree = .\n")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 0
+    assert (path / "store" / "HEAD").exists()
+
+
+@pytest.mark.parametrize("bare", ["bare", "bare = Yes", "bare = false\n[CORE] BARE = true # comment"])
+def test_bare_and_submodule_stores_are_removed(tmp_path, bare):
+    path = stale(tmp_path)
+    git(path, "init", "-q", "--bare", "plain.git")
+    (path / "plain.git" / "config").write_text(f"[core]\n{bare}\n")
+    repo = repository(path / "repo")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(repository(path / "library")), "sub")
+    # Moves core.worktree of the submodule's store into its config.worktree.
+    git(repo / "sub", "sparse-checkout", "set", "folder")
+    assert "worktree = " in (repo / ".git" / "modules" / "sub" / "config.worktree").read_text()
+    age(path)
     assert reaper.sweep(tmp_path, ttl=1) == 1
-    assert time.thread_time() - begin < 1  # one pattern search holds the GIL throughout
+
+
+def test_broken_config_does_not_hide_the_per_worktree_one(tmp_path):
+    path, outside = stale(tmp_path), tmp_path / "outside"
+    outside.mkdir()
+    repo = repository(path / "repo")
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    git(repo, "config", "--worktree", "core.worktree", str(outside))
+    with (repo / ".git" / "config").open("a") as config:
+        config.write("url = open\\")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 0
+    assert (repo / ".git" / "HEAD").exists()
+
+
+@pytest.mark.parametrize("program, reason", [
+    (None, "git cannot be run"), ("#!/missing", "git cannot be run"), ("#!/bin/sh\nexit 3", "git cannot read"),
+    ("#!/bin/sh\nexit 0", "git cannot read"), ("#!/bin/sh\nexec /bin/sleep 30", "git took too long")])
+def test_without_a_working_git_only_folders_with_a_repository_stay(tmp_path, monkeypatch, caplog, program, reason):
+    path, other = stale(tmp_path), stale(tmp_path, PREFIXES[1])
+    repository(path / "repo")
+    age(path)
+    (tmp_path / "bin").mkdir()
+    if program:
+        (tmp_path / "bin" / "git").write_text(program + "\n")
+        (tmp_path / "bin" / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setattr(reaper, "GIT_SECONDS", 0.2)
+    backlog = reaper.Backlog()
+    for _ in range(2):
+        backlog.names = [name.name for name in (other, path) if name.exists()]
+        reaper.sweep(tmp_path, ttl=1, backlog=backlog)
+    assert (path / "payload").exists() and not other.exists()
+    assert sum(reason in message for message in caplog.messages) == 1
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_git_cut_off_by_the_end_of_a_pass_gets_the_next_one(tmp_path, monkeypatch, caplog, recovers):
+    path, other = stale(tmp_path), stale(tmp_path, PREFIXES[1])
+    repository(path / "repo")
+    age(path)
+    program = tmp_path / "git"
+    program.write_text("#!/bin/sh\nexec /bin/sleep 30\n")
+    program.chmod(0o755)
+    backlog = reaper.Backlog()
+    backlog.names = [other.name, path.name]
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(tmp_path))
+        patch.setattr(reaper, "SWEEP_SECONDS", 0.3)
+        assert reaper.sweep(tmp_path, ttl=1, backlog=backlog) == 0
+        assert backlog.more and backlog.names[-1] == path.name and not caplog.messages
+        if not recovers:
+            assert reaper.sweep(tmp_path, ttl=1, backlog=backlog) == 0
+            assert backlog.names == [other.name] and "git took too long" in caplog.text
+    assert reaper.sweep(tmp_path, ttl=1, backlog=backlog) == 1 + recovers
+    assert path.exists() != recovers and not other.exists()
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hard link"])
@@ -797,22 +892,15 @@ def test_clean_up_never_touches_what_replaced_its_receipt(tmp_path, kind):
     assert outside.read_text() == "keep" and stat.S_IMODE(outside.stat().st_mode) == 0o640
 
 
-@pytest.mark.parametrize("kind", ["slow listing", "undeletable"])
-def test_pass_without_progress_lets_other_folders_go(tmp_path, monkeypatch, caplog, kind):
+def test_pass_without_progress_lets_other_folders_go(tmp_path, monkeypatch, caplog):
     path, other = stale(tmp_path), stale(tmp_path, PREFIXES[1])
     for index in range(5):
         (path / f"stuck-{index}").touch()
     age(path)
     path = path.rename(removal_name(path))
     (path / "payload").unlink()
-    inode = path.stat().st_ino
     clock = [1000.0]
-    scandir, unlink = os.scandir, os.unlink
-
-    def scan(target):
-        if kind == "slow listing" and isinstance(target, int) and os.fstat(target).st_ino == inode:
-            clock[0] += 3
-        return scandir(target)
+    unlink = os.unlink
 
     def remove(name, **kwargs):
         if str(name).startswith("stuck"):
@@ -823,7 +911,6 @@ def test_pass_without_progress_lets_other_folders_go(tmp_path, monkeypatch, capl
     backlog = reaper.Backlog()
     with monkeypatch.context() as patch:
         patch.setattr(time, "monotonic", lambda: clock[0])
-        patch.setattr(os, "scandir", scan)
         patch.setattr(os, "unlink", remove)
         for _ in range(2):  # rounds
             backlog.names = [other.name, path.name] if other.exists() else [path.name]
@@ -831,10 +918,155 @@ def test_pass_without_progress_lets_other_folders_go(tmp_path, monkeypatch, capl
             if backlog.more:
                 assert reaper.sweep(tmp_path, ttl=1, backlog=backlog) == 1
             assert not backlog.more and not other.exists()
-    reason = "No time left to delete anything" if kind == "slow listing" else "Permission denied"
     assert [message for message in caplog.messages if "Owned scratch" in message] == [
-        f"Owned scratch {path.name} was not removed: {reason}"]
+        f"Owned scratch {path.name} was not removed: Permission denied"]
     assert reaper.sweep(tmp_path, ttl=1) == 1
+
+
+class Listing:
+    """os.scandir with a hand in what it yields."""
+
+    def __init__(self, entries, change):
+        self.entries, self.change = entries, change
+
+    def __enter__(self):
+        return self.change(self.entries)
+
+    def __exit__(self, *error):
+        self.entries.close()
+
+
+@pytest.mark.parametrize("seconds", [0.5, 3])
+def test_listing_that_never_fits_in_a_pass_still_finishes(tmp_path, monkeypatch, caplog, seconds):
+    path = stale(tmp_path)
+    (path / "flat").mkdir()
+    for index in range(20):
+        (path / "flat" / f"file-{index}").touch()
+    age(path)
+    path = path.rename(removal_name(path))
+    clock, scandir = [1000.0], os.scandir
+
+    def slow(entries):
+        for entry in entries:
+            clock[0] += seconds
+            yield entry
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(os, "scandir",
+                        lambda target: Listing(scandir(target), slow) if isinstance(target, int) else scandir(target))
+    backlog, passes = reaper.Backlog(), 1
+    while not reaper.sweep(tmp_path, ttl=1, backlog=backlog):
+        assert backlog.more and (path / MARKER).exists() and passes < 50
+        passes += 1
+    assert passes > 4 and not path.exists() and not caplog.messages
+
+
+@pytest.mark.parametrize("cleanup", ["sweep", "normal"])
+def test_entries_a_listing_skips_or_gains_are_not_a_fault(tmp_path, monkeypatch, caplog, cleanup):
+    scandir, late = os.scandir, []
+
+    def unsteady(entries):
+        entries = list(entries)
+        for index, entry in enumerate(entries):
+            if entry.name.startswith("file-") and len(late) < 3:
+                late.append(Path(directory) / "flat" / f"late-{len(late)}")
+                late[-1].mkdir()
+            if entry.name == "vanishing":
+                (directory / "flat" / "vanishing").unlink(missing_ok=True)
+            if index % 3 != 1 or len(entries) < 5:  # only deletions make a listing skip
+                yield entry
+
+    def scan(target):
+        return Listing(scandir(target), unsteady) if isinstance(target, int) else scandir(target)
+
+    def fill(path):
+        (path / "flat").mkdir()
+        for name in ["vanishing", *(f"file-{index}" for index in range(40))]:
+            (path / "flat" / name).touch()
+            (path / name).touch()
+
+    if cleanup == "sweep":
+        path = stale(tmp_path)
+        fill(path)
+        age(path)
+        directory = path.rename(removal_name(path))
+        monkeypatch.setattr(os, "scandir", scan)
+        assert reaper.sweep(tmp_path, ttl=1) == 1
+    else:
+        with temp_scratch.scratch_directory(PREFIXES[1], root=tmp_path) as name:
+            fill(Path(name))
+            directory = removal_name(Path(name))
+            monkeypatch.setattr(os, "scandir", scan)
+    assert len(late) == 3 and not list(tmp_path.glob("ai-shuffle-*")) and not caplog.messages
+
+
+def test_folder_that_keeps_refilling_ends_the_normal_clean_up_with_its_receipt(tmp_path, monkeypatch):
+    unlink = os.unlink
+
+    def refill(name, **kwargs):
+        unlink(name, **kwargs)
+        with open(f"{name}x", "x", opener=lambda file, flags: os.open(file, flags, dir_fd=kwargs["dir_fd"])):
+            pass
+
+    with (pytest.raises(OSError, match="Refilled") as caught,
+          temp_scratch.scratch_directory(PREFIXES[1], root=tmp_path) as directory):
+        (Path(directory) / "file").touch()
+        monkeypatch.setattr(os, "unlink", refill)
+    assert caught.value.errno == errno.ENOTEMPTY and (removal_name(Path(directory)) / MARKER).exists()
+
+
+@pytest.mark.parametrize("where", ["outside", "inside"])
+@pytest.mark.parametrize("name", ["gitdir", "commondir", ".git"])
+def test_linked_git_pointer_is_read_from_the_links_own_folder(tmp_path, name, where):
+    path = stale(tmp_path)
+    # Right for the link's folder; from the file's folder it would lead elsewhere.
+    target = tmp_path / "outside" if where == "outside" else path / "repo"
+    target.mkdir()
+    (path / "deep" / "er").mkdir(parents=True)
+    (path / "pointer").write_text("gitdir: " * (name == ".git") + os.path.relpath(target, path / "deep" / "er") + "\n")
+    (path / "deep" / "er" / name).symlink_to("../../pointer")
+    (path / "loop").mkdir()
+    (path / "loop" / ".git").symlink_to(".git")
+    (path / "gone").mkdir()
+    (path / "gone" / ".git").symlink_to("missing")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == (where == "inside")
+    assert path.exists() == (where == "outside")
+
+
+def test_repository_serving_outside_through_a_linked_pointer_is_kept(tmp_path):
+    path = stale(tmp_path)
+    git(repository(path / "repo"), "worktree", "add", "-q", str(tmp_path / "outside"))
+    pointer = path / "repo" / ".git" / "worktrees" / "outside" / "gitdir"
+    pointer.rename(pointer.with_name("renamed"))
+    pointer.symlink_to("renamed")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 0
+    git(tmp_path / "outside", "status")
+
+
+def test_linked_git_folder_inside_does_not_keep_the_tree(tmp_path):
+    path = stale(tmp_path)
+    (path / "work").mkdir()
+    (path / "work" / ".git").symlink_to(repository(path / "repo") / ".git")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 1
+
+
+def test_unmarked_folder_made_again_at_the_old_name_is_never_touched(tmp_path, monkeypatch):
+    path = stale(tmp_path)
+    rename = os.rename
+
+    def renamed(source, target, **kwargs):
+        rename(source, target, **kwargs)
+        path.mkdir(mode=0o700)
+        (path / "new").touch()
+        age(path)
+
+    monkeypatch.setattr(os, "rename", renamed)
+    for _ in range(3):
+        reaper.sweep(tmp_path, ttl=1)
+    assert (path / "new").exists() and not removal_name(path).exists()
 
 
 def test_command_line_with_the_old_name_still_protects_a_begun_deletion(tmp_path):
