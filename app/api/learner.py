@@ -419,6 +419,10 @@ def _undo(rule_id, body: RuleVersion):
             store.save_memory(history[-1]["text"], memory_id=rule_id,
                               expected_revision=body.expected_revision, provenance=old.get("provenance"),
                               durable=True, key=key, scope=scope, when=old.get("when") or _RULE_WHEN)
+            if scope and scope != old.get("scope", "global"):
+                from fluid.codemode.continual import make_room_for_rules
+
+                make_room_for_rules(store, scope, {rule_id})  # it is one more there
             return {"restored": _saved(store, rule_id)}
         if not _forget_rule(store, rule_id, body.expected_revision):
             raise HTTPException(404, _NOT_FOUND)

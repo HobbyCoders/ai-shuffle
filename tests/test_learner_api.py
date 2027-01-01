@@ -206,6 +206,34 @@ def test_a_rule_names_the_project_a_chat_taught_it_in(world):
         assert rule(client, entry.id)["scope_label"] == label
 
 
+def teach_in(store, scope, text):
+    return store.save_memory(text, scope=scope, provenance="user", durable=True, key=behavior.rule_key("all", text))
+
+
+def test_undo_into_a_full_project_makes_room_for_the_rule(world):
+    client, store = world
+    web = "project:pv2-web"
+    oldest, *_, back = [teach_in(store, web, f"When step {n} fails: stop there.")
+                        for n in range(behavior.MAX_LEARNED_RULES)]
+    store.save_memory(back.text, memory_id=back.id, scope="global", provenance="user", durable=True, key=back.key)
+    teach_in(store, web, "When a build fails: read its log.")
+    response = client.post(f"{BASE}/rules/{back.id}/undo", json=version(rule(client, back.id)))
+    assert response.status_code == 200 and response.json()["restored"]["scope_label"] == "Website"
+    held = {m.id for m in store.memories() if m.scope == web}
+    assert len(held) == behavior.MAX_LEARNED_RULES and back.id in held and oldest.id not in held
+
+
+def test_undo_says_why_when_the_same_rule_was_deleted_in_another_project(world):
+    client, store = world
+    text = "When a build fails: read its log."
+    here, there = teach_in(store, "project:pv2-web", text), teach_in(store, "project:api", text)
+    store.save_memory(text, memory_id=here.id, scope="global", provenance="user", durable=True, key=here.key)
+    assert client.request("DELETE", f"{BASE}/rules/{there.id}", params=version(rule(client, there.id))).is_success
+    response = client.post(f"{BASE}/rules/{here.id}/undo", json=version(rule(client, here.id)))
+    assert response.status_code == 409 and "previously deleted" in response.json()["detail"]
+    assert rule(client, here.id)["scope_label"] == "All projects"
+
+
 def test_undo_refuses_to_move_a_rule_onto_a_family_slot_another_rule_holds(world):
     client, store = world
     text = "When reporting: lead with the result."

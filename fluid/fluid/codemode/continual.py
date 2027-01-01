@@ -284,6 +284,31 @@ def _rule_age(m: Any) -> tuple[float, float, str]:
             f"{m.origin}:{str(m.id).split(':')[-1]}")
 
 
+def make_room_for_rules(store, scope: str, keep: set[str]) -> list[str]:
+    """Hold the learned rules of ``scope`` at ``behavior.MAX_LEARNED_RULES``
+    after one was saved or moved there: the rules changed longest ago are
+    archived (Recall still finds them, the owner can restore one), never one in
+    ``keep`` and never a rule the owner wrote or kept. A newer correction
+    outranks the stalest learned rule; refusing it would need the owner to make
+    room. Returns the archived ids."""
+    from fluid.codemode import behavior
+
+    learned = [m for m in store.memories()
+               if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
+    over = len(learned) - behavior.MAX_LEARNED_RULES
+    retired: list[str] = []
+    for stale in sorted((m for m in learned if m.id not in keep), key=_rule_age):
+        if len(retired) >= over:
+            break
+        try:
+            if store.retire_memory(stale.id, reason="made room for a newer learned rule",
+                                   expected_revision=stale.revision, automatic=True):
+                retired.append(stale.id)
+        except ValueError:
+            continue  # disputed between workers or changed meanwhile: the next oldest goes
+    return retired
+
+
 def _copy_sets(members: list[Any]) -> list[tuple[Any, list[Any]]]:
     """Sets of rules in one group that are word for word the same rule
     (behavior.same_rule): the oldest with its copies. Ordered only by what
@@ -2840,7 +2865,7 @@ class Synthesizer:
         written = set() if written is None else written
         written.update(c.partition(":")[2] for c in changed if c.startswith("rule:"))
         for scope in dict.fromkeys(m.scope for m in added):
-            changed.extend(f"retired-rule:{rid}" for rid in self._make_room_for_rules(scope, written))
+            changed.extend(f"retired-rule:{rid}" for rid in make_room_for_rules(self._store, scope, written))
         return changed
 
     def _said_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str | None:
@@ -2863,31 +2888,6 @@ class Synthesizer:
         if said is not None:
             return said
         return self._project if str(self._project).startswith(("project:", "git:")) else "global"
-
-    def _make_room_for_rules(self, scope: str, keep: set[str]) -> list[str]:
-        """Hold the learned rules of ``scope`` at ``behavior.MAX_LEARNED_RULES``
-        after new ones were saved: the rules changed longest ago are archived (Recall
-        still finds them, the owner can restore one), never one in ``keep`` and
-        never a rule the owner wrote or kept. A newer correction outranks the
-        stalest learned rule; refusing it would need the owner to make room.
-        Returns the archived ids."""
-        from fluid.codemode import behavior
-
-        learned = [m for m in self._store.memories()
-                   if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
-        over = len(learned) - behavior.MAX_LEARNED_RULES
-        retired: list[str] = []
-        for stale in sorted((m for m in learned if m.id not in keep), key=_rule_age):
-            if len(retired) >= over:
-                break
-            try:
-                if self._store.retire_memory(
-                        stale.id, reason="made room for a newer learned rule",
-                        expected_revision=stale.revision, automatic=True):
-                    retired.append(stale.id)
-            except ValueError:
-                continue  # disputed between workers or changed meanwhile: the next oldest goes
-        return retired
 
     def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
         """The live rule for ``applies_to`` that is ``body``
