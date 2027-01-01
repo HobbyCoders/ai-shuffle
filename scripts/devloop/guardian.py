@@ -41,7 +41,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.core.temp_scratch import remove_scratch
+from app.core.temp_scratch import removal_name, remove_scratch
 
 ROOT = Path(__file__).resolve().parents[2]
 POLL_SECONDS = 0.5
@@ -206,6 +206,8 @@ def _private_socket_dir(value: object) -> Path | None:
 def cleanup(status_path: Path, scratch: Path, launcher_pid: int, launcher_identity: str) -> list[str]:
     """Undo what the dead launcher left behind; returns what was done."""
     done: list[str] = []
+    if not os.path.lexists(scratch):
+        scratch = removal_name(scratch)  # the launcher died while deleting it
     status = _read_owned_json(status_path)
     names_launcher = bool(status) and status.get("pid") == launcher_pid \
         and status.get("pid_identity") == launcher_identity
@@ -245,7 +247,8 @@ def cleanup(status_path: Path, scratch: Path, launcher_pid: int, launcher_identi
     if owned:
         with suppress(OSError):
             remove_scratch(scratch)
-        action = "failed to remove owned scratch" if scratch.exists() else "removed owned scratch"
+        left = scratch.exists() or removal_name(scratch).exists()
+        action = "failed to remove owned scratch" if left else "removed owned scratch"
         done.append(f"{action} {scratch}")
     return done
 

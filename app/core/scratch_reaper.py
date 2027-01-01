@@ -16,8 +16,8 @@ import time
 from pathlib import Path
 
 from app.core.temp_scratch import (
-    CONDEMNED, EMPTIED, MARKER, PREFIXES, devloop_status_path, last_written, open_directory,
-    process_identity, remove_scratch)
+    MARKER, PREFIXES, REMOVED, devloop_status_path, last_written, open_directory, process_identity,
+    refuse_mounts, removal_name, remove_scratch)
 
 log = logging.getLogger(__name__)
 MAX_ENTRIES = 10000
@@ -373,20 +373,26 @@ def _check_outside_git(path, target, root):
         raise _Kept("it shares a git repository or worktree with a folder outside it")
 
 
+def _read_git_file(path):
+    """A small regular file, never through a link and never waiting for a writer."""
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        data = stream.read(65537) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else None
+    if data is None or len(data) > 65536:
+        raise _Kept("it holds a git file that is not a small regular file")
+    return os.fsdecode(data)
+
+
 def _check_git_file(path, info, root):
     # .git: a linked worktree's or submodule's git directory. gitdir: the worktree
     # a repository serves. commondir: the repository a worktree's metadata is for.
     if stat.S_ISLNK(info.st_mode):
         return _check_outside_git(path, path, root)
-    if not stat.S_ISREG(info.st_mode):
-        return
-    with open(path, encoding="utf-8", errors="surrogateescape") as stream:
-        target = stream.read(65536).strip()
+    target = _read_git_file(path).rstrip("\r\n")  # other spaces belong to the path
     if os.path.basename(path) == ".git":
-        if not target.startswith("gitdir:"):
+        if not target.startswith("gitdir: "):
             return  # git does not accept it as a pointer either
-        target = target.removeprefix("gitdir:").strip()
-    _check_outside_git(path, target.replace("\0", ""), root)
+        target = target.removeprefix("gitdir: ")
+    _check_outside_git(path, target, root)
 
 
 def _check_git_store(path, root):
@@ -394,15 +400,17 @@ def _check_git_store(path, root):
     config = ""
     for name in ("config", "config.worktree"):
         try:
-            config += Path(path, name).read_text(encoding="utf-8", errors="surrogateescape") + "\n"
+            config += _read_git_file(os.path.join(path, name)) + "\n"
         except FileNotFoundError:
             pass
-    setting = r"^\s*(?:\[[^]\n]*\]\s*)?"  # git also accepts one on its section's line
-    worktrees = re.findall(setting + r"worktree\s*=\s*(.*?)\s*$", config, re.I | re.M)
+    # Not a parser of git's syntax: whatever is not plainly a path keeps the tree.
+    worktrees = re.findall(r"(?<![\w-])worktree[ \t]*=(.*)", config, re.I)
+    if re.search(r"\[include", config, re.I) or any(re.search(r'[#;"\\]', target) for target in worktrees):
+        raise _Kept("it holds a git configuration too complex to check")
     for target in worktrees:
-        _check_outside_git(os.path.join(path, "config"), target.strip('"'), root)
+        _check_outside_git(os.path.join(path, "config"), target.strip(" \t\r"), root)
     if (not worktrees and os.path.basename(path) != ".git"
-            and not re.search(setting + r"bare\s*=\s*true\s*$", config, re.I | re.M)):
+            and not re.search(r"^[ \t]*(?:\[[^]\n]*\][ \t]*)?bare[ \t]*=[ \t]*true[ \t\r]*$", config, re.I | re.M)):
         # git init --separate-git-dir: the store does not say where its files are.
         raise _Kept("it holds a git store whose working folder is unknown")
 
@@ -429,41 +437,41 @@ def _check_tree(root, pending, cutoff, device, deadline):
 
 
 def _dead_owner(path, cutoff, proc):
-    """The receipt's stat if it proves that an old, finished process owned the folder."""
+    """Whether the receipt proves that an old, finished process owned the folder."""
     marker = path / MARKER
     info = marker.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 1024:
-        return None
+        return False
     try:
         receipt = json.loads(marker.read_text(encoding="utf-8"))
     except (ValueError, RecursionError):
-        return None
-    if (not isinstance(receipt, dict) or receipt.get("version") != 1 or receipt.get("uid") != os.getuid()
-            or not isinstance(receipt.get("created"), (int, float))
-            or not 0 < receipt["created"] <= cutoff
-            or type(receipt.get("pid")) is not int or receipt["pid"] <= 0
-            or not isinstance(receipt.get("start"), str)
-            or process_identity(receipt["pid"], proc) == receipt["start"]):
-        return None
-    return info
+        return False
+    return (isinstance(receipt, dict) and receipt.get("version") == 1 and receipt.get("uid") == os.getuid()
+            and isinstance(receipt.get("created"), (int, float))
+            and 0 < receipt["created"] <= cutoff
+            and type(receipt.get("pid")) is int and receipt["pid"] > 0
+            and isinstance(receipt.get("start"), str)
+            and process_identity(receipt["pid"], proc) != receipt["start"])
 
 
 def _reap(path, references, cutoff, proc, deadline, backlog):
     """True once the folder is gone, False if it stays, None to continue next pass."""
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-            or any(str(path) in ref for ref in references)):
+            # A command line still has the name from before the deletion began.
+            or any(str(path).removesuffix(REMOVED) in ref for ref in references)):
         return False
+    begun = path.name.endswith(REMOVED)
     try:
-        receipt = _dead_owner(path, cutoff, proc)
+        if not _dead_owner(path, cutoff, proc):
+            return False
     except FileNotFoundError:
-        if not path.name.endswith(EMPTIED) or last_written(info) > cutoff:
+        if not begun or last_written(info) > cutoff:
             return False
         path.rmdir()  # refuses a folder that holds anything
         return True
-    if receipt is None:
-        return False
-    if stat.S_IMODE(receipt.st_mode) != CONDEMNED:
+    if not begun:
+        refuse_mounts(path)
         identity = (info.st_dev, info.st_ino)
         if backlog.tree is None or backlog.tree[0] != identity:
             backlog.tree = (identity, [str(path)])
@@ -473,6 +481,8 @@ def _reap(path, references, cutoff, proc, deadline, backlog):
         current = path.lstat()
         if (current.st_dev, current.st_ino) != identity:
             return False
+        path = path.rename(removal_name(path))
+        backlog.names[-1] = path.name
     return remove_scratch(path, cutoff=cutoff, deadline=deadline) or None
 
 
@@ -498,20 +508,19 @@ def sweep(root=None, *, ttl=21600, proc=Path("/proc"), now=None, backlog=None):
         _disabled("process metadata is unavailable")
         return 0
     while backlog.names and time.monotonic() < deadline:
-        name = backlog.names[-1]
         try:
-            if not name.startswith(tuple(protected_prefixes)):
-                gone = _reap(root / name, references, cutoff, proc, deadline, backlog)
+            if not backlog.names[-1].startswith(tuple(protected_prefixes)):
+                gone = _reap(root / backlog.names[-1], references, cutoff, proc, deadline, backlog)
                 if gone is None:
                     break
                 removed += gone
         except _Kept as kept:
             if str(kept):
-                backlog.report(name, str(kept))
+                backlog.report(backlog.names[-1], str(kept))
         except FileNotFoundError:
             pass  # removed or changed by somebody else meanwhile
         except (OSError, ValueError, RecursionError) as error:
-            backlog.report(name, getattr(error, "strerror", None) or str(error))
+            backlog.report(backlog.names[-1], getattr(error, "strerror", None) or str(error))
         backlog.names.pop()
         backlog.tree = None
     backlog.more = bool(backlog.names)

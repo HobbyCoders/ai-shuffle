@@ -15,7 +15,7 @@ from typing import Iterator
 
 import pytest
 
-from app.core.temp_scratch import cleanup_on_sigterm, remove_scratch, scratch_directory
+from app.core.temp_scratch import cleanup_on_sigterm, removal_name, remove_scratch, scratch_directory
 
 
 def _retry_refilled_scratch(directory: Path, error: OSError) -> None:
@@ -36,11 +36,12 @@ def _retry_refilled_scratch(directory: Path, error: OSError) -> None:
               f"({error}); removed after retry", file=sys.stderr)
         return
 
-    # The receipt is still there, so the app's reaper can take what is left.
+    # What is left usually still has its receipt, so the app's reaper can take it.
+    left = directory if directory.exists() else removal_name(directory)
     entries = []
-    for parent in (directory, directory / "pytest"):
+    for parent in (left, left / "pytest"):
         try:
-            entries.extend(str(path.relative_to(directory))
+            entries.extend(str(path.relative_to(left))
                            for path in islice(parent.iterdir(), 5))
         except OSError as diagnostic_error:
             print(f"NOTE: pytest scratch listing failed for {parent}: {diagnostic_error}",
@@ -48,7 +49,7 @@ def _retry_refilled_scratch(directory: Path, error: OSError) -> None:
     # This runs after pytest unconfigure, outside the warnings summary. Report
     # leftovers explicitly, then preserve the original failure: a persistent
     # leaking writer must still make CI red, even if diagnostics also fail.
-    print(f"WARNING: pytest scratch refilled during cleanup: {directory} "
+    print(f"WARNING: pytest scratch refilled during cleanup: {left} "
           f"({error}); leftover after 3 retries; entries: {entries!r}", file=sys.stderr)
     raise error
 

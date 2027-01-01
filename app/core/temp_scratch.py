@@ -3,6 +3,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -13,12 +14,10 @@ from pathlib import Path
 
 MARKER = ".ai-shuffle-scratch-owner"
 PREFIXES = ("ai-shuffle-ci-", "ai-shuffle-pytest-", "ai-shuffle-probe-", "ai-shuffle-preview-", "ai-shuffle-browser-")
-#: Added to the name of a folder that holds nothing but its receipt, so that the
-#: empty folder left by a crash right after the receipt went is still known as ours.
-EMPTIED = ".removed"
-#: Mode of the receipt once deletion has begun. What remains is then rubbish,
-#: whatever its half-deleted repositories or new directory times look like.
-CONDEMNED = 0o400
+#: Added to a folder's name when its deletion begins. What remains is then
+#: rubbish, whatever its half-deleted repositories or new directory times look like.
+REMOVED = ".removed"
+MOUNTS = Path("/proc/self/mountinfo")
 
 
 def devloop_status_directory():
@@ -77,6 +76,24 @@ def last_written(info):
     return min(info.st_mtime, info.st_ctime)
 
 
+def removal_name(path):
+    """What a scratch folder is called once its deletion has begun."""
+    return path if path.name.endswith(REMOVED) else path.with_name(path.name + REMOVED)
+
+
+def refuse_mounts(*folders):
+    """Raise OSError if anything is mounted on or below one of the folders.
+
+    A bind mount from the same filesystem looks like a plain directory to stat.
+    """
+    folders = [os.fsencode(os.path.join(os.path.realpath(folder.parent), folder.name)) for folder in folders]
+    for line in MOUNTS.read_bytes().split(b"\n"):
+        if line:
+            mount = re.sub(rb"\\([0-7]{3})", lambda octal: bytes([int(octal[1], 8)]), line.split(b" ")[4])
+            if any(mount == folder or mount.startswith(folder + b"/") for folder in folders):
+                raise OSError(errno.EBUSY, "Mount inside scratch")
+
+
 def open_directory(name, device, *, parent=None):
     """Open a real directory on ``device``, never a link, giving its owner access.
 
@@ -95,76 +112,84 @@ def open_directory(name, device, *, parent=None):
         os.close(handle)
 
 
-def _empty(directory, device, cutoff, deadline, *, keep=None):
-    """Delete what an open directory holds; False if the deadline came first.
+class _Pass:
+    """The limits of one deletion pass, and what came of it."""
 
-    An entry that cannot be deleted does not save the rest: the first such error
-    is raised at the end.
-    """
-    failure = None
+    def __init__(self, device, cutoff, deadline):
+        self.device, self.cutoff, self.deadline = device, cutoff, deadline
+        self.removed = False  # anything at all
+        self.failure = None  # the first entry that could not be deleted; the rest still goes
+
+
+def _empty(directory, run, *, keep=None):
+    """Delete what an open directory holds; False if the deadline came first."""
     with os.scandir(directory) as entries:
         entries = list(entries)
     for entry in entries:
         if entry.name == keep:
             continue
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= run.deadline:
             return False
         try:
             if entry.is_dir(follow_symlinks=False):
-                child = open_directory(entry.name, device, parent=directory)
+                child = open_directory(entry.name, run.device, parent=directory)
                 try:
-                    if not _empty(child, device, cutoff, deadline):
+                    if not _empty(child, run):
                         return False
                 finally:
                     os.close(child)
                 os.rmdir(entry.name, dir_fd=directory)
             else:
-                if cutoff is not None and last_written(entry.stat(follow_symlinks=False)) > cutoff:
+                if run.cutoff is not None and last_written(entry.stat(follow_symlinks=False)) > run.cutoff:
                     raise ValueError("written to during deletion")
                 os.unlink(entry.name, dir_fd=directory)
+            run.removed = True
         except FileNotFoundError:
             continue
         except OSError as error:
-            failure = failure or error
-    if failure:
-        raise failure
+            run.failure = run.failure or error
     return True
 
 
 def remove_scratch(path, *, cutoff=None, deadline=float("inf")):
     """Delete a scratch folder; False if the deadline came first.
 
-    The receipt goes last, so that a folder cut off at any point stays known as
-    ours and a later sweep finishes it. With ``cutoff``, a file written since
-    then stops the deletion with ValueError.
+    It is renamed first and its receipt goes last, so that a folder cut off at
+    any point stays known as ours: a later call or sweep finishes it. With
+    ``cutoff``, a file written since then stops the deletion with ValueError.
+    A pass that could not delete anything raises OSError.
     """
     path = Path(path)
     if not Path("/proc/self/stat").exists():
         shutil.rmtree(path)
         return True
+    last = removal_name(path)
+    refuse_mounts(path, last)
     try:
-        device = path.lstat().st_dev
+        if last != path:
+            path.rename(last)
+    except FileNotFoundError:
+        pass  # an earlier call already renamed it
+    try:
+        device = last.lstat().st_dev
     except FileNotFoundError:
         return True
-    directory = open_directory(path, device)
+    run = _Pass(device, cutoff, deadline)
+    directory = open_directory(last, device)
     try:
-        marker = path / MARKER
-        receipt = marker.read_bytes() if marker.is_file() else None
-        if receipt is not None:
-            marker.chmod(CONDEMNED)
-        if not _empty(directory, device, cutoff, deadline, keep=MARKER):
-            return False
+        finished = _empty(directory, run, keep=MARKER)
     finally:
         os.close(directory)
-    last = path if path.name.endswith(EMPTIED) else path.rename(path.with_name(path.name + EMPTIED))
+    if not finished and run.removed:
+        return False
+    if run.failure:
+        raise run.failure
+    if not finished:
+        raise OSError(errno.ETIMEDOUT, "No time left to delete anything")
     (last / MARKER).unlink(missing_ok=True)
-    try:
-        last.rmdir()
-    except OSError:  # a process still inside it wrote again: it stays ours
-        if receipt is not None:
-            (last / MARKER).write_bytes(receipt)
-        last.rename(path)
-        raise
+    last.rmdir()
+    if last != path and os.path.lexists(path):
+        raise OSError(errno.ENOTEMPTY, "Created again during deletion", str(path))
     return True
 
 
