@@ -236,6 +236,8 @@ def newest_utterance(entries) -> str:
         if e["role"] == "user":
             parts.append(e["text"])
             first = e
+            if e.get("after_reply") and not is_noise("".join(reversed(parts))):
+                break  # The listening sound before it was dropped (caption).
         elif e["text"].strip():
             if _one_utterance(next((b for b in reversed(ordered[:at]) if b["role"] == "user"), None), first):
                 continue
@@ -930,6 +932,14 @@ class VoiceStream:
         user = self.pending["user"].rstrip()
         return bool(user) and not is_noise(user) and not user.endswith("?") and is_backchannel(self.pending["assistant"])
 
+    def _caller_paused(self, start_ms: float | None) -> bool:
+        """Caller words starting now come a real pause after their last ones."""
+        last = next((e for e in reversed(self.transcript) if e["role"] == "user"), None)
+        new = {"start_ms": start_ms, "session": self.reconnects}
+        if last is not None and _same_clock(last, new):
+            return not _one_utterance(last, new)
+        return (time.monotonic() - self.last_user_caption_at) * 1000 >= ONE_UTTERANCE_GAP_MS
+
     async def flush(self, *, keep_reply: bool = False):
         """Store the pending exchange as one voice turn.
 
@@ -1117,7 +1127,10 @@ class VoiceStream:
         # between two parts of one thought: drop it and keep the caller's
         # words together as one request.
         if role == "user" and self.last_caption_role == "assistant":
-            if self._is_mid_thought_backchannel():
+            # A reply with a part spoken after these late words is an answer.
+            if self._reply_cut(start_ms) is None and self._is_mid_thought_backchannel():
+                if _SENTENCE_END.search(self.pending["user"]) and self._caller_paused(start_ms):
+                    stamp["after_reply"] = True  # One request still, but words of their own.
                 self.pending["assistant"] = ""
                 self.reply_starts, self.reply_timed = [], True
                 self.caption_ids["assistant"] += 1
@@ -1275,8 +1288,8 @@ class VoiceStream:
 
     def late_words_wait(self) -> float:
         """How long a handoff opened now waits for words not transcribed yet."""
-        roles = [e["role"] for e in self.transcript if e.get("seq", 0) > self.delegated_seq
-                 and not e.get("typed") and e["text"].strip()]
+        roles = [e["role"] for e in _spoken_order(e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
+                                                  and not e.get("typed") and e["text"].strip())]
         if roles and roles[-1] == "user":
             return 0.0
         if "user" in roles and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:

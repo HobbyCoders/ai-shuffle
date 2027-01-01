@@ -82,7 +82,8 @@ async def test_stop_ends_the_running_turn_and_the_queue_and_sends_no_message(moc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("before", ["nothing", "small talk", "acknowledgement", "small talk and acknowledgement"])
+@pytest.mark.parametrize("before", ["nothing", "small talk", "acknowledgement", "small talk and acknowledgement",
+                                    "small talk transcribed after its answer", "small talk that ends after its answer"])
 async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, before):
     """GPT Live can open the handoff before it sends the caller's words."""
     call, delegate = _call(monkeypatch), AsyncMock()
@@ -92,8 +93,13 @@ async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, bef
     monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.3)
     monkeypatch.setattr(voice_stream, "SETTLE_MAX_S", 1.0)
     if "small talk" in before:
-        await call.caption("user", "How's your day?")
-        await call.caption("assistant", "Pretty good.")
+        captions = [("user", "How's your day?", 1000), ("assistant", "Pretty good.", 3000)]
+        if "ends after" in before:  # "Okay." is an answer here, not a listening sound.
+            captions = [("user", "That", 1000), ("assistant", "Okay.", 3000), ("user", " sounds good.", 1500)]
+        elif "transcribed after" in before:
+            captions.reverse()
+        for role, text, start in captions:
+            await call.caption(role, text, start_ms=start)
         await asyncio.sleep(0.35)
     if "acknowledgement" in before:
         await call.caption("assistant", "Okay, stopping.")
@@ -140,6 +146,21 @@ async def test_a_stop_on_a_new_provider_session_is_not_joined_to_the_old_one(mon
     call.reconnects += 1
     await _say_at(call, "Stop.", 1000)
     stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,start,stops", [
+    ("That sounds good.", 4000, True), ("That sounds good.", 1900, False), ("Do not", 4000, False)])
+async def test_a_dropped_listening_sound_still_separates_a_later_stop(monkeypatch, first, start, stops):
+    """"Okay." after the caller's words is dropped as a listening sound."""
+    call, stop = _call(monkeypatch), AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    delegate = AsyncMock(return_value="")
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    await call.caption("user", first, 1600, start_ms=1000)
+    await call.caption("assistant", "Okay.", 1850, start_ms=1700)
+    await _say_at(call, "Stop.", start)
+    assert (stop.await_count, delegate.await_count) == ((1, 0) if stops else (0, 1))
 
 
 async def _say_at(call, text, start_ms):
