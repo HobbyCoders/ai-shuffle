@@ -45,6 +45,12 @@ _workers: set[asyncio.Task] = set()
 # words still in flight (or a continued sentence) join the same request.
 SETTLE_QUIET_S = 0.7
 SETTLE_MAX_S = 3.0
+# A handoff can arrive before any transcript of the words it is for. It waits
+# this long for them, so a short "Stop." is not taken as nothing said.
+LATE_WORDS_WAIT_S = 2.0
+# Caller words this close together are one utterance even when the voice was
+# heard between them: it may still be talking when the caller cuts in.
+ONE_UTTERANCE_GAP_MS = 700
 # Caller speech with no reply yet is held this long before a checkpoint stores
 # it, so a pause to think does not split one request into two chat messages.
 HOLD_UNANSWERED_S = 10.0
@@ -63,6 +69,7 @@ _BACKCHANNEL_WORDS = frozenset({
 
 # Non-lexical sounds a transcript can contain when only noise or breath was heard.
 _NOISE_WORDS = frozenset({"uh", "um", "umm", "hm", "hmm", "mm", "mmm", "mhm", "ah", "oh", "er", "erm", "huh"})
+_TRAILING_NOISE = re.compile(rf"(?:\b(?:{'|'.join(sorted(_NOISE_WORDS))})\b\W*)+$", re.IGNORECASE)
 
 
 NO_REQUEST_NOTE = ("No words were heard for that handoff, so nothing was handed off. "
@@ -87,6 +94,8 @@ STATUS_TOLD_NOTE = "You just told the caller the current work status; do not rep
 # idle was taken as the request): closed quietly, never a second chat turn.
 ALREADY_HANDED_OFF_NOTE = ("These words were already handed off as a request and are being worked on; "
                            "its reply arrives later as its own note. Say nothing new about it now.")
+ALREADY_STOPPED_NOTE = ("The caller's stop was already carried out and answered. Nothing was handed off. "
+                        "Say nothing new about it now.")
 MERGED_REQUEST_NOTE = ("This handoff was combined with the request already handed off "
                        "while the user was still speaking; its result will follow.")
 # Call health (#1824). The browser is told how long ago the last microphone
@@ -186,6 +195,69 @@ def only_control_asides(entries) -> bool:
                for role, group in groupby(entries, key=lambda e: e["role"]) if role == "user")
 
 
+def _same_clock(a: dict, b: dict) -> bool:
+    """Both carry a start time, on the timeline of the same provider session."""
+    return None not in (a.get("start_ms"), b.get("start_ms")) and a.get("session") == b.get("session")
+
+
+def _spoken_order(entries) -> list[dict]:
+    """Caption deltas in the order they were spoken: GPT Live can transcribe
+    the caller after the reply. Those without times keep their arrival order."""
+    ordered: list[dict] = []
+    for e in entries:
+        at = len(ordered)
+        while at and _same_clock(e, ordered[at - 1]) and (
+                (e["start_ms"], e["role"] != "user") < (ordered[at - 1]["start_ms"], ordered[at - 1]["role"] != "user")):
+            at -= 1
+        ordered.insert(at, e)
+    return ordered
+
+
+def _finished(text: str) -> bool:
+    """``text`` holds words and ends a sentence. An "um" finishes nothing."""
+    words = _TRAILING_NOISE.sub("", text)
+    return not is_noise(words) and _SENTENCE_END.search(words) is not None
+
+
+def _same_thought(said: list[dict], reply: list[dict], after: dict) -> bool:
+    """The caller carries on with ``said`` in ``after``, across a voice ``reply``.
+
+    They do when hardly any time passed since their last sound: the voice was
+    talking over them. A listening sound ("Mm-hmm.") also leaves an unfinished
+    sentence open for as long as the caller pauses. An "um" on its own is not a
+    thought to carry on with.
+    """
+    words = "".join(e["text"] for e in said)
+    if is_noise(words):
+        return False
+    last = said[-1]
+    if _same_clock(last, after):
+        gap = after["start_ms"] - max(last["start_ms"], last.get("offset_ms") or 0)
+        if gap < ONE_UTTERANCE_GAP_MS:
+            return True
+    else:
+        gap = (after["at"] - last["at"]) * 1000 if "at" in last and "at" in after else ONE_UTTERANCE_GAP_MS
+    # A sound caption() dropped was whole when it was judged; here it may be in pieces.
+    listening = all(e.get("listening") for e in reply) or is_backchannel("".join(e["text"] for e in reply))
+    return listening and (gap < ONE_UTTERANCE_GAP_MS or not _finished(words))
+
+
+def _caller_thoughts(entries) -> list[str]:
+    """What the caller said in ``entries``, in spoken order, split where the
+    voice answered. Caption deltas can split a word: they are joined as they came."""
+    thoughts, said, reply = [], [], []
+    for by_caller, group in groupby(_spoken_order(entries), key=lambda e: e["role"] == "user"):
+        turn = list(group)
+        if not by_caller:
+            reply = turn
+            continue
+        if said and any(re.search(r"\w", e["text"]) for e in reply) and not _same_thought(said, reply, turn[0]):
+            thoughts.append(said)
+            said = []
+        said = said + turn
+    return ["".join(e["text"] for e in thought) for thought in (*thoughts, said)]
+
+
 def newest_utterance(entries) -> str:
     """The caller's newest utterance in ``entries``: their words back to the
     voice's last spoken words.
@@ -194,18 +266,10 @@ def newest_utterance(entries) -> str:
     shortcut and Grok's check_work alike: turns the voice already answered
     (small talk, an earlier status question) are not part of the question.
     Voice words after the caller's (spoken with the tool call) do not end it.
-    Entries are caption deltas that can split a word ("What", "'s running?"):
-    they are joined as they came, and noise is judged on the joined text."""
-    parts = []
-    for e in reversed(entries):
-        if e["role"] == "user":
-            parts.append(e["text"])
-        elif e["text"].strip():
-            if not is_noise("".join(reversed(parts))):
-                break
-            parts = []  # Only an "um" since the voice spoke: not part of the words before it.
-    text = "".join(reversed(parts)).strip()
-    return "" if is_noise(text) else text
+    Read in spoken order, and a voice talking over the caller does not split
+    what they say: "Do not", reply, "stop." is never taken for "stop.".
+    Only an "um" since the voice spoke leaves the words before it newest."""
+    return next((words.strip() for words in reversed(_caller_thoughts(entries)) if not is_noise(words)), "")
 
 
 def live_session_config(config: dict, history: list[dict]) -> dict:
@@ -659,6 +723,8 @@ class VoiceStream:
         # for this call's last words to be stored (take_over).
         self.finished = asyncio.Event()
         self.transcript: deque[dict] = deque(maxlen=200)
+        # Voice sounds left out of the transcript (caption), for as_heard only.
+        self.listening_sounds: deque[dict] = deque(maxlen=50)
         self.pending = {"user": "", "assistant": ""}
         # Where each pending reply fragment starts: (start_ms on the session
         # timeline, offset into pending["assistant"]). False once a fragment
@@ -669,6 +735,8 @@ class VoiceStream:
         self.caption_ids = {"user": 0, "assistant": 0}
         self.delegations: set[str] = set()
         self.delegation_task: asyncio.Task | None = None
+        # The tasks handing requests to the chat now, oldest first (start_handoff).
+        self.submitting: dict[asyncio.Task, None] = {}
         self.send_lock = asyncio.Lock()
         self.flush_lock = asyncio.Lock()
         # The pending caller text was typed into the call, not spoken.
@@ -685,6 +753,7 @@ class VoiceStream:
         self.status_told_turn = -1
         self.settling_turn = 0
         self.converted_seq: int | None = None
+        self.converted_note = ALREADY_HANDED_OFF_NOTE
         self.transcript_seq = 0
         self.delegated_seq = 0
         self.last_user_caption_at = 0.0
@@ -1033,6 +1102,16 @@ class VoiceStream:
         for content in commentary_chunks(STATUS_NOTE + sentence, self.append_bytes):
             await self.send({"type": "session.commentary.append", "delegation_id": delegation_id, "content": content})
 
+    async def stop_work(self, delegation_id: str | None) -> None:
+        """Carry out a spoken "stop" now; it never waits in the chat as a message."""
+        from app.core import voice_stop
+        _stopped, note = await voice_stop.carry_out(self.session_id, self.submitting, self.progress,
+                                                    api_user_id=self.api_user_id)
+        for content in commentary_chunks(note, self.append_bytes):
+            await self.send({"type": "session.commentary.append", "delegation_id": delegation_id, "content": content})
+        # The chat shows who stopped it now, not at the next checkpoint.
+        await self.flush(keep_reply=True)
+
     async def caption(self, role: str, delta: str, offset: int = 0, *, start_ms: float | None = None,
                       response_id: str | None = None, item_id: str | None = None,
                       typed_uploads: list[str] | None = None, typed: str | None = None):
@@ -1070,6 +1149,8 @@ class VoiceStream:
                 self.pending["assistant"] = ""
                 self.reply_starts, self.reply_timed = [], True
                 self.caption_ids["assistant"] += 1
+                self.listening_sounds.extend(
+                    {**e, "listening": True} for e in self.transcript if e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)
                 self.transcript = deque(
                     (e for e in self.transcript if not (e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)),
                     maxlen=self.transcript.maxlen,
@@ -1106,7 +1187,7 @@ class VoiceStream:
         self.last_caption_role = role
         self.transcript_seq += 1
         self.transcript.append({"role": role, "text": delta, "offset_ms": offset, "start_ms": start_ms,
-                                "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
+                                "session": self.reconnects, "at": time.monotonic(), "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
         if role == "assistant":
             if start_ms is None:
                 self.reply_timed = False
@@ -1214,6 +1295,36 @@ class VoiceStream:
             await self.send({"type": "session.commentary.append", "delegation_id": delegation_id,
                              "content": "The delegated task failed. No successful result was returned."})
 
+    def start_handoff(self, work) -> None:
+        """Run ``work``, a handoff to the chat, in its own task."""
+        self.delegation_task = task = asyncio.create_task(work)
+        _workers.add(task)
+        task.add_done_callback(_workers.discard)
+        self.submitting[task] = None
+        task.add_done_callback(lambda done: self.submitting.pop(done, None))
+
+    def as_heard(self, entries: list[dict], since: int) -> list[dict]:
+        """``entries``, all after ``since``, with the voice's listening sounds
+        back in: one can be the answer that ends what the caller said."""
+        return sorted([*entries, *(e for e in self.listening_sounds if e["seq"] > since)], key=lambda e: e.get("seq", 0))
+
+    def late_words_wait(self) -> float:
+        """How long a handoff opened now waits for words not transcribed yet."""
+        entries = self.as_heard([e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
+                                 and not e.get("typed")], self.delegated_seq)
+        heard = [e for e in _spoken_order(entries) if e["text"].strip()]
+        if heard and heard[-1]["role"] == "user":
+            # "Stop" can be the start of "Stop the dev server."
+            return 0.0 if _finished(_caller_thoughts(entries)[-1]) else SETTLE_QUIET_S
+        if any(e["role"] == "user" for e in heard) and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:
+            return SETTLE_QUIET_S  # The voice just spoke, most likely in answer to those words.
+        return LATE_WORDS_WAIT_S  # Nothing heard, or only words answered a while ago.
+
+    async def await_late_words(self) -> None:
+        heard, deadline = self.last_user_seq, time.monotonic() + self.late_words_wait()
+        while self.last_user_seq == heard and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+
     async def settle_speech(self):
         """Wait briefly for the caller's transcript to go quiet.
 
@@ -1231,6 +1342,7 @@ class VoiceStream:
 
     async def dispatch_when_settled(self):
         try:
+            await self.await_late_words()
             await self.settle_speech()
         finally:
             ids, self.settling = self.settling or [], None
@@ -1257,13 +1369,17 @@ class VoiceStream:
                 return
         if self.converted_seq is not None and self.converted_seq == before and not any(
                 e["role"] == "user" and not is_noise(e["text"]) for e in entries):
-            # check_work already handed these words off (Grok): one request, one turn.
+            # check_work already handled these words (Grok): one request, one turn.
             await self.send({"type": "session.thinking.append", "delegation_id": ids[0],
-                             "content": ALREADY_HANDED_OFF_NOTE})
+                             "content": self.converted_note})
+            return
+        from app.core.voice_stop import is_stop_request
+        spoken = newest_utterance(self.as_heard(entries, before))  # Older words are context, not the request.
+        if is_stop_request(spoken):
+            await self.stop_work(ids[0])
             return
         if self.progress is not None:
             from app.core.voice_status import is_status_question
-            spoken = newest_utterance(entries)  # Older words are context, not the question.
             status = is_status_question(spoken)
             already_told = self.has_check_work and self.status_told_turn == turn and (status or not spoken.strip())
             if self.lease is not None and (already_told or status):
@@ -1368,9 +1484,7 @@ class VoiceStream:
                                          "content": "Too much work is already running to take this request. Ask the user to repeat it once the current work finishes."})
                     else:
                         self.settling, self.settling_turn = [did], self.caller_turn
-                        self.delegation_task = asyncio.create_task(self.dispatch_when_settled())
-                        _workers.add(self.delegation_task)
-                        self.delegation_task.add_done_callback(_workers.discard)
+                        self.start_handoff(self.dispatch_when_settled())
                 elif kind in ("error", "session.error"):
                     raise ValueError(str((event.get("error") or {}).get("message") or "The Live API rejected an event."))
                 elif kind == "session.closed":
@@ -1541,10 +1655,8 @@ class VoiceStream:
             if getattr(self.lease, "task", None) and uploads is None and not file_note:
                 self.lease.pause()
                 entry["desktop_correction"] = (self.lease, self.lease.revision)
-            self.delegation_task = asyncio.create_task(self.run_delegation(
+            self.start_handoff(self.run_delegation(
                 None, [entry], file_note=file_note, uploads=uploads, request_key=key))
-            _workers.add(self.delegation_task)
-            self.delegation_task.add_done_callback(_workers.discard)
         await self.emit({"type": "text.accepted", "id": identity})
 
     async def receive_browser(self):

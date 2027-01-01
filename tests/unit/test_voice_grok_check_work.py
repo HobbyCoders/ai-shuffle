@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 from websockets.exceptions import ConnectionClosed
 
-from app.core import voice_progress, voice_status, voice_stream
+from app.core import voice_progress, voice_status, voice_stop, voice_stream
 from app.core.voice_grok import (
     APP_NOTE_LEAD,
     CHECK_WORK_HANDED_OFF,
@@ -34,7 +34,7 @@ from app.core.voice_progress import (
     VoiceProgress,
 )
 from app.core.voice_remote import command_id
-from app.core.voice_stream import ALREADY_HANDED_OFF_NOTE, STATUS_TOLD_NOTE
+from app.core.voice_stream import ALREADY_HANDED_OFF_NOTE, ALREADY_STOPPED_NOTE, STATUS_TOLD_NOTE
 from tests.unit.test_voice_stream import Upstream
 
 IDLE = {"chat": "idle", "queued_requests": 0, "running": [], "finished_waiting": [],
@@ -260,6 +260,7 @@ def idle_call(monkeypatch, status=IDLE):
                         lambda s: "Nothing is running." if s.get("chat") == "idle" else "You are working on it.")
     call = grok()
     call.flush = AsyncMock()  # Storing the transcript is not under test.
+    monkeypatch.setattr(voice_stream, "LATE_WORDS_WAIT_S", 0.0)  # Words are put straight into the transcript.
     call.progress = VoiceProgress("s", call.send, append_bytes=call.append_bytes)
     return call
 
@@ -419,3 +420,63 @@ async def test_an_open_handoff_counts_as_work_in_flight(monkeypatch, delegate):
     await receive(call, [COMMIT, CHECK])
     ((_, output),) = outputs(call.upstream)
     assert output.endswith(CHECK_WORK_NEW_REQUEST) and delegate == []
+
+
+# ---------------------------------------------------------------------------
+# A spoken stop, on either tool and in either event order
+# ---------------------------------------------------------------------------
+
+def heard(text):
+    return {"type": "conversation.item.input_audio_transcription.completed", "item_id": "i1", "transcript": text}
+
+
+@pytest.fixture
+def stop_work(monkeypatch):
+    stop = AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    return stop
+
+
+@pytest.mark.asyncio
+async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, delegate, stop_work):
+    """Even while the exchange before it is still being stored."""
+    monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.01)
+    call = idle_call(monkeypatch, WORKING)
+    monkeypatch.setattr(voice_stream, "LATE_WORDS_WAIT_S", 2.0)
+    await call.caption("user", "How's your day going?")
+    await call.caption("assistant", "Pretty good, thanks.")
+
+    async def slow_store(**_kwargs):
+        await asyncio.sleep(0.2)
+
+    call.flush = slow_store
+    await receive_open(call, [COMMIT, HANDOFF], [heard("Stop.")])
+    stop_work.assert_awaited_once()
+    assert delegate == [] and call.submitting == {}
+    assert outputs(call.upstream) == [("tool-1", HANDOFF_RECEIPT)]
+    assert voice_stop.STOPPED_NOTE in user_notes(call.upstream)[-1]
+
+
+@pytest.mark.asyncio
+async def test_check_work_for_a_stop_at_idle_starts_no_turn(monkeypatch, delegate, stop_work):
+    call = idle_call(monkeypatch)
+    status_question(call, "Cancel that.")
+    await receive(call, [COMMIT, CHECK])
+    stop_work.assert_awaited_once()
+    assert delegate == [] and outputs(call.upstream) == [("look-1", voice_stop.STOPPED_NOTE)]
+    assert responses(call.upstream) == 1
+    # A handoff for the same words is closed: neither a request nor "say it again".
+    await shortcut(call, "tool-1")
+    assert delegate == [] and stop_work.await_count == 1
+    assert outputs(call.upstream)[-1] == ("tool-1", voice_progress.NOTE_PREFIX + ALREADY_STOPPED_NOTE)
+
+
+async def receive_open(call, first, then):
+    """Like ``receive``, with ``then`` arriving after the calls in ``first`` started."""
+    call.upstream.events = [json.dumps(f) for f in first]
+    await call.receive_upstream()
+    await asyncio.sleep(0.1)
+    call.upstream.events = [json.dumps(f) for f in then]
+    await call.receive_upstream()
+    await asyncio.gather(*call.check_tasks, call.delegation_task)
+    await asyncio.sleep(0)

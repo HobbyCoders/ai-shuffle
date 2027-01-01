@@ -1300,6 +1300,25 @@ async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_b
                if any(result.get("incomplete") for result in results) else {})}
 
 
+async def stop_chat(session_id: str, owner: Optional[str]) -> dict:
+    """The chat's Stop button for a caller that is not the chat page.
+
+    Runs on ``owner``, the network worker that runs the chat, or here when it
+    is None. Answers as :func:`interrupt_owned_session`; raises
+    ``control.RunnerUnreachable`` (``MaybeApplied`` when it may have stopped)
+    or ``control.ControlRefused`` for another worker's chat.
+    """
+    if owner:
+        from app.network import control
+        return await control.interrupt(owner, session_id, "stop", stop_background=True, source="user_stop")
+    from app.core import turn_claim
+    from app.db.async_database import run_sync
+    result = await interrupt_owned_session(session_id, "stop", stop_background=True, source="user_stop")
+    # Another runner executing this chat reacts now, not on its next poll.
+    await run_sync(turn_claim.notify_turns_changed, session_id)
+    return result
+
+
 def get_streaming_sessions() -> list:
     """Get list of currently streaming session IDs"""
     return get_session_pool().streaming_session_ids()

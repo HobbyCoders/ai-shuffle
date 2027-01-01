@@ -494,6 +494,7 @@ before the call (options ride in the tag: `[voice:relay reply_delay_ms=800]`):
 | `status-after-small-talk` | Small talk the voice answers itself, then "Is it done yet?" handed off with nothing running: the app answers from its state ("Nothing is running. ..."), and no chat turn starts. |
 | `status-twice` | Two status questions in a row, each handed off at idle: each gets its own answer from the app's state, and no chat turn starts. |
 | `mute-mixed` | On `long-work`: "just tell me when it's done", then "Keep me posted, skip the updates and reboot the server" (a work request, not a mute): the progress line is said once, then the result. |
+| `stop` | On the same long work, the caller says "Stop." while the command runs: the app ends the work at once, one confirmation is said and no result follows. |
 | `mute-work-request` | On `long-work`: "Skip the updates and reboot the server" is a work request, not a mute: the progress line is said once, then the result. |
 
 Steps (one key each): `wait_audio_ms` (wait for that much speech-level
