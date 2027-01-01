@@ -44,7 +44,8 @@ runs only when the user asked for it, checked here by the host:
    before the slower older-history search) :func:`remembered_by_owner`
    reads the calling chat's principal's saved memories, one snapshot per
    start. A model counts when a live memory names it positively: saved at
-   the user's request (``protected``; an agent's own durable save and
+   the user's request (``protected``, as is the owner's own message kept
+   by ``fluid.codemode.standing``; an agent's own durable save and
    learned or inferred facts are the agent's word, not the owner's), not
    harvested from tool output, not archived, superseded or conflicted,
    visible on this worker, scoped ``global`` or to the calling chat's
@@ -770,6 +771,7 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
         from app.core.fluid_memory import owner_root, store_for_owner
         from app.db import database
         from fluid.codemode.facts import is_superseded, usefulness, visible_on
+        from fluid.codemode.standing import is_grant, is_key
         from fluid.context.screening import screen_findings
 
         row = database.get_session(session_id)
@@ -790,6 +792,8 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
                 # Recall-only, never routing authority.
                 and not str(entry.get("key") or "").startswith("memory.coexist.")
                 and entry.get("provenance", "session") != "tool"
+                # The owner's own message, only as it was kept.
+                and (not is_key(entry.get("key")) or is_grant(entry))
                 and not is_superseded(entry) and not entry.get("conflicted")
                 and not entry.get("retired_at")
                 and visible_on(entry, local)

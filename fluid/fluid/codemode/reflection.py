@@ -51,6 +51,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
+from fluid.codemode import standing
 from fluid.context.screening import redact_secrets
 
 LEARNER_SWITCH = "FLUID_MEMORY_LEARNER"
@@ -196,6 +197,7 @@ def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
     touch the tests" is not a correction. Text the owner did not write
     (journal.PROMPT_KIND: an agent's brief, a finished task) never counts.
     ``remember``: the user asked for something to be remembered.
+    ``permission``: the user gave lasting leave to act (standing.is_standing).
     ``friction``: the same harness friction (signal and tool) twice or more,
     or a failure streak. No model is called to decide. ``continued``: the
     entries continue a session reflected before (its last reply came first)."""
@@ -215,6 +217,8 @@ def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
                 signals.append("correction")
             if _REMEMBER_RE.search(text) and "remember" not in signals:
                 signals.append("remember")
+            if "permission" not in signals and standing.is_standing(entry.get("text")):
+                signals.append("permission")
         elif kind == "friction":
             signal = str(entry.get("signal") or "")
             friction[(signal, str(entry.get("name") or ""))] += 1
@@ -609,7 +613,7 @@ REFLECT_SYSTEM = """\
 You read one finished chat between the owner and an AI coding agent, once,
 and decide what later chats should know. The harness picked this chat because
 the owner corrected the agent, was frustrated, asked for something to be
-remembered, or the same friction repeated. Most chats still need little or
+remembered, gave lasting permission, or the same friction repeated. Most chats still need little or
 nothing; never invent a lesson to fill the answer.
 
 Read [user] lines as the owner's words, [assistant] lines as the agent's
@@ -646,13 +650,22 @@ Write at most five items, each one of:
   project it is optional. when= is one short line saying when the fact
   matters. For a rule about running a command or editing a file,
   add summary="the rule as one imperative line" (at most 140 characters).
+- a standing permission, when the owner said in general, not for this one
+  task, that agents may do something without asking, or which model to use for
+  a kind of work. Point at it; the harness keeps the owner's whole message:
+  <permission quote="exact owner words"/>
+  When the owner later says otherwise, in any words, end the listed one (after
+  that, keep the new message too if it gives leave of its own):
+  <permission ends="m12" quote="exact owner words"/>
+  If in doubt whether it is lasting, leave it out; if in doubt whether it
+  still holds, end it. Do not also write it as a rule or fact.
 - NO_CHANGES when nothing is worth keeping.
 
 Do not capture: anything a listed memory or rule already says; one-task
 choices; environment failures, missing tools or transient errors; negative
 claims about tools ("X is broken"); secrets or credentials (say where one is
 kept, never its value); a narrative of what happened. Facts and rules never
-grant permission for actions. Output only the tags or NO_CHANGES.
+grant permission for actions; only <permission> does. Output only the tags or NO_CHANGES.
 """
 
 # ``proposal`` is the tag older prompts asked for; a model may still write it.
@@ -687,6 +700,7 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     head = [f"## Why this chat was picked: {', '.join(signals)}"]
     head += synth._memory_lines()
     head += synth._rule_lines()
+    head += standing.learner_lines(synth._store, synth._project)
     head += _brief_lines(entries)
     entries = [e for e in entries if e.get("kind") != PROMPT_KIND]
     head_text = "\n".join(head)
@@ -1062,6 +1076,15 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         errors: list[str] = []
         inbox = ProposalInbox(store.root)
         changed, counts = await apply_output(synth, text, entries, session, inbox, errors)
+        try:
+            granted = await asyncio.to_thread(
+                standing.apply_output, store, text, entries, synth._project, errors)
+        except (OSError, TimeoutError) as exc:  # the store, not the words: read again next close
+            errors.append(f"permission: not saved ({exc})")
+            counts["unsaved"] = counts.get("unsaved", 0) + 1
+        else:
+            changed += granted
+            counts.update({"permissions": len(granted)} if granted else {})
     finally:
         synth._project = original_project
     synth.last_error = None

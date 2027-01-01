@@ -339,6 +339,23 @@ def test_the_roster_lists_routing_memories_under_the_subagent_default(world):
     assert mo.ROUTING_HEADER not in _contract(session_id=None)
 
 
+def test_the_owners_own_standing_message_routes_only_as_it_was_kept(world):
+    import time
+
+    from fluid.codemode import standing
+
+    store, errors = store_for_owner("local"), []
+    said = {"kind": "user", "by": "owner", "text": "From now on use Opus for every review.", "ts": time.time()}
+    assert standing.apply_output(store, '<permission quote="use Opus for every review"/>', [said], None, errors), errors
+    [held] = standing.live(store.memories(), None)
+    assert mo.remembered_by_owner("parent", "opus").id == held.id
+    assert mo.remembered_by_owner("parent", "haiku") is None
+    # Changed by something that does not know these records: no authority.
+    store.save_memory("Use Haiku for every review.", memory_id=held.id, protected=True,
+                      expected_revision=held.revision)
+    assert mo.remembered_by_owner("parent", "haiku") is None
+
+
 # Shared, explicit expected outcomes: which models each wording authorizes.
 _WORDING_MATRIX = json.loads((Path(__file__).parents[2] / "fluid/tests/fixtures/memory-routing-wording.json").read_text())
 

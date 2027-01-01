@@ -48,6 +48,7 @@ from fluid.codemode.facts import (
     is_superseded,
     written_when,
 )
+from fluid.codemode.standing import is_grant
 from fluid.codemode.relevance import _STOP, _recall_text, _recall_words
 
 # Identity facts render by their text in every snapshot (mirrors the set in
@@ -381,7 +382,7 @@ def is_candidate(entry: Mapping[str, Any]) -> bool:
     key = str(entry.get("key") or "")
     return not (always_applies(entry) or is_superseded(entry) or entry.get("conflicted")
                 or key in IDENTITY_KEYS
-                or is_rule_key(key) or key.startswith(_RECALL_ONLY_PREFIX))
+                or is_rule_key(key) or is_grant(entry) or key.startswith(_RECALL_ONLY_PREFIX))
 
 
 def with_explicit(triggers: Triggers, explicit: Mapping[str, Any] | None) -> Triggers:
@@ -460,7 +461,7 @@ def _owner_rule(entry: Mapping[str, Any], when: str | None) -> bool:
     key = str(entry.get("key") or "")
     return bool(entry.get("protected")) and not (
         is_superseded(entry) or entry.get("conflicted") or entry.get("retired_at")
-        or key in IDENTITY_KEYS or is_rule_key(key) or key.startswith(_RECALL_ONLY_PREFIX)
+        or key in IDENTITY_KEYS or is_rule_key(key) or is_grant(entry) or key.startswith(_RECALL_ONLY_PREFIX)
         or screen_findings(str(entry.get("text") or "")) or screen_findings(when or ""))
 
 
