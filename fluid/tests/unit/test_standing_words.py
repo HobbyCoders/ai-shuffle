@@ -27,6 +27,8 @@ def said(text: str, kind: str = "user") -> list[dict]:
     "Merge green PRs without asking me.",
     "no need to confirm deletes in the scratch folder",
     "Don’t ask me, whenever it’s green merge it",
+    "You don't have to ask me before merging.",
+    "You don't need permission to push docs.",
 ])
 def test_lasting_leave_is_recognised(sentence):
     assert standing.is_standing(sentence)
@@ -43,6 +45,10 @@ def test_lasting_leave_is_recognised(sentence):
     "Always wait for my approval.",
     "Should agents always merge without asking?",
     "Don't always merge.",
+    "You don't have permission to merge.",
+    "You do not have my approval to always deploy",
+    "No permission to delete anything automatically",
+    "I never gave you permission to merge automatically",
     "", None,
 ])
 def test_one_answer_a_limit_or_a_question_is_not_lasting_leave(sentence):

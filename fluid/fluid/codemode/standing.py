@@ -40,10 +40,14 @@ _END = re.compile(r"[.!?](?=\s|$)|\n")
 _NEGATED = re.compile(r"\b(don'?t|do not|never|not|no longer|stop|quit|can'?t|cannot|won'?t|shouldn'?t|"
                       r"mustn'?t|isn'?t|aren'?t|unless|except)\b")
 _ASK = r"(ask(ing)?|wait(ing)?|confirm(ing|ation)?|permission|approval|check(ing)? with me)"
-# "don't ask me", "stop asking", "no need to keep asking", "never wait for my ok".
+# "don't ask me", "stop asking", "no need to keep asking", "never wait for my ok",
+# "you don't need permission". Not "you don't have permission": that is a refusal,
+# so "have" counts only as "have to".
 _STOP_ASKING = re.compile(
-    r"\b(don'?t|do not|never|stop|quit|no need|needn'?t|don'?t need|do not need|don'?t have|do not have)\s+"
-    r"((to|need|have|keep|even|ever|bother|always)\s+)*" + _ASK + r"\b")
+    r"\b(don'?t|do not|never|stop|quit|no need|needn'?t)\s+"
+    r"((to|need|have to|keep|even|ever|bother|always)\s+)*" + _ASK + r"\b")
+_REFUSED = re.compile(r"\b(don'?t|do not|never|no longer) (have|had|get|got|gave|give)\b[^.!?]*\b(permission|approval)\b"
+                      r"|\b(no|not my|without my|never my) (permission|approval)\b")
 _WITHOUT = re.compile(r"\bwithout\s+(\w+\s+){0,2}" + _ASK + r"\b")
 _LASTING = re.compile(
     r"\b(always|whenever|any ?time|every ?time|each time|from now on|going forward|in (the )?future|"
@@ -90,7 +94,7 @@ def is_standing(sentence: Any) -> bool:
     """Whether the owner's ``sentence`` is lasting leave to act, rather than
     one answer, a question or a restriction. Errs towards no."""
     text = " ".join(str(sentence or "").replace("’", "'").lower().split())
-    if not text or text.endswith("?") or _ONCE.search(text):
+    if not text or text.endswith("?") or _ONCE.search(text) or _REFUSED.search(text):
         return False
     free = _STOP_ASKING.search(text)
     if free:
