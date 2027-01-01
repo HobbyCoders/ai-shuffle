@@ -106,7 +106,7 @@ async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, bef
     call.settling = ["d1"]
     call.start_handoff(call.dispatch_when_settled())
     await asyncio.sleep(0.1)
-    await call.caption("user", "Stop.")
+    await call.caption("user", "Stop.", start_ms=9000 if "small talk" in before else None)
     await call.delegation_task
     stop.assert_awaited_once()
     delegate.assert_not_awaited()
@@ -161,6 +161,48 @@ async def test_a_dropped_listening_sound_still_separates_a_later_stop(monkeypatc
     await call.caption("assistant", "Okay.", 1850, start_ms=1700)
     await _say_at(call, "Stop.", start)
     assert (stop.await_count, delegate.await_count) == ((1, 0) if stops else (0, 1))
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatch):
+    call, stop = _call(monkeypatch), AsyncMock()
+    delegate = AsyncMock(return_value="")
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    await call.caption("user", "Stop", start_ms=1000)
+    await asyncio.sleep(0.05)
+    monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.3)
+    call.last_user_caption_at -= 1  # Quiet for longer than the settle time already.
+    call.settling = ["d1"]
+    call.start_handoff(call.dispatch_when_settled())
+    await asyncio.sleep(0.1)
+    await call.caption("user", " the dev server.", start_ms=1400)
+    await call.delegation_task
+    stop.assert_not_awaited()
+    assert delegate.await_args.kwargs["spoken"] == "Stop the dev server."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("captions,stored", [
+    ([("user", "Do", 1000, 1300), ("assistant", "Okay.", 2100, 2300), ("user", " not", 1400, 1800),
+      ("user", " stop.", 2700, 3000)], "Do not stop."),
+    ([("user", "Check the", 1000, 1600), ("assistant", "I", 1800, 1950), ("assistant", " see.", 2100, 2350),
+      ("user", " latest build.", 2000, 2600)], "Check the latest build."),
+])
+async def test_a_listening_sound_never_splits_an_unfinished_sentence(monkeypatch, captions, stored):
+    """Whatever order GPT Live transcribes the two voices in."""
+    from app.core import turn_recorder
+    call, stop = _call(monkeypatch), AsyncMock()
+    delegate = AsyncMock(return_value="")
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    for role, text, start, end in captions:
+        await call.caption(role, text, end, start_ms=start)
+    call.settling = ["d1"]
+    await call.dispatch_when_settled()
+    stop.assert_not_awaited()
+    assert delegate.await_args.kwargs["spoken"] == stored
+    assert [c.args[1:3] for c in turn_recorder.record_voice_exchange.await_args_list] == [(stored, None)]
 
 
 async def _say_at(call, text, start_ms):

@@ -212,9 +212,22 @@ def _spoken_order(entries) -> list[dict]:
     return ordered
 
 
-def _one_utterance(before: dict | None, after: dict | None) -> bool:
-    return bool(before and after and _same_clock(before, after) and after["start_ms"] - max(
-        before["start_ms"], before.get("offset_ms") or 0) < ONE_UTTERANCE_GAP_MS)
+def _one_utterance(before: list[dict], reply: str, after: dict) -> bool:
+    """The caller's words ``before`` and ``after`` a ``reply`` are one utterance.
+
+    They are when hardly any time passed between them: the voice was talking
+    over the caller. A listening sound ("Mm-hmm.") also leaves an unfinished
+    sentence open for as long as the caller pauses.
+    """
+    last = before[-1]
+    if _same_clock(last, after):
+        gap = after["start_ms"] - max(last["start_ms"], last.get("offset_ms") or 0)
+        if gap < ONE_UTTERANCE_GAP_MS:
+            return True
+    else:
+        gap = (after["at"] - last["at"]) * 1000 if "at" in last and "at" in after else ONE_UTTERANCE_GAP_MS
+    return is_backchannel(reply) and (
+        gap < ONE_UTTERANCE_GAP_MS or not _SENTENCE_END.search("".join(e["text"] for e in before)))
 
 
 def newest_utterance(entries) -> str:
@@ -229,23 +242,19 @@ def newest_utterance(entries) -> str:
     what they say: "Do not", reply, "stop." is never taken for "stop.".
     Entries are caption deltas that can split a word ("What", "'s running?"):
     they are joined as they came, and noise is judged on the joined text."""
-    parts, first = [], None
-    ordered = _spoken_order(entries)
-    for at in range(len(ordered) - 1, -1, -1):
-        e = ordered[at]
-        if e["role"] == "user":
-            parts.append(e["text"])
-            first = e
-            if e.get("after_reply") and not is_noise("".join(reversed(parts))):
-                break  # The listening sound before it was dropped (caption).
-        elif e["text"].strip():
-            if _one_utterance(next((b for b in reversed(ordered[:at]) if b["role"] == "user"), None), first):
-                continue
-            if not is_noise("".join(reversed(parts))):
+    turns = [(caller, list(group)) for caller, group in groupby(
+        (e for e in _spoken_order(entries) if e["role"] == "user" or e["text"].strip()), key=lambda e: e["role"] == "user")]
+    words, first = "", None
+    for at in range(len(turns) - 1, -1, -1):
+        caller, group = turns[at]
+        text = "".join(e["text"] for e in group)
+        if caller:
+            words, first = text + words, group[0]
+        elif first is not None and not (at and _one_utterance(turns[at - 1][1], text, first)):
+            if not is_noise(words):
                 break
-            parts, first = [], None  # Only an "um" since the voice spoke: not part of the words before it.
-    text = "".join(reversed(parts)).strip()
-    return "" if is_noise(text) else text
+            words, first = "", None  # Only an "um" since the voice spoke: not part of the words before it.
+    return "" if is_noise(words) else words.strip()
 
 
 def live_session_config(config: dict, history: list[dict]) -> dict:
@@ -699,6 +708,8 @@ class VoiceStream:
         # for this call's last words to be stored (take_over).
         self.finished = asyncio.Event()
         self.transcript: deque[dict] = deque(maxlen=200)
+        # Voice sounds left out of the transcript (caption), for as_heard only.
+        self.listening_sounds: deque[dict] = deque(maxlen=50)
         self.pending = {"user": "", "assistant": ""}
         # Where each pending reply fragment starts: (start_ms on the session
         # timeline, offset into pending["assistant"]). False once a fragment
@@ -932,14 +943,6 @@ class VoiceStream:
         user = self.pending["user"].rstrip()
         return bool(user) and not is_noise(user) and not user.endswith("?") and is_backchannel(self.pending["assistant"])
 
-    def _caller_paused(self, start_ms: float | None) -> bool:
-        """Caller words starting now come a real pause after their last ones."""
-        last = next((e for e in reversed(self.transcript) if e["role"] == "user"), None)
-        new = {"start_ms": start_ms, "session": self.reconnects}
-        if last is not None and _same_clock(last, new):
-            return not _one_utterance(last, new)
-        return (time.monotonic() - self.last_user_caption_at) * 1000 >= ONE_UTTERANCE_GAP_MS
-
     async def flush(self, *, keep_reply: bool = False):
         """Store the pending exchange as one voice turn.
 
@@ -1127,13 +1130,12 @@ class VoiceStream:
         # between two parts of one thought: drop it and keep the caller's
         # words together as one request.
         if role == "user" and self.last_caption_role == "assistant":
-            # A reply with a part spoken after these late words is an answer.
-            if self._reply_cut(start_ms) is None and self._is_mid_thought_backchannel():
-                if _SENTENCE_END.search(self.pending["user"]) and self._caller_paused(start_ms):
-                    stamp["after_reply"] = True  # One request still, but words of their own.
+            if self._is_mid_thought_backchannel():
                 self.pending["assistant"] = ""
                 self.reply_starts, self.reply_timed = [], True
                 self.caption_ids["assistant"] += 1
+                self.listening_sounds.extend(
+                    e for e in self.transcript if e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)
                 self.transcript = deque(
                     (e for e in self.transcript if not (e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)),
                     maxlen=self.transcript.maxlen,
@@ -1170,7 +1172,7 @@ class VoiceStream:
         self.last_caption_role = role
         self.transcript_seq += 1
         self.transcript.append({"role": role, "text": delta, "offset_ms": offset, "start_ms": start_ms,
-                                "session": self.reconnects, "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
+                                "session": self.reconnects, "at": time.monotonic(), "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
         if role == "assistant":
             if start_ms is None:
                 self.reply_timed = False
@@ -1286,13 +1288,20 @@ class VoiceStream:
         self.submitting[task] = None
         task.add_done_callback(lambda done: self.submitting.pop(done, None))
 
+    def as_heard(self, entries: list[dict], since: int) -> list[dict]:
+        """``entries``, all after ``since``, with the voice's listening sounds
+        back in: one can be the answer that ends what the caller said."""
+        return sorted([*entries, *(e for e in self.listening_sounds if e["seq"] > since)], key=lambda e: e.get("seq", 0))
+
     def late_words_wait(self) -> float:
         """How long a handoff opened now waits for words not transcribed yet."""
-        roles = [e["role"] for e in _spoken_order(e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
-                                                  and not e.get("typed") and e["text"].strip())]
-        if roles and roles[-1] == "user":
-            return 0.0
-        if "user" in roles and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:
+        entries = [e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
+                   and not e.get("typed") and e["text"].strip()]
+        heard = _spoken_order(self.as_heard(entries, self.delegated_seq))
+        if heard and heard[-1]["role"] == "user":
+            # "Stop" can be the start of "Stop the dev server."
+            return 0.0 if _SENTENCE_END.search(heard[-1]["text"]) else SETTLE_QUIET_S
+        if any(e["role"] == "user" for e in heard) and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:
             return SETTLE_QUIET_S  # The voice just spoke, most likely in answer to those words.
         return LATE_WORDS_WAIT_S  # Nothing heard, or only words answered a while ago.
 
@@ -1350,12 +1359,12 @@ class VoiceStream:
                              "content": self.converted_note})
             return
         from app.core.voice_stop import is_stop_request
-        if is_stop_request(newest_utterance(entries)):
+        spoken = newest_utterance(self.as_heard(entries, before))  # Older words are context, not the request.
+        if is_stop_request(spoken):
             await self.stop_work(ids[0])
             return
         if self.progress is not None:
             from app.core.voice_status import is_status_question
-            spoken = newest_utterance(entries)  # Older words are context, not the question.
             status = is_status_question(spoken)
             already_told = self.has_check_work and self.status_told_turn == turn and (status or not spoken.strip())
             if self.lease is not None and (already_told or status):

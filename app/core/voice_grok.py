@@ -171,8 +171,9 @@ class GrokVoiceStream(VoiceStream):
     def words_this_turn(self) -> str:
         """The caller's newest utterance not yet handed off (approval answers
         and typed messages, which have their own path, excluded)."""
-        return newest_utterance([e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
-                                 and e.get("seq") not in self.approval_consumed and not e.get("typed")])
+        entries = [e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
+                   and e.get("seq") not in self.approval_consumed and not e.get("typed")]
+        return newest_utterance(self.as_heard(entries, self.delegated_seq))
 
     def late_words_wait(self) -> float:
         return voice_stream.LATE_WORDS_WAIT_S if self.words_owed else 0.0  # xAI says when a caller turn is over.
