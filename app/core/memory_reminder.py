@@ -275,6 +275,19 @@ def _node_text(node: Any) -> str:
     return pinned() if callable(pinned) else ""
 
 
+def holds_permissions(nodes: Sequence[Any]) -> bool:
+    """Whether the chat was ever told what the owner allowed, here or on the
+    worker it came from: then it must hear it when nothing stands any more."""
+    from fluid.codemode.standing import HEADING
+
+    for node in nodes:
+        content = getattr(getattr(node, "message", None), "content", None)
+        blocks = content if isinstance(content, list) else [content]
+        if any(HEADING in (b if isinstance(b, str) else str(getattr(b, "text", "") or "")) for b in blocks):
+            return True
+    return False
+
+
 def newest_full_node(nodes: Sequence[Any]) -> Optional[str]:
     """The id of the newest user node on ``nodes`` that carries a full snapshot."""
     for node in reversed(nodes):

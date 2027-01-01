@@ -1752,7 +1752,7 @@ class _Journal:
     def begin_turn(self) -> None:
         self.events.append(("begin",))
 
-    def record_event(self, kind: str, text: str, model: str | None = None) -> None:
+    def record_event(self, kind: str, text: str, model: str | None = None, **_stamps) -> None:
         self.events.append(("event", kind, text))
 
     def record_tool(self, name: str, input: dict, output: str, is_error: bool) -> None:

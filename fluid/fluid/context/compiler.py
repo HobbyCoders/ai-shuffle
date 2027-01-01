@@ -388,6 +388,11 @@ def compile_prompt(inputs: PromptInputs) -> CompiledPrompt:
                         scope="global",
                     )
                 )
+            from fluid.codemode.standing import place, render_section
+
+            allowed = render_section(store._facts, place(store._facts, project_key_for(inputs.cwd), inputs.cwd))
+            if allowed:
+                sections.append(PromptSection(kind="extra", text=allowed))
         except Exception as exc:  # noqa: BLE001
             degrade(degraded, "learned memory", exc)
     if inputs.include_env:

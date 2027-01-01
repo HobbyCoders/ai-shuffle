@@ -2625,6 +2625,7 @@ def build_options_from_profile(
     # the memory learner. Anything but a string is none.
     _user_words = overrides.get("turn_user_words")
     options.aih_turn_user_words = _user_words if isinstance(_user_words, str) else ""
+    options.aih_turn_user_words_sent = overrides.get("turn_user_words_sent")  # owner_words.words_sent
     options.aih_owner_receipt = {key: overrides.get(key) for key in ("owner_message_at", "owner_input_id")}
     # The scheduler's emergency compaction at the context limit (a pair's
     # last-resort ``/compact``); the fluid adapter hands it to the engine.

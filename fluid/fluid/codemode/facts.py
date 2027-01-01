@@ -2219,6 +2219,37 @@ class FactStore:
             # Busy past USAGE_TIMEOUT_MS: a count is not worth failing a Recall.
             _log.debug("Recall not counted", exc_info=True)
 
+    def store_id(self, *, create=False):
+        """This worker's own id for the store ("" before the first save, unless
+        ``create``)."""
+        found = self._db.meta_field("store_id")
+        if not found and create:
+            with file_transaction(self.lock):
+                doc = self._prepare()
+                self._write(doc)
+            found = doc["store_id"]
+        return str(found or "")
+
+    def grants(self):
+        """The owner's standing permissions by id (fluid.codemode.standing),
+        ended ones included. They are not facts: nothing that dedupes, trims,
+        supersedes or edits facts reaches them."""
+        return dict(self._db.meta_field("grants") or {})
+
+    def merge_grants(self, records):
+        """Join permission records into the store; the ids that changed."""
+        from fluid.codemode import standing
+
+        with file_transaction(self.lock):
+            doc = self._prepare()
+            held = doc.get("grants") or {}
+            joined = standing.aged(standing.join(held, records))
+            changed = [key for key in joined if joined[key] != held.get(key)]
+            if changed:
+                doc["grants"] = joined
+                self._write(doc)
+        return changed
+
     def export(self, *, legacy=False):
         """The replica other workers merge, in the shape older builds read.
 
@@ -2253,7 +2284,7 @@ class FactStore:
                 archived.append(e)
         return {"schema": SCHEMA, "owner": self.owner, "store_id": doc["store_id"],
                 "entries": doc["entries"] + archived, "tombstones": tombstones,
-                "forgotten": forgotten}
+                "forgotten": forgotten, **({"grants": doc["grants"]} if doc.get("grants") else {})}
 
     def merge(self, snapshot):
         if snapshot.get("schema") != SCHEMA or snapshot.get("owner") != self.owner:
@@ -2482,4 +2513,7 @@ class FactStore:
             self._maintain(doc, arrived={e["id"] for e in kept} - held)
             # Last: expiry and a restored predecessor change which rules are live.
             self._bound_learned_rules(doc)
+            if snapshot.get("grants"):
+                from fluid.codemode import standing
+                doc["grants"] = standing.aged(standing.join(doc.get("grants") or {}, snapshot["grants"]))
             self._write(doc)

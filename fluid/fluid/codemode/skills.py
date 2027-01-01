@@ -1298,6 +1298,10 @@ class SkillStore:
         entry.setdefault("ts", time.time())
         for key, value in self._journal_tag.items():
             entry.setdefault(key, value)
+        if "allows" in entry:
+            from fluid.codemode.standing import place
+            self._facts.store_id(create=True)  # a folder is told apart by it
+            entry.setdefault("place", place(self._facts, self._journal_tag.get("project"), self._journal_cwd))
         kind = entry.get("kind", "cell")
         calls = entry.get("calls")
         resolved_outside = None
@@ -1944,10 +1948,24 @@ class SkillStore:
         keeps an explicit delete's barrier without the purge (deleting a
         behaviour rule is not a request to forget the chats behind it).
         """
+        from fluid.codemode import standing
+
+        if standing.is_key(memory_id):
+            # A standing permission: only the owner ends it, and only their own
+            # words bring it back. The chats behind it are not purged.
+            return explicit and standing.end(self._facts, memory_id)
+        doc = self._facts.snapshot() if explicit and purge_evidence else {}
+        forgotten = next((str(e.get("text") or "") for bucket in ("entries", "archived") for e in doc.get(bucket, ())
+                          if e["id"] == memory_id), None)
+        if doc.get("forgotten_before"):
+            try:  # one cut short is finished first: this one knows nothing of what that was about
+                self.purge_forgotten_evidence()
+            except OSError:
+                forgotten = None
         deleted = self._facts.forget(memory_id, explicit=explicit, expected_revision=expected_revision,
                                      purge=purge_evidence)
         if deleted and explicit and purge_evidence:
-            self.purge_forgotten_evidence()
+            self.purge_forgotten_evidence(forgotten)
         return deleted
 
     def retire_memory(self, memory_id: str, *, reason: str,
@@ -1965,10 +1983,32 @@ class SkillStore:
         return self._facts.propose_supersession(old_id, new_id, old_revision=old_revision, new_revision=new_revision,
                                                 protected_conflict=protected_conflict, merged_rule=merged_rule)
 
-    def purge_forgotten_evidence(self) -> None:
+    def purge_forgotten_evidence(self, forgotten: str | None = None) -> None:
+        """Drop the journal lines from before the last Forget. An owner's message
+        no reflection has read may take a standing permission back, so it stays
+        for the one reader that looks for that (``reflection.OWNER_KIND``; see
+        ``standing.after_forget``). The learner never sees it."""
+        from fluid.codemode import standing
+        from fluid.codemode.reflection import OWNER_KIND, ReflectionState
+
         cutoff = self._facts.snapshot().get("forgotten_before", 0)
         if not cutoff:
             return
+        state = ReflectionState(self.root)
+        through, heard = state.all_through(), state.all_heard()
+
+        def left(entry: dict) -> dict | None:
+            session = str(entry.get("session"))
+            if (entry.get("agent") or entry.get("ts", 0) <= through.get(session, 0.0) or not standing.to_read([entry])
+                    or standing.line_id(entry) in heard.get(session, ())):
+                return None
+            if entry.get("purged") == cutoff:
+                return entry
+            text, about = standing.after_forget(f"{entry.get('text') or ''}{entry.get('rest') or ''}", forgotten)
+            return {**{f: entry[f] for f in ("ts", "session", "project", "place", "by", "said_at") if f in entry},
+                    "kind": OWNER_KIND, "purged": cutoff, "text": text, "allows": entry["allows"] and not about,
+                    **({"forgotten": True} if about or entry.get("forgotten") else {})} if text else None
+
         with journal_lock(self._journal_path, wait=JOURNAL_APPEND_LOCK_WAIT) as held:
             if not held:
                 raise OSError("Fact deletion committed; inference cleanup is pending because the journal is busy")
@@ -1977,15 +2017,22 @@ class SkillStore:
                 cursor = max(0, self.synth_cursor())
                 kept = []
                 behind = 0  # dropped lines the cursor had already passed
+                changed = False
                 for index, line in enumerate(lines):
                     try:
-                        if json.loads(line).get("ts", 0) > cutoff:
+                        entry = json.loads(line)
+                        if entry.get("ts", 0) > cutoff:
                             kept.append(line)
                             continue
-                    except (ValueError, AttributeError):
+                        rest = left(entry)
+                        if rest is not None:
+                            kept.append(line if rest is entry else json.dumps(rest, ensure_ascii=False))
+                            changed = changed or rest is not entry
+                            continue
+                    except (ValueError, AttributeError, TypeError):
                         pass
                     behind += index < cursor
-                if len(kept) != len(lines):
+                if changed or len(kept) != len(lines):
                     atomic_write_text(self._journal_path, "".join(line + "\n" for line in kept))
                 # Rebase like reap_journal does, then clamp: entries kept
                 # past the cursor stay unsynthesized.

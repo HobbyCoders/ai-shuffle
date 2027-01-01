@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 _DELIVERED_KEYS = ("requeued_from_turn_id", "steer_already_delivered")
 
 
+#: Who sent a worktree chat's opening message. Not ``user_id``, which other checks
+#: (a usage reset's approval) read as the owner having typed it in the chat.
+WORDS_BY_KEY = "words_by"
+
+
 def owner_words_payload(words: Any) -> Dict[str, str]:
     """The payload part for a send whose client named the typed words in it
     ("" for none); nothing when it named none, so the whole prompt is theirs."""
@@ -35,7 +40,9 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
     (``turns.OWNER_WORDS_KEY``). A question-card answer counts as what was
     written into it: the question and its options are the agent's words, also
     when picked (:func:`written_answers`, kept on the row when it is admitted).
-    A row that was delivered before says nothing new. A voice call's request
+    A row that was delivered before says nothing new. In a chat of another
+    account's device nothing is the owner's: it has no memory of its own, and
+    must not teach theirs. A voice call's request
     (written by the voice model), Away's answer and a preview link's message
     are not person-entered (``turns.person_entered``). Never raises: unknown
     words are no words."""
@@ -48,15 +55,68 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
             return ""
         if any(payload.get(key) for key in _DELIVERED_KEYS):
             return ""
+        if not _own_memory(turn.get("session_id")):
+            return ""
         typed = payload.get(turns_db.OWNER_WORDS_KEY)
         if isinstance(typed, str):
-            return typed.strip()
+            return _in_part(typed.strip(), str(turn.get("prompt") or ""))
         if "question_request_id" in payload:
             return ""  # from before the answer's words were kept on the row
         return str(turn.get("prompt") or "")
     except Exception:  # noqa: BLE001 — learning never costs a turn
         logger.warning("could not read who wrote turn %s", (turn or {}).get("id"), exc_info=True)
         return ""
+
+
+def owner_chat(session_id: Any, row: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether the chat is the installation owner's, or an agent's working for
+    one of theirs (it carries the same label). Blocking DB reads; raises when
+    they fail."""
+    from app.core import session_orchestration
+    from app.db import sessions
+
+    row = row or sessions.get_session(str(session_id or ""))
+    return bool(row) and session_orchestration._owner(row) == session_orchestration._OWNER_CHAT
+
+
+def _own_memory(session_id: Any) -> bool:
+    """Whether the chat may teach the memory it reads: an API user has their own."""
+    from app.core.api_user_scope import session_api_user_id
+    from app.db import sessions
+
+    row = sessions.get_session(str(session_id or ""))
+    return not row or bool(session_api_user_id(row)) or owner_chat(session_id, row)
+
+
+def words_sent(turn: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """``allow``: whether the installation's owner sent ``turn``'s message, known
+    for sure, so it can give agents lasting leave (``fluid.codemode.standing``);
+    ``at``: when it was sent. A message forwarded by another worker does not
+    count, since an agent there can write one. Never raises. Blocking."""
+    from app.core.action_tools import _install_owner
+    from app.core.time_awareness import owner_message_receipt
+
+    try:
+        assert turn is not None
+        payload = turns_db._parse_json(turn.get("payload")) or {}
+        return {
+            # A parked turn keeps its own row when another message resumes it.
+            "allow": bool(turns_db.person_entered(turn) and not payload.get("continued_turn")
+                          and _install_owner({"user_id": payload.get(WORDS_BY_KEY), **payload}) and owner_chat(turn.get("session_id"))),
+            "at": owner_message_receipt({**turn, "payload": payload})["owner_message_at"],
+        }
+    except Exception:  # noqa: BLE001 — unknown is no
+        logger.warning("could not read who sent turn %s", (turn or {}).get("id"), exc_info=True)
+        return {"allow": False, "at": None}
+
+
+def _in_part(typed: str, message: str) -> str:
+    """``typed``, marked when the message said more than that: read alone it
+    may lack what it answers or depends on (``standing`` keeps none of those)."""
+    from fluid.codemode.standing import PART_MARK
+
+    whole = not typed or typed.split() == message.split()
+    return typed if whole else f"{typed} {PART_MARK}"
 
 
 def written_answers(question: Any, answer: Any) -> str:
@@ -101,9 +161,11 @@ def _picked(text: str, options: list[str], several: bool) -> bool:
     return extends("", [option for option in dict.fromkeys(options) if option.strip()])
 
 
-def turn_owner_words(turn: Dict[str, Any]) -> str:
-    """:func:`owner_words` of the row that began ``turn``'s retry chain: a
+def turn_owner_words(turn: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
+    """:func:`owner_words` and :func:`words_sent` of the row that began ``turn``'s retry chain: a
     failover retry sends that row's message again. Blocking DB reads."""
     from app.core.turn_scheduler import _retry_chain_origin
 
-    return owner_words(_retry_chain_origin(turn))
+    origin = _retry_chain_origin(turn)
+    words = owner_words(origin)
+    return words, words_sent(origin) if words else {"allow": False, "at": None}

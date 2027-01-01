@@ -897,7 +897,7 @@ class CodeModeSession:
                 pass
 
     def record_event(self, kind: str, text: str, model: str | None = None,
-                     *, mid_turn: bool = False) -> None:
+                     *, mid_turn: bool = False, **stamps: Any) -> None:
         """Journal a conversation event — the episodic half of the journal.
 
         ``kind`` is ``"user"`` (what the user wrote), ``"prompt"`` (what
@@ -912,7 +912,7 @@ class CodeModeSession:
         # not an echo of facts that are already saved.
         if self._skills is None:
             return
-        entry = conversation_entry(kind, text, _JOURNAL_EVENT_CAP, model, mid_turn=mid_turn)
+        entry = conversation_entry(kind, text, _JOURNAL_EVENT_CAP, model, mid_turn=mid_turn, **stamps)
         if entry is None:
             return
         try:

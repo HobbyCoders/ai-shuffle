@@ -80,7 +80,8 @@ async def apply_turn_context(adapter, options) -> None:
         set_automatic()
     set_user_words = getattr(adapter, "set_turn_user_words", None)
     if callable(set_user_words):
-        set_user_words(getattr(options, "aih_turn_user_words", ""))
+        sent = getattr(options, "aih_turn_user_words_sent", None) or {}
+        set_user_words(getattr(options, "aih_turn_user_words", ""), allow=sent.get("allow") is True, at=sent.get("at"))
     set_rules_profile = getattr(adapter, "set_rules_profile", None)
     if callable(set_rules_profile):
         set_rules_profile(getattr(options, "aih_profile_id", None))

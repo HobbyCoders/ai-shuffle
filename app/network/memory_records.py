@@ -2,8 +2,8 @@
 
 Each worker publishes one small record per fact of each shared store
 (``memory-fact:<device>:<owner hash>:<fact hash>``) and one barrier record per
-store (``memory-barrier:<device>:<owner hash>``) holding its tombstones and
-forget filter. ``FactStore.merge`` is entry-wise, so a payload holding one
+store (``memory-barrier:<device>:<owner hash>``) holding its tombstones,
+forget filter and the owner's standing permissions (an older worker ignores those). ``FactStore.merge`` is entry-wise, so a payload holding one
 entry merges exactly like that entry inside a whole snapshot, and a change to
 one fact sends one small record instead of a whole-store copy (#1167).
 
@@ -223,6 +223,8 @@ def _fact_records(ctx, payload, owner_hash):
     # the same merge and keeps an unforgotten store's barrier tiny.
     if any(bytes.fromhex(forgotten)):
         barrier["forgotten"] = forgotten
+    if payload.get("grants"):  # standing permissions, ended ones included
+        barrier["grants"] = payload["grants"]
     content = json.dumps(barrier, sort_keys=True)
     out[f"{BARRIER_PREFIX}{ctx.device_id}:{owner_hash}"] = ("fact", "global", content, _hash(content))
     return out
@@ -628,6 +630,8 @@ def _merge_fact_group(owner, group, barrier=None) -> int:
         for _rid, payload in group:
             combined["entries"] += payload["entries"]
             combined["tombstones"] += payload.get("tombstones") or []
+            if payload.get("grants"):  # one barrier record per store
+                combined["grants"] = payload["grants"]
             if payload.get("forgotten"):
                 bits = bytes.fromhex(payload["forgotten"])
                 bloom = bits if bloom is None else bytes(x | y for x, y in zip(bloom, bits, strict=True))

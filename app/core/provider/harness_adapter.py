@@ -402,6 +402,7 @@ class HarnessAdapter:
         self._next_turn_automatic: bool = False
         # The owner's own words in that turn (set_turn_user_words).
         self._next_turn_user_words: str = ""
+        self._next_turn_words_sent: Tuple[bool, Optional[float]] = (False, None)
         self._connect_turn_person_entered: bool = False
         # Whose saved rules apply: a reused client can change agent per turn.
         self._rules_profile: Optional[str] = None
@@ -471,6 +472,13 @@ class HarnessAdapter:
         self._agent_state_held: Optional[str] = None
         self._agent_state_turn: Optional[str] = None
         self._agent_state_pending: Optional[str] = None
+        # What the owner allowed (fluid.codemode.standing): the same cycle.
+        self._permissions_held: Optional[str] = None
+        self._permissions_now: Optional[str] = None  # the block as last read
+        self._permissions_past = False  # the chat may hold one from before
+        self._permissions_turn: Optional[str] = None
+        self._permissions_text: Optional[str] = None  # this turn's note, for its pin
+        self._permissions_pending: Optional[str] = None
         # Tasks a server shutdown stopped that this turn's note names
         # (restart_stop_note). Pending once the engine accepts the turn and
         # cleared in the database only when that turn reaches the model.
@@ -2141,6 +2149,7 @@ class HarnessAdapter:
         # does not already hold it (see _memory_turn_note).
         automatic, self._next_turn_automatic = getattr(self, "_next_turn_automatic", False), False
         user_words, self._next_turn_user_words = getattr(self, "_next_turn_user_words", ""), ""
+        words_allow, words_at = getattr(self, "_next_turn_words_sent", (False, None))
         source = self._take_turn_source()
         source = _source or source
         self._time_source = source
@@ -2159,6 +2168,7 @@ class HarnessAdapter:
         self._memory_turn_section = None
         self._working_record_turn = None
         self._agent_state_turn = None
+        self._permissions_turn = self._permissions_text = None
         self._restart_note_turn = []
         self._scratch_turn = None
         self._native_scratch_turn = None
@@ -2171,6 +2181,8 @@ class HarnessAdapter:
             self._working_record_held = None
             self._agent_state_held = None
             self._agent_state_pending = None
+            self._permissions_held = None
+            self._permissions_pending = None
             self._scratch_held = None
             self._scratch_put_back = None
             self._scratch_pending = None
@@ -2205,6 +2217,7 @@ class HarnessAdapter:
                 # Always stated: agents and the app start turns here too. A
                 # source this call chose itself (``_source``) is not the owner.
                 user_words="" if _source or automatic else user_words,
+                user_words_allow=words_allow and not (_source or automatic), user_words_at=words_at,
                 submitted_prompt=submitted_prompt if content != submitted_prompt else None,
                 context_pin=self._memory_context_pin(content),
                 host_time_note=bool(note) and self._host_time_note_rendered,
@@ -2221,6 +2234,7 @@ class HarnessAdapter:
         # Held only once the model is seen reading this turn (see receive_events).
         self._working_record_pending, self._working_record_turn = self._working_record_turn, None
         self._agent_state_pending, self._agent_state_turn = self._agent_state_turn, None
+        self._permissions_pending, self._permissions_turn = self._permissions_turn, None
         self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
@@ -2433,6 +2447,7 @@ class HarnessAdapter:
         self._next_turn_person_entered = False
         self._next_turn_automatic = False
         self._next_turn_user_words = ""
+        self._next_turn_words_sent = (False, None)
 
     def steering_guard_row(self) -> Optional[str]:
         """The Antigravity provider row this live agent runs on, or None.
@@ -2462,12 +2477,15 @@ class HarnessAdapter:
         scheduling and permissions read and which stays as it is."""
         self._next_turn_automatic = True
 
-    def set_turn_user_words(self, words: Optional[str]) -> None:
+    def set_turn_user_words(self, words: Optional[str], *, allow: bool = False, at: Optional[float] = None) -> None:
         """What the owner wrote in the next turn (call after
         ``set_turn_source``), "" when a wake, an agent or the app wrote it.
         Only the memory learner reads it: these are the words it may learn
-        the owner's preferences from. Next submit only, like the source."""
+        the owner's preferences from. ``allow`` and ``at``: whether the
+        installation's owner surely sent them, and when (``owner_words.words_sent``).
+        Next submit only, like the source."""
         self._next_turn_user_words = words if isinstance(words, str) else ""
+        self._next_turn_words_sent = (allow is True, at)
 
     def set_rules_profile(self, profile_id: Optional[str]) -> None:
         self._rules_profile = profile_id
@@ -2695,18 +2713,21 @@ class HarnessAdapter:
         ).get("one_shot"):
             return None
         if self._is_delegated:
-            blocks = [self._env_note(), self._restart_note(), self._memory_turn_note(query),
+            blocks = [self._env_note(), self._restart_note(), self._permissions_note(),
+                      self._memory_turn_note(query),
                       self._memory_jit_note(query), self._working_record_note(),
                       self._agent_state_note(), self._away_note(),
                       self._scratch_turn_note(), self._plan_note()]
         else:
-            # Memory then scratch close the note: one message has one pinned
-            # range, and the engine extends it over its environment details
+            # Permissions, memory and scratch close the note: one message has
+            # one pinned range (a long message or a compaction cuts the rest),
+            # and the engine extends it over its environment details
             # block, which it adds right after this note.
             # Just-in-time facts are per turn, so they stay outside that range.
-            blocks = [self._env_note(), self._restart_note(), self._working_record_note(),
+            blocks = [self._env_note(), self._restart_note(),
+                      self._working_record_note(),
                       self._agent_state_note(), self._away_note(), self._memory_jit_note(query),
-                      self._memory_turn_note(query),
+                      self._permissions_note(), self._memory_turn_note(query),
                       self._native_scratch_note()]
         # Volatile: pooled adapters outlive the call. Never put this in the
         # cached system prompt or in the pinned memory/scratch range.
@@ -2881,6 +2902,44 @@ class HarnessAdapter:
         self._agent_state_turn = digest
         return note
 
+    def _permissions_block(self) -> Optional[str]:
+        """What the owner allowed agents to do in this project, or None. Its own
+        block, never part of # Memory: that one is cut, sliced to the task and
+        sent as changes, and no other saved text grants anything. Never raises:
+        without it the agent asks."""
+        extra = getattr(self._options, "extra", None) or {}
+        if self._options is None or extra.get("assistant_proactive") is not None:
+            return None
+        try:
+            from app.core.fluid_memory import session_memory
+            from app.core.owner_words import owner_chat
+            from fluid.codemode.standing import place, render_section
+
+            app_session_id = self._resolve_app_session_id()
+            if not app_session_id or not owner_chat(app_session_id):
+                return None
+            store, project = session_memory(app_session_id, self._options.cwd)
+            section = render_section(store._facts, place(store._facts, project, self._options.cwd), shown=self._permissions_past)
+        except Exception:  # noqa: BLE001 — a reminder never fails a turn
+            logger.warning("[HarnessAdapter] permissions note failed", exc_info=True)
+            return None
+        block = f"<system-reminder>\n{section}\n</system-reminder>" if section else None
+        self._permissions_now = block
+        return block
+
+    def _permissions_note(self) -> Optional[str]:
+        """The permissions for this turn unless the model already holds them
+        (the working record's cycle)."""
+        self._permissions_turn = self._permissions_text = None
+        note = self._permissions_block()
+        if note is None:
+            return None
+        digest = hashlib.sha256(note.encode("utf-8")).hexdigest()
+        if digest == self._permissions_held:
+            return None
+        self._permissions_turn, self._permissions_text = digest, note
+        return note
+
     def _memory_turn_note(self, query: str = "") -> Optional[str]:
         """The turn's memory slot: the full snapshot, a change list, or None
         while the model already holds the current facts.
@@ -2921,7 +2980,9 @@ class HarnessAdapter:
     def _memory_context_pin(self, content: str) -> Optional[Tuple[int, int]]:
         # Only the plan this adapter appended can confer provenance. The
         # owner/voice/peer/command bytes before it remain exactly as supplied.
-        parts = (getattr(self._memory_plan, "note", None), self._native_scratch_turn)
+        # Permissions stand next to memory on the native leg only.
+        permissions = None if self._is_delegated else getattr(self, "_permissions_text", None)
+        parts = (permissions, getattr(self._memory_plan, "note", None), self._native_scratch_turn)
         note = "\n\n".join(part for part in parts if part)
         start = content.rfind(note) if note else -1
         return (start, start + len(note)) if start >= 0 else None
@@ -3041,12 +3102,13 @@ class HarnessAdapter:
         if not sid or store is None or not hasattr(store, "load_path"):
             return None
         try:
-            from app.core.memory_reminder import held_from_path, newest_full_node
+            from app.core.memory_reminder import held_from_path, holds_permissions, newest_full_node
 
             if getattr(store, "cache_nodes", True) is False:
                 # An over-budget projection is unknown, not held. Still recover
                 # task provenance below before conservatively sending it in full.
                 nodes = await store.load_memory_path(sid) or []
+                self._permissions_past = True  # not the whole path: it may
             elif self._memory_rehydrated and callable(getattr(store, "load_window", None)):
                 # Steady turns read the pinned chain and the tail only. A live
                 # window keeps every # Memory node of the prefix it evicted
@@ -3055,6 +3117,7 @@ class HarnessAdapter:
                 nodes, _end = await store.load_window(sid)
             else:
                 nodes = await store.load_path(sid)
+            self._permissions_past = self._permissions_past or holds_permissions(nodes)
             identity = (self._memory_native(), *self._memory_engine_identity())
             if (
                 self._memory_identity is not None
@@ -3078,6 +3141,7 @@ class HarnessAdapter:
                 held = self._memory_put_back_held()
             return held
         except Exception:  # noqa: BLE001 — unknown history: send it in full
+            self._permissions_past = True
             logger.warning("[HarnessAdapter] memory held lookup failed", exc_info=True)
             return None
 
@@ -3203,6 +3267,8 @@ class HarnessAdapter:
             # a note folded before any output must not be credited after it.
             self._agent_state_held = None
             self._agent_state_pending = None
+            self._permissions_held = None
+            self._permissions_pending = None
             # Pending user text may have been folded before any output. It
             # cannot credit scratch after this boundary; only the hook can.
             self._scratch_held = None
@@ -3280,16 +3346,23 @@ class HarnessAdapter:
             # An approved direct-control turn got its rules in the grant's
             # result, which the compaction just folded away.
             ("direct_control", self._direct_control_note(), 0, None, False),
+            # Whole or not at all: part of a permission could drop its condition.
+            ("permissions", self._permissions_block(), 1, _RESTORE_SMALL_SECTION_CHARS, False),
             ("memory", memory, 3, None, True),
             ("working_record", self._working_record_block(), 4, None, True),
             ("away", self._away_note(), 1, _RESTORE_SMALL_SECTION_CHARS, False),
             ("scratch", self._scratch_note(), 2, _RESTORE_SMALL_SECTION_CHARS, False),
         ]
+        replaced = {
+            # The turn's own whole snapshot (_fresh_memory_note).
+            "memory": _holds_full_memory,
+            # Read again for the turn since, and changed: that turn carries the
+            # new one, and this copy after it would bring back what has ended.
+            "permissions": lambda _turn, sent=parts[3][1]: self._permissions_now != sent,
+        }
         return [
             RestorationSection(name=name, text=text, priority=priority,
-                               max_chars=bound, cuttable=cuttable,
-                               # The turn's own whole snapshot (_fresh_memory_note).
-                               replaced_by=_holds_full_memory if name == "memory" else None)
+                               max_chars=bound, cuttable=cuttable, replaced_by=replaced.get(name))
             for name, text, priority, bound, cuttable in parts if text
         ]
 
@@ -3603,13 +3676,16 @@ class HarnessAdapter:
         # earlier copies may be stale). None on native, which renders its own.
         env_note = await run_sync(self._env_note)
         restart_note = await self._restart_note_for_resume()
+        # The saved request may hold a permission that was taken back since.
+        permissions_note = await run_sync(self._permissions_note)
         self._mark_turn_floor()
         await self._submit_turn(Resume(
             source=self._take_turn_source(),
             context_note="\n\n".join(
-                n for n in (env_note, restart_note, memory_note, scratch_note) if n) or None,
+                n for n in (env_note, restart_note, permissions_note, memory_note, scratch_note) if n) or None,
         ))
         self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
+        self._permissions_pending, self._permissions_turn = self._permissions_turn, None
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
         plan, self._memory_plan = self._memory_plan, None
@@ -3645,7 +3721,7 @@ class HarnessAdapter:
 
     async def steer(
         self, text: str, *, id: Optional[str] = None, origin: str = "user", accepted_at: float | None = None,
-        automatic: bool = False, user_words: str = "",
+        automatic: bool = False, user_words: str = "", user_words_allow: bool = False,
     ) -> None:
         """Hand ``text`` to the RUNNING turn as a fluid ``Steer``.
 
@@ -3679,7 +3755,8 @@ class HarnessAdapter:
         if self._engine is None:
             raise RuntimeError("Adapter not connected")
         await self._engine.submit(Steer(text=text, id=id, origin=origin, accepted_at=accepted_at,
-                                        automatic=automatic, user_words="" if automatic else user_words))
+                                        automatic=automatic, user_words="" if automatic else user_words,
+                                        user_words_allow=user_words_allow and not automatic))
 
     async def steer_peer(self, text: str, *, sender: str, id: Optional[str] = None,
                          provenance: str = "peer") -> None:
@@ -3856,7 +3933,7 @@ class HarnessAdapter:
             if self._is_live(event):
                 self._observe_memory_event(event)
             if (
-                (self._working_record_pending or self._agent_state_pending
+                (self._working_record_pending or self._agent_state_pending or self._permissions_pending
                  or self._scratch_pending or self._restart_note_pending)
                 and self._pending_away_turn == getattr(event, "turn_id", None)
                 and (type(event).__name__ == "BlockStart" or (
@@ -3872,6 +3949,9 @@ class HarnessAdapter:
                 if self._agent_state_pending:
                     self._agent_state_held = self._agent_state_pending
                 self._agent_state_pending = None
+                if self._permissions_pending:
+                    self._permissions_held = self._permissions_pending
+                self._permissions_pending = None
                 if self._scratch_pending:
                     self._scratch_held = self._scratch_pending
                 self._scratch_pending = None
@@ -5355,6 +5435,7 @@ class HarnessAdapter:
         self._native_scratch_stale = True
         self._working_record_held = None
         self._agent_state_held = None
+        self._permissions_held = None
         self._scratch_held = None
         self._scratch_put_back = None
         if request_extra is not None:

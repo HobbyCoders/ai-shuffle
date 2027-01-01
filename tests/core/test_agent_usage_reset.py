@@ -236,6 +236,7 @@ async def test_no_figures_from_the_provider_is_refused(world):
     lambda: _say("use a claude reset", user_id="paired:someone"),    # a device that does not own the install
     lambda: _say("use a claude reset", forwarded_by_device="dev-2"),  # another worker's word for it
     lambda: _say("use a claude reset", question_request_id="q1"),    # an option the agent wrote
+    lambda: _say("use a claude reset", user_id=None, words_by="admin"),  # what opened a worktree chat
 ])
 async def test_without_the_owners_request_the_owner_is_asked(world, setup):
     setup()

@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request
 
 import hashlib
 from pydantic import BaseModel, Field
-from app.core.owner_words import owner_words_payload
+from app.core.owner_words import WORDS_BY_KEY, owner_words_payload
 from app.core.ttl_cache import TTLCache
 
 from app.db import database, mobile_tool_identity
@@ -204,6 +204,13 @@ def _migrate_uploads_to_dir(
         except Exception as e:  # noqa: BLE001
             errors.append(f"Failed to copy {file_path}: {e}")
     return errors
+
+
+def _sender_id(api_user_id: Optional[str], creator: Optional[dict]) -> str:
+    """Who sent the opening message, as ``chat_query.HTTPQuerySender`` names them."""
+    if creator and creator.get("kind") == "paired":
+        return "paired:" + str(creator.get("principal_id"))
+    return api_user_id or "admin"
 
 
 def _detect_command_meta(prompt: str) -> Tuple[str, Optional[dict]]:
@@ -561,7 +568,7 @@ async def _create_remote_branch_session(
     query_started = False
     if prompt:
         try:
-            payload: dict = owner_words_payload(body.owner_words)
+            payload: dict = {**owner_words_payload(body.owner_words), WORDS_BY_KEY: _sender_id(api_user_id, creator)}
             if api_user_id:
                 payload["api_user_id"] = api_user_id
             if upload_blob_ids:
@@ -829,6 +836,7 @@ async def _create_v2_branch_session(
                 person_entered=entry,
                 payload={
                     **owner_words_payload(body.owner_words),
+                    WORDS_BY_KEY: _sender_id(api_user_id, creator),
                     **({"api_user_id": api_user_id} if api_user_id else {}),
                     **({"upload_paths": list(migrated_paths.values())} if migrated_paths else {}),
                 } or None,

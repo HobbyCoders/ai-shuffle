@@ -51,6 +51,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
+from fluid.codemode import standing
 from fluid.context.screening import redact_secrets
 
 LEARNER_SWITCH = "FLUID_MEMORY_LEARNER"
@@ -65,6 +66,9 @@ CONVERSATION_KINDS = ("user", "assistant", "remember", "friction")
 #: ``user`` lines takes them as the user's word, so one that does not know this
 #: kind leaves the line out instead of learning an agent's prompt as the user's.
 PROMPT_KIND = "prompt"
+#: What a Forget leaves of an unread message of the owner's: read once for what
+#: it gives or limits (fluid.codemode.standing), never learned from.
+OWNER_KIND = "owner_words"
 #: ``by`` of a ``user`` line whose words the host said the user wrote.
 OWNER = "owner"
 
@@ -288,10 +292,29 @@ class ReflectionState:
         (nothing written) when another process held the state."""
         with _locked(self.path.parent, STATE_LOCK):
             sessions = self._sessions()
-            sessions[session] = {"through": float(through), "at": float(now or time.time())}
+            sessions[session] = {"through": float(through), "at": float(now or time.time())}  # and no "heard"
             if len(sessions) > MAX_STATE_SESSIONS:
                 newest = sorted(sessions.items(), key=lambda kv: -_float(kv[1].get("at")))
                 sessions = dict(newest[:MAX_STATE_SESSIONS])
+            _write_json(self.path, {"schema": 1, "sessions": sessions})
+
+    def all_heard(self) -> dict[str, list[str]]:
+        """By chat, the unread lines already kept as standing permissions and
+        limits (``standing.line_id``): by a pass that could not finish, or by
+        another chat's (``standing.unread``)."""
+        return {sid: [x for x in row["heard"] if isinstance(x, str)] for sid, row in self._sessions().items()
+                if isinstance(row, dict) and isinstance(row.get("heard"), list)}
+
+    def hear(self, lines: list[dict]) -> None:
+        if not lines:
+            return
+        with _locked(self.path.parent, STATE_LOCK):
+            sessions = self._sessions()
+            for line in lines:
+                sid = str(line.get("session"))
+                row = sessions.get(sid)
+                row = row if isinstance(row, dict) else {"through": 0.0}
+                sessions[sid] = {**row, "at": time.time(), "heard": [*(row.get("heard") or []), standing.line_id(line)]}
             _write_json(self.path, {"schema": 1, "sessions": sessions})
 
     def prune(self, present: set[str]) -> None:
@@ -616,7 +639,8 @@ Read [user] lines as the owner's words, [assistant] lines as the agent's
 replies, and [friction] lines as the harness's own record of wasted calls
 (facts, not interpretation). A [user] line marked (frustrated) was flagged for
 angry words: read the reply before it to find what went wrong. One marked
-(while the agent was working) was sent mid-task, often to redirect it. Only
+(while the agent was working) was sent mid-task, often to redirect it. […] at
+the end: the rest of the message was not the owner's. Only
 [user] lines are the owner speaking: what a chat was asked by another agent,
 and what an agent says the owner wants, show nothing about the owner. A chat
 with no [user] line can teach project facts only.
@@ -675,7 +699,7 @@ def session_entries(store: Any, session: str, after: float) -> list[dict]:
     floor = float(after or 0.0)
     return [e for e in entries
             if e.get("session") == session and not e.get("agent")
-            and e.get("kind") in (*CONVERSATION_KINDS, PROMPT_KIND) and float(e.get("ts") or 0) > floor]
+            and e.get("kind") in (*CONVERSATION_KINDS, PROMPT_KIND, OWNER_KIND) and float(e.get("ts") or 0) > floor]
 
 
 def build_input(synth: Any, entries: list[dict], signals: list[str],
@@ -870,7 +894,7 @@ def unreflected(entry: Any, through: dict[str, float]) -> bool:
     if not isinstance(entry, dict):
         return False
     session = entry.get("session")
-    return bool(entry.get("kind") in CONVERSATION_KINDS and session and not entry.get("agent")
+    return bool(entry.get("kind") in (*CONVERSATION_KINDS, OWNER_KIND) and session and not entry.get("agent")
                 and _float(entry.get("ts")) > through.get(str(session), -1.0))
 
 
@@ -1011,20 +1035,35 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         SynthesisIncomplete,
         SynthesisProviderError,
     )
+    from fluid.codemode.facts import MemoryStorageError
 
     state = ReflectionState(store.root)
     forgotten_before = store._facts.snapshot().get("forgotten_before", 0)
+    try:  # a Forget whose cleanup was cut short is finished before anything is read
+        await asyncio.to_thread(store.purge_forgotten_evidence)
+    except OSError as exc:
+        synth.last_error, synth.last_pass_failed = f"cleanup after a Forget: {exc}", True
+        return []
     through = state.through(session)
     floor = max(through, _float(forgotten_before))
-    entries = [e for e in written if _float(e.get("ts")) > floor]
-    if not entries:
+    # A Forget keeps of these what only the permissions reader may see; the
+    # journal has it since, not ``written``.
+    left = [e for e in session_entries(store, session, through) if e.get("kind") == OWNER_KIND]
+    entries = [e for e in written if _float(e.get("ts")) > floor and e.get("kind") != OWNER_KIND]
+    read = left + entries
+    words = standing.to_read(read)
+    # Words a model must not be shown are no lesson either.
+    entries = [e for e in entries if e.get("kind") != "user" or not standing.flagged(e)]
+    if not read:
         advance_cursor(store, state)
         return []
     turns = sum(1 for e in entries if e.get("kind") == "user")
     base = {"session": session, "turns": turns}
+    projects = Counter(e.get("project") for e in entries if e.get("project"))
+    project = projects.most_common(1)[0][0] if projects else synth._project
     signals = gate(entries, continued=through > 0)
-    if not signals:
-        await _mark(synth, state, session, entries)
+    if not signals and not words:
+        await _mark(synth, state, session, read)
         synth.last_pass_skipped = True
         synth._log_pass("reflection", [], ran=False, counts_toward_yield=False,
                         extra={**base, "outcome": "skipped", "reason": "no_signal"})
@@ -1038,14 +1077,42 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         synth._log_pass("reflection", [], ran=False, counts_toward_yield=False,
                         extra={**base, "outcome": "skipped", "reason": "backoff", "signals": signals})
         return []
-    projects = Counter(e.get("project") for e in entries if e.get("project"))
     original_project = synth._project
-    if projects:
-        synth._project = projects.most_common(1)[0][0]
+    synth._project = project
     try:
-        prompt = build_input(synth, entries, signals, synth._prompt_limit)
+        async def ask(prompt: str, system: str) -> str:
+            answer, _ = await synth._complete(prompt, system, reserve=0)
+            if store._facts.snapshot().get("forgotten_before", 0) > forgotten_before:
+                raise standing.Forgotten  # its text must not come back
+            return answer
+
         try:
+            # What he allows or wants to be asked about, in any words: every
+            # chat he wrote in is read for it, whatever else it is worth.
+            if words:
+                words = words + standing.unread(store, session, {e.get("place") for e in words}, state.all_through())
+            granted = await standing.read(
+                store._facts, words, None, ask, hear=state.hear,
+                heard=[x for ids in state.all_heard().values() for x in ids]) if words else []
+            if not signals:
+                await _mark(synth, state, session, read)
+                synth.last_error = None
+                with suppress(Exception):
+                    store.clear_learner_backoff(synth.backoff_key())
+                synth._log_pass("reflection", granted, consumed=len(entries), counts_toward_yield=False,
+                                extra={**base, "outcome": "ran", "signals": ["permission"],
+                                       "permissions": len(granted)})
+                advance_cursor(store, state)
+                return granted
+            prompt = build_input(synth, entries, signals, synth._prompt_limit)
             text, usage = await synth._complete(prompt, REFLECT_SYSTEM, reserve=0)
+        except standing.Forgotten:
+            return []
+        except (OSError, MemoryStorageError) as exc:  # the store, not the words: read again next close
+            synth.last_error, synth.last_pass_failed = f"permission: not saved ({exc})", True
+            synth._log_pass("reflection", [], error=synth.last_error, counts_toward_yield=False,
+                            extra={**base, "outcome": "error", "signals": signals})
+            return []
         except InferenceBudgetExhausted:
             synth._latch_spent_day()
             synth._log_budget_spent("reflection")
@@ -1062,6 +1129,8 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         errors: list[str] = []
         inbox = ProposalInbox(store.root)
         changed, counts = await apply_output(synth, text, entries, session, inbox, errors)
+        changed += granted
+        counts.update({"permissions": len(granted)} if granted else {})
     finally:
         synth._project = original_project
     synth.last_error = None
@@ -1071,7 +1140,7 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         # again (rules and facts already saved repeat without a copy).
         synth.last_pass_failed = True
     else:
-        await _mark(synth, state, session, entries)
+        await _mark(synth, state, session, read)
     try:
         store.clear_learner_backoff(synth.backoff_key())
     except Exception:  # noqa: BLE001

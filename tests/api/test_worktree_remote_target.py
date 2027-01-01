@@ -428,6 +428,11 @@ async def test_uploads_travel_as_blobs_attached_to_the_turn(project):
 
     turn = turns_db.get_queued_turns(resp.session_id)[0]
     assert turn["payload"]["upload_blob_ids"] == [blobs[0]["id"]]
+    assert turn["payload"]["words_by"] == "admin"
+    from app.api.sessions_worktree import _sender_id
+
+    assert _sender_id(None, {"kind": "paired", "principal_id": "phone"}) == "paired:phone"
+    assert _sender_id("key-1", None) == "key-1"
 
 
 async def test_promptless_create_does_not_orphan_upload_blobs(project):

@@ -53,6 +53,12 @@ class UserTurn(Op):
     # author). A host where agents, wakes and the app also start turns passes
     # the exact words, "" when the user wrote none of them.
     user_words: str | None = None
+    # Whether the installation's owner sent them, known for sure: only then can
+    # they give agents lasting leave (fluid.codemode.standing). None with
+    # ``user_words`` None (a bare engine): yes. And when they were sent, where
+    # ``accepted_at`` does not say so.
+    user_words_allow: bool | None = None
+    user_words_at: float | None = None
 
 
 @dataclass(kw_only=True)
@@ -113,6 +119,7 @@ class Steer(Op):
     accepted_at: float | None = None
     automatic: bool = False  # recorded on the delivery (``SteerDelivery.automatic``)
     user_words: str | None = None  # as on UserTurn; None: a user steer is all theirs
+    user_words_allow: bool | None = None  # as on UserTurn
 
 
 @dataclass(kw_only=True)
