@@ -45,7 +45,6 @@ repo root.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import replace
 import json
 import math
 import os
@@ -164,17 +163,6 @@ class FluidAgent(BaseInstalledAgent):
     @override
     def name() -> str:
         return "fluid"
-
-    @classmethod
-    @override
-    def resolve_model_connection_for_execution(cls, model_name, resolve_env, **options):
-        # On a task without internet Harbor lets an agent reach only its model's
-        # host, and it guesses that host only for agents with a --base-url.
-        # This estimate opens the network filter; it is never passed to fluid.
-        connection = super().resolve_model_connection_for_execution(model_name, resolve_env, **options)
-        if connection.inference_base_url or options.get("skip_model_parsing"):
-            return connection
-        return replace(connection, inferred_base_url=cls.MODEL_CONNECTION.default_base_url(connection.provider))
 
     @override
     def get_version_command(self) -> str | None:

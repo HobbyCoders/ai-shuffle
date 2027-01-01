@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, ClassVar, override
 
@@ -110,13 +111,31 @@ class ScoreboardCodex(SameMachine, Codex):
 class ScoreboardFluid(SameMachine, FluidAgent):
     ERROR_PATTERNS: ClassVar[list[ErrorPattern]] = [*FluidAgent.ERROR_PATTERNS, *_OUTAGES]
 
+    @classmethod
+    @override
+    def resolve_model_connection_for_execution(cls, model_name: str | None, resolve_env: Any, **options: Any) -> Any:
+        # On a task without internet Harbor lets an agent reach only its model's
+        # host, and it guesses that host only for agents with a --base-url. This
+        # estimate opens the network filter; it is never passed to Fluid. It
+        # fits API keys, the only login the scoreboard's launcher leaves set.
+        connection = super().resolve_model_connection_for_execution(model_name, resolve_env, **options)
+        if connection.inference_base_url:
+            return connection
+        return replace(connection, inferred_base_url=cls.MODEL_CONNECTION.default_base_url(connection.provider))
+
+    @override
+    def get_version_command(self) -> str | None:
+        return '. "$HOME/.local/bin/env"; fluid --version'
+
     @override
     async def install(self, environment: BaseEnvironment) -> None:
         await super().install(environment)
-        # Fluid needs no Node, but the other harnesses' shells have one.
+        # Only Fluid is installed with uv, so its model must not find uv. It
+        # does get the Node that the other harnesses' shells have.
         await self.exec_as_agent(
             environment,
-            command="if ! [ -f /etc/alpine-release ]; then set -euo pipefail; "
+            command='rm -f "$HOME/.local/bin/uv" "$HOME/.local/bin/uvx"; '
+                    "if ! [ -f /etc/alpine-release ]; then set -euo pipefail; "
                     f"{nvm_node_install_snippet()} && "
                     "printf '\n. \"$HOME/.nvm/nvm.sh\"\n' >> \"$HOME/.local/bin/env\"; fi")
 
