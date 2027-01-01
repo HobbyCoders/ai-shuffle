@@ -230,7 +230,7 @@ function same(a: VaultForm, b: VaultForm): boolean {
 
 const PREVIEW_TEXT = 'A preview sign-in cannot open the Vault.';
 export const INSECURE_TEXT =
-	"The Vault is not available on this connection. Open Settings in the desktop app window, in the Android app signed in to the worker's HobbyCoders account, or in any browser at this worker's remote access address (Settings > Devices > Shuffle account), signed in with that account.";
+	"The Vault is not available on this connection. Open Settings in the desktop app window, in the Android app signed in to the worker's HobbyCoders account, or in any browser at this worker's remote access address (Settings > Devices > Shuffle account), signed in with that account, or at an HTTPS address served by an explicitly trusted reverse proxy.";
 
 /** HTTPS or loopback, the only connections the worker accepts a secret on. */
 function secureConnection(): boolean {

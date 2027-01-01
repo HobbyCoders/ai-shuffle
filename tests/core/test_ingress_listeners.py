@@ -399,3 +399,27 @@ def test_lan_ingress_is_never_a_trusted_local_owner(monkeypatch, client, host):
     # The same request on the local listener does count, so the check above is the ingress itself.
     local_request = request("local")
     assert owner_auth.direct_local(local_request) or owner_auth.loopback_request(local_request)
+
+
+@pytest.mark.parametrize("port,ingress", [(8002, "preview"), (8003, "lan")])
+def test_trusted_reverse_proxy_cannot_attest_https_on_special_listeners(monkeypatch, port, ingress):
+    from unittest.mock import AsyncMock
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "trusted_proxies", "172.18.0.2")
+    received = []
+
+    async def app(scope, receive, send):
+        received.append(scope)
+
+    wrapper = IngressApplication(app, 8000, 8001, 8002, lan_port=8003)
+    # Let an otherwise admitted request reach the wrapped app.
+    monkeypatch.setattr(wrapper, "_preview_admitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(wrapper, "_lan_admitted", lambda scope: True)
+    asyncio.run(wrapper({
+        "type": "http", "scheme": "http", "server": ("172.18.0.4", port),
+        "client": ("172.18.0.2", 1234), "headers": [(b"x-forwarded-proto", b"https")],
+        "shuffle.trusted_proxy_https": True, "shuffle.forwarded_https": True}, None, None))
+    assert received[0]["shuffle.ingress"] == ingress
+    assert received[0]["shuffle.trusted_proxy_https"] is False
+    assert received[0]["shuffle.forwarded_https"] is False

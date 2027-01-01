@@ -1654,3 +1654,50 @@ async def test_service_access_in_away_mode_is_refused_and_recorded(broker, monke
                                    {"kind": "deferred", "action": "private service access request"},
                                    "Deferred until you are back: private service access request")
     await asyncio.gather(*broker._notifications)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheme,port,peer,trusted,headers,accepted", [
+    ("http", 8000, "172.18.0.2", "172.18.0.2", [(b"x-forwarded-proto", b"https")], True),
+    ("http", 8000, "::ffff:172.18.0.2", "172.18.0.2", [(b"x-forwarded-proto", b"https")], True),
+    ("http", 8000, "172.18.0.3", "172.18.0.2",
+     [(b"x-forwarded-proto", b"https"), (b"x-forwarded-for", b"172.18.0.2")], False),
+    ("http", 8000, "172.18.0.2", "", [(b"x-forwarded-proto", b"https")], False),
+    ("http", 8000, "172.18.0.2", "not-an-address", [(b"x-forwarded-proto", b"https")], False),
+    ("http", 8000, "127.0.0.1", "", [(b"x-forwarded-proto", b"https")], False),
+    ("http", 8000, "172.18.0.2", "172.18.0.2", [], False),
+    ("http", 8000, "172.18.0.2", "172.18.0.2", [(b"x-forwarded-proto", b"http")], False),
+    ("http", 8000, "172.18.0.2", "172.18.0.2", [(b"x-forwarded-proto", b"https, http")], False),
+    ("http", 8000, "172.18.0.2", "172.18.0.2", [(b"x-forwarded-proto", b"https")] * 2, False),
+    ("http", 8000, "172.18.0.2", "172.18.0.2", [(b"x-forwarded-for", b"172.18.0.2")], False),
+    ("http", 9999, "172.18.0.2", "172.18.0.2", [(b"x-forwarded-proto", b"https")], False),
+    ("https", 8000, "172.18.0.3", "", [], True),
+])
+async def test_vault_local_reverse_proxy_transport(monkeypatch, scheme, port, peer, trusted, headers, accepted):
+    from starlette.requests import Request
+    from app.api import vault as api
+    from app.core.config import settings
+    from app.serve import IngressApplication
+
+    monkeypatch.setattr(settings, "trusted_proxies", trusted)
+    monkeypatch.setattr(api, "require_session", AsyncMock(return_value={"id": "chat"}))
+    seen = []
+
+    async def capture(scope, receive, send):
+        seen.append(scope)
+
+    await IngressApplication(capture, 8000, 8001)({
+        "type": "http", "scheme": scheme, "method": "GET", "path": "/api/v1/vault/sessions/chat",
+        "headers": [(b"host", b"worker.example.test"), *headers], "server": ("172.18.0.4", port),
+        "client": (peer, 1234), "shuffle.trusted_proxy_https": True, "state": {}}, None, None)
+    request = Request(seen[0])
+    assert request.url.scheme == scheme
+    assert request.client.host == peer
+    assert request.scope["shuffle.forwarded_https"] is False  # not a managed tunnel
+    if accepted:
+        assert await api.checked(request, "chat") == {"id": "chat"}
+        return
+    with pytest.raises(HTTPException) as error:
+        await api.checked(request, "chat")
+    assert error.value.status_code == 403
+    api.require_session.assert_not_awaited()

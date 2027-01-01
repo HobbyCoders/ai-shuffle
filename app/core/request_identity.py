@@ -16,8 +16,8 @@ _LOOPBACK_NETWORKS = (
 
 
 @functools.lru_cache(maxsize=8)
-def _trusted_networks(configured: str) -> tuple:
-    networks = list(_LOOPBACK_NETWORKS)
+def _trusted_networks(configured: str, include_loopback: bool = True) -> tuple:
+    networks = list(_LOOPBACK_NETWORKS) if include_loopback else []
     for entry in configured.split(","):
         entry = entry.strip()
         if not entry:
@@ -29,8 +29,8 @@ def _trusted_networks(configured: str) -> tuple:
     return tuple(networks)
 
 
-def _is_trusted_proxy(host: str) -> bool:
-    """Whether a direct peer is loopback or a configured TRUSTED_PROXIES address."""
+def _is_trusted_proxy(host: str, *, include_loopback: bool = True) -> bool:
+    """Whether the direct peer is a configured proxy (or loopback for attribution)."""
     try:
         addr = ipaddress.ip_address(host)
     except (ValueError, TypeError):
@@ -38,8 +38,16 @@ def _is_trusted_proxy(host: str) -> bool:
     candidates = [addr]
     if addr.version == 6 and addr.ipv4_mapped is not None:
         candidates.append(addr.ipv4_mapped)
-    networks = _trusted_networks(settings.trusted_proxies or "")
+    networks = _trusted_networks(settings.trusted_proxies or "", include_loopback)
     return any(a in net for a in candidates for net in networks)
+
+
+def is_configured_proxy(host: str) -> bool:
+    """TLS attestation needs explicit proxy trust, not implicit loopback trust.
+
+    Loopback is trusted by default only for client-address attribution.
+    """
+    return _is_trusted_proxy(host, include_loopback=False)
 
 
 def _is_port(text: str) -> bool:

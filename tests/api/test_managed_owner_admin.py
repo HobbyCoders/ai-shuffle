@@ -719,3 +719,40 @@ def test_approval_during_a_sign_out_gives_no_access(owner_app, monkeypatch):
     monkeypatch.setattr(hub_store, 'confirm_device', disconnect_before_commit)
     decide(worker_client(owner_app), local_id)
     assert mobile_session(worker_client(owner_app, remote=True), body['api_key']).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_owner_vault_settings_behind_trusted_reverse_proxy(owner_app, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from app.api import vault
+    from app.core import owner_auth
+    from app.serve import IngressApplication
+
+    monkeypatch.setattr(settings, "trusted_proxies", "172.18.0.2")
+    monkeypatch.setattr(settings, "shuffle_local_access", True)
+    owner_app.include_router(vault.entries_router)
+    entries = AsyncMock(return_value=[])
+    add_entry = AsyncMock(return_value="test-entry")
+    monkeypatch.setattr(vault.broker, "entries", entries)
+    monkeypatch.setattr(vault.broker, "add_entry", add_entry)
+
+    token, _ = owner_auth.issue_session()
+    transport = ASGITransport(app=IngressApplication(owner_app, 8000), client=("172.18.0.2", 1234))
+    async with AsyncClient(transport=transport, base_url="http://worker.example.test:8000", headers={
+        "Host": "worker.example.test", "Origin": "https://worker.example.test",
+        "X-Forwarded-Proto": "https",
+    }) as client:
+        # The proxy proves transport, but is not itself an owner credential.
+        endpoint = "/api/v1/vault/entries"
+        body = {"kind": "service", "label": "Example", "url": "https://example.test"}
+        assert (await client.get(endpoint)).status_code == 403
+        assert (await client.post(endpoint, json=body)).status_code == 403
+        entries.assert_not_awaited()
+        add_entry.assert_not_awaited()
+
+        client.cookies.set("session", token)
+        response = await client.get(endpoint)
+        assert response.status_code == 200, response.text
+        response = await client.post(endpoint, json=body)
+        assert response.status_code == 200, response.text
+        assert entries.await_count == add_entry.await_count == 1
