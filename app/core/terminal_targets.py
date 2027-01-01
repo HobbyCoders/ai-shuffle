@@ -206,9 +206,7 @@ class PeerTerminal(StreamTerminal):
         if self._peer_closed:
             return
         self._peer_closed = True
-        if self._sender:
-            self._sender.cancel()
-        self._drop_input(TerminalError("terminal_exited", "This terminal has exited.", 409))
+        self._stop_input()
         logger.info("peer terminal closed worker=%s terminal=%s", self.target["worker_id"], self.id)
         try:
             # Revocation only reduces access, so it remains valid if the owner
@@ -221,13 +219,20 @@ class PeerTerminal(StreamTerminal):
             await self._client.aclose()
 
     async def kill(self):
+        self._closing = True
+        self._stop_input()  # Before any await: a sender already scheduled must not start.
         try:
             await super().kill()
         finally:
             await self._close_peer()
 
+    def _stop_input(self):
+        if self._sender:
+            self._sender.cancel()
+        self._drop_input(TerminalError("terminal_exited", "This terminal has exited.", 409))
+
     def _require_open(self):
-        if self._peer_closed or self.state == service.STATE_EXITED:
+        if self._closing or self._peer_closed or self.state == service.STATE_EXITED:
             raise TerminalError("terminal_exited", "This terminal has exited.", 409)
 
     async def write(self, data):
@@ -240,27 +245,28 @@ class PeerTerminal(StreamTerminal):
         self._send_soon()
 
     def _send_soon(self):
-        if not self._peer_closed and (self._sender is None or self._sender.done()):
+        if not (self._closing or self._peer_closed) and (self._sender is None or self._sender.done()):
             self._sender = asyncio.create_task(self._send())
 
     async def _send(self):
         """Send the waiting size and input, one call at a time so order holds."""
         while self.pending_size or self._input:
-            typed = False
+            paste = False
             try:
                 if self.pending_size:
                     (cols, rows), self.pending_size = self.pending_size, None
                     await self.call("resize", cols=cols, rows=rows)
                 if self._input:
                     item = self._input.popleft()
-                    typed = isinstance(item, bytearray)
-                    if typed:
-                        await self.call("write", data=base64.b64encode(item).decode("ascii"))
-                    else:
+                    paste = not isinstance(item, bytearray)
+                    if paste:
                         await self._send_paste(*item)
+                    else:
+                        await self.call("write", data=base64.b64encode(item).decode("ascii"))
             except TerminalError as exc:
                 # The rest of a command whose start may be lost must not run.
-                if self._drop_input(exc) or typed:
+                # A paste tells its own caller; anything else lost goes to the viewers.
+                if self._drop_input(exc) or not paste:
                     for viewer in list(self.viewers):
                         viewer.push_state({"type": "error", "code": exc.code, "message": exc.message})
 

@@ -191,6 +191,22 @@ async def test_closing_drops_waiting_input(shell, op):
     assert len(sent(shell)) == 1
 
 
+async def test_closing_right_after_typing_sends_nothing(shell):
+    await shell.terminal.write(b"echo late\r")
+    shell.terminal.resize(91, 31)
+    await shell.source.close(shell.terminal.id, by="owner")  # The sender has not run yet.
+    assert not sent(shell) and not shell.relay.ops("resize")
+
+
+async def test_a_failed_resize_is_reported(shell):
+    viewer, _ = shell.terminal.attach()
+    shell.relay.fail.add("resize")
+    shell.terminal.resize(91, 31)
+    reported = []
+    await until(lambda: reported.extend(errors(viewer)) or reported)
+    assert [error["code"] for error in reported] == ["peer_unavailable"]
+
+
 async def test_a_resize_survives_failed_input(shell):
     shell.relay.hold("write")
     await shell.terminal.write(b"a")
