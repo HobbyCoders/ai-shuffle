@@ -31,7 +31,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(owner_auth, "owner_session", lambda *a: False)
     monkeypatch.setattr(memories, "get_projects_by_ids", lambda ids: {})
     monkeypatch.setattr(memories, "get_projects_v2_by_ids", lambda ids: {
-        pid: {"id": pid, "name": "Website"} for pid in ids if pid == "pv2-web"})
+        pid: {"id": pid, "name": name, "origin": "git:" + pid}
+        for pid, name in (("pv2-web", "site"), ("pv2-far", "Elsewhere")) if pid in ids})
+    # Renamed here since: the shared registry still has the old name.
+    monkeypatch.setattr(memories, "get_all_projects", lambda: [
+        {"id": "1", "name": "Website", "link_group_id": "git:pv2-web"}])
     app = FastAPI()
     app.include_router(learner.router)
     app.include_router(memories.router)
@@ -200,7 +204,7 @@ def test_undo_brings_a_rule_back_to_the_project_it_was_learned_in(world):
 
 def test_a_rule_names_the_project_a_chat_taught_it_in(world):
     client, store = world
-    for scope, label in (("project:pv2-web", "Website"), ("project:gone", "One project"), ("git:abc", "One project")):
+    for scope, label in (("project:pv2-web", "Website"), ("project:pv2-far", "Elsewhere"), ("project:gone", "One project"), ("git:abc", "One project")):
         text = f"When in {scope}: read the log."
         entry = store.save_memory(text, scope=scope, provenance="user", durable=True, key=behavior.rule_key("all", text))
         assert rule(client, entry.id)["scope_label"] == label
@@ -221,6 +225,21 @@ def test_undo_into_a_full_project_makes_room_for_the_rule(world):
     assert response.status_code == 200 and response.json()["restored"]["scope_label"] == "Website"
     held = {m.id for m in store.memories() if m.scope == web}
     assert len(held) == behavior.MAX_LEARNED_RULES and back.id in held and oldest.id not in held
+
+
+def test_making_room_counts_the_rule_an_archived_one_had_replaced(world):
+    client, store = world
+    web = "project:pv2-web"
+    folded = teach_in(store, web, "When a step fails: wait.")
+    oldest = teach_in(store, web, "When a step fails: stop there.")
+    assert store.propose_memory_supersession(folded.id, oldest.id, old_revision=folded.revision,
+                                             new_revision=oldest.revision, merged_rule=True)
+    *_, back = [teach_in(store, web, f"When step {n} fails: stop there.") for n in range(behavior.MAX_LEARNED_RULES - 1)]
+    store.save_memory(back.text, memory_id=back.id, scope="global", provenance="user", durable=True, key=back.key)
+    teach_in(store, web, "When a build fails: read its log.")
+    assert client.post(f"{BASE}/rules/{back.id}/undo", json=version(rule(client, back.id))).status_code == 200
+    held = {m.id for m in store.memories() if m.scope == web}
+    assert len(held) == behavior.MAX_LEARNED_RULES and back.id in held and not held & {oldest.id, folded.id}
 
 
 def test_undo_says_why_when_the_same_rule_was_deleted_in_another_project(world):

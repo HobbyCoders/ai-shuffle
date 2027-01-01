@@ -293,20 +293,23 @@ def make_room_for_rules(store, scope: str, keep: set[str]) -> list[str]:
     room. Returns the archived ids."""
     from fluid.codemode import behavior
 
-    learned = [m for m in store.memories()
-               if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
-    over = len(learned) - behavior.MAX_LEARNED_RULES
+    tried: list[str] = []
     retired: list[str] = []
-    for stale in sorted((m for m in learned if m.id not in keep), key=_rule_age):
-        if len(retired) >= over:
-            break
+    while True:
+        # Read again each time: archiving a rule brings back one it had replaced.
+        learned = [m for m in store.memories()
+                   if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
+        left = [m for m in learned if m.id not in keep and m.id not in tried]
+        if len(learned) <= behavior.MAX_LEARNED_RULES or not left:
+            return retired
+        stale = min(left, key=_rule_age)
+        tried.append(stale.id)
         try:
             if store.retire_memory(stale.id, reason="made room for a newer learned rule",
                                    expected_revision=stale.revision, automatic=True):
                 retired.append(stale.id)
         except ValueError:
             continue  # disputed between workers or changed meanwhile: the next oldest goes
-    return retired
 
 
 def _copy_sets(members: list[Any]) -> list[tuple[Any, list[Any]]]:
@@ -2878,16 +2881,17 @@ class Synthesizer:
 
         if said_everywhere(attrs.get("everywhere"), attrs.get("quote"), entries or ()):
             return "global"
-        return self._resolve_scope("project") if attrs.get("scope") == "project" else None
+        return self._rule_project() if attrs.get("scope") == "project" else None
+
+    def _rule_project(self) -> str | None:
+        """This chat's project, None when it has none: its key names a plain
+        folder, or nothing is known."""
+        return self._project if str(self._project).startswith(("project:", "git:")) else None
 
     def _lesson_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str:
         """Where a new lesson counts: as :meth:`_said_scope`, else the chat's
-        project. A chat in none (its key names a plain folder, or nothing is
-        known) has nowhere narrower than everywhere."""
-        said = self._said_scope(attrs, entries)
-        if said is not None:
-            return said
-        return self._project if str(self._project).startswith(("project:", "git:")) else "global"
+        project. A chat in none has nowhere narrower than everywhere."""
+        return self._said_scope(attrs, entries) or self._rule_project() or "global"
 
     def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
         """The live rule for ``applies_to`` that is ``body``

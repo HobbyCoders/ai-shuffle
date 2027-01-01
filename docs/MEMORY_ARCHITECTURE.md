@@ -332,7 +332,9 @@ synthesis-log row records the model, billing and prompt limit used.
   as `behavior.py` requires.
   It counts in the chat's project (`Synthesizer._lesson_scope`). It is global
   only when `everywhere="…"` copies words of the quoted message that speak of
-  every project (`behavior.said_everywhere`), when the chat has no project (its
+  every project, in the lesson's own sentence or one that says nothing else, and
+  nothing there limits them (`behavior.said_everywhere`; a doubtful case stays in
+  the project), when the chat has no project (its
   key names a plain folder), or when it rewrites or replaces a global rule.
   Each scope holds at most `behavior.MAX_LEARNED_RULES` learned rules, and Undo
   brings back where a rule counted before.

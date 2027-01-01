@@ -198,36 +198,62 @@ def quote_families(quote: Any, entries: Iterable[dict], *, default: str = "other
     return found
 
 
+# "In every project", "for all of my repos", "no matter which project": the words
+# that widen a lesson. "Any other project" and "all these repos" are not among them.
 _EVERYWHERE = re.compile(
-    r"\b(every|all|any|each)\b(\s+\w+){0,2}\s+(projects?|repos?|repositor(y|ies)|chats?|sessions?)\b"
-    r"|\beverywhere\b|\b(whatever|whichever|no matter (what|which))\b.{0,30}\b(work(ing)? on|projects?|repos?|repository)\b",
-    re.IGNORECASE)
-# "Everywhere except here", "not in any other project", "don't do that in every
-# project"; but "never do that in any project" does mean all of them.
-_NOT_EVERYWHERE = re.compile(
-    r"\b(except|unless|but not|other than|only (here|in|for|this))\b"
-    r"|\bnot\s+(\w+\s+)?(every|all|any|each|everywhere|whatever|whichever)"
-    r"|(\b(not|never)\b|n['’]t\b)(?!.*\bany\b)", re.IGNORECASE)
+    r"\b(?:in|for|on|across|to) (?:every|all|any|each)(?: (?:single|one|of|my|our|the)){0,3}"
+    r" (?:projects?|repos?|repositor(?:y|ies)|chats?|sessions?)\b"
+    r"|\b(?:whatever|whichever|no matter (?:what|which)) (?:projects?|repos?|(?:you|we|i)(?: are| am|['’]re|['’]m)? work(?:ing)? on)\b"
+    r"|\beverywhere\b")
+# What limits them: a "not" before ("never ... in any project" does mean all of
+# them), this project named in the same sentence, a word that picks some of
+# them right after, or an exception, also one that opens the next sentence.
+_NOT = re.compile(r"\b(?:not|never|stop|without|instead of|rather than)\b|n['’]t\b"
+                  r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
+_THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase|chat|session)\b")
+_NOT_JUST_THIS = re.compile(r"\bnot (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: \w+)?)")
+_SOME = re.compile(r" (?:in|on|of|from|under|within|about|like|with|without|that|which|whose|where|when|while|if"
+                   r"|using|called|named|tagged|marked|until)\b(?! (?:i|we|you) (?:work|have|own)\b)")
+_EXCEPT = re.compile(r"\b(?:except|excluding|unless|apart from|aside from|other than|besides|but not|only)\b")
+_EXCEPT_NEXT = re.compile(r"\W*(?:(?:and|but|though|well) )*(?:not|except|excluding|unless|apart|aside|other than|besides|but|only|just)\b")
+# A sentence of these and the scope alone speaks of the lesson before it:
+# "Do that in every project, please."
+_BARE = frozenset("a also always and apply applies as do from goes i is it mean now ok please rule same so that this "
+                  "too use want we well with work yes you".split())
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     """Whether the user wrote ``words`` in the message ``quote`` is from, and
-    they speak of every project. "Always" alone does not: it is said of the
-    work at hand far more often. Nor do words a "not" or an "except" in the same
-    clause may limit: the lesson then stays in its project, which costs him
-    saying it once more at most."""
+    they say the quoted lesson counts in every project: in its own sentence, or
+    in one that says nothing else. Words that may mean less do not count: the
+    lesson then stays in its project, which costs the user saying it once more
+    at most, while a wrong yes changes every project."""
     from fluid.codemode.journal import strip_reminders
 
-    said = _normal(words)
-    if not _EVERYWHERE.search(said):
-        return False
+    said, lesson = _normal(words), _normal(quote)
     for entry in entries:
-        if quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry]):
-            clauses = re.split(r"[,.;:!?()\n]+\s*|\s[-–—]+\s", strip_reminders(str(entry.get("text", ""))))
-            around = [c for c in map(_normal, clauses) if c and (c in said or said in c or _EVERYWHERE.search(c))]
-            if not any(_NOT_EVERYWHERE.search(c) for c in around):
-                return True
+        if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
+            continue
+        text = re.split(r"(?<=[.;!?])\s+|\n+", strip_reminders(str(entry.get("text", ""))))
+        sentences = [s for s in map(_normal, text) if s]
+        spots = [(i, m) for i, s in enumerate(sentences) for m in _EVERYWHERE.finditer(s)
+                 if any(at.start() < m.end() and m.start() < at.end() for at in re.finditer(re.escape(said), s))]
+        own = [(i, m) for i, m in spots if lesson in sentences[i] or sentences[i] in lesson]
+        if (own or spots) and all(_widens(sentences, i, m, alone=not own) for i, m in own or spots):
+            return True
     return False
+
+
+def _widens(sentences: list[str], i: int, scope: re.Match, *, alone: bool) -> bool:
+    sentence = sentences[i]
+    before, after = sentence[:scope.start()], _NOT_JUST_THIS.sub("", sentence[scope.end():])
+    if (sentence.endswith("?") or _THIS_ONE.search(before + after) or _SOME.match(after) or _EXCEPT.search(after)
+            or re.match(r"\W+not\b", after) or (_NOT.search(before) and " any " not in scope[0])
+            or (i + 1 < len(sentences) and _EXCEPT_NEXT.match(_NOT_JUST_THIS.sub("", sentences[i + 1])))):
+        return False
+    if scope[0] == "everywhere":  # "there are warnings everywhere, read the log"
+        before, after, alone = before.rpartition(",")[2], after.partition(",")[0], True
+    return not alone or set(re.findall(r"\w+", f"{before} {after}")) <= _BARE
 
 
 # ── frustration ─────────────────────────────────────────────────────────
