@@ -18,12 +18,12 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request
 
 import hashlib
 from pydantic import BaseModel, Field
+from app.core.owner_words import owner_words_payload
 from app.core.ttl_cache import TTLCache
 
 from app.db import database, mobile_tool_identity
 from app.core.session_title import derive_session_title
 from app.db.async_database import run_sync
-from app.db.turns import owner_words_payload
 from app.api.auth import require_auth, get_api_user_from_request
 from app.api.common import ATTACHMENTS_NEED_LOCAL_CHECKOUT, require_origin_access
 from app.api.sessions_helpers import (

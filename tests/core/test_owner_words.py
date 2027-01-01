@@ -5,13 +5,16 @@ from types import SimpleNamespace
 import pytest
 from fluid.codemode.journal import journal_steers, words_of
 
-from app.core import owner_words, session_runtime
+# query_session_lifecycle binds the session pool when first imported: not while a test patches it.
+from app.core import owner_words, query_session_lifecycle as query_session_lifecycle, session_runtime
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.query_background import apply_turn_context
 from app.core.user_question_handler import DISMISSED_KEY, QUESTION_KIND, SKIPPED_KEY
 from app.db import database, interactions, turns as turns_db
 from tests.api.test_antigravity_person_entry import SID, _handler, _owner, _queued, chat as chat
-from tests.core.test_steering_delivery_flows import _harness, _live_runtime, _native_loop, _pooled, _start_live
+from tests.core.test_steering_delivery_flows import (
+    _clean_module_state as _clean_module_state, _harness, _live_runtime, _native_loop, _pooled, _start_live,
+)
 
 
 @pytest.mark.parametrize("source, person, words", [
@@ -102,7 +105,7 @@ def test_a_waiting_message_shows_which_part_was_typed(mock_db):
 @pytest.mark.parametrize("stated, words", [("make it blue", "make it blue"), ("", ""), (None, "the whole message"), (7, "the whole message")])
 def test_a_message_the_app_wrote_counts_as_its_typed_part(mock_db, stated, words):
     row = turns_db.enqueue_turn("s-c", "user", prompt="the whole message", person_entered=True,
-                                payload=turns_db.owner_words_payload(stated))
+                                payload=owner_words.owner_words_payload(stated))
     assert owner_words.owner_words(turns_db.get_turn(row["id"])) == words
 
 

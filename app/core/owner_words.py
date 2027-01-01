@@ -22,6 +22,12 @@ logger = logging.getLogger(__name__)
 _DELIVERED_KEYS = ("requeued_from_turn_id", "steer_already_delivered")
 
 
+def owner_words_payload(words: Any) -> Dict[str, str]:
+    """The payload part for a send whose client named the typed words in it
+    ("" for none); nothing when it named none, so the whole prompt is theirs."""
+    return {turns_db.OWNER_WORDS_KEY: words[:65_536]} if isinstance(words, str) else {}
+
+
 def owner_words(turn: Optional[Dict[str, Any]]) -> str:
     """What the person who entered ``turn`` wrote, or "" when nobody did.
 
