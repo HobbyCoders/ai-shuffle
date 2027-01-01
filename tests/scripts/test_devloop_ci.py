@@ -64,6 +64,9 @@ def test_a_sigkilled_launcher_is_cleaned_up_after(instance):
     start = guardian.identity(launcher.pid)
     launcher.send_signal(signal.SIGKILL)
     launcher.wait(10)
+    (scratch / "data" / "read-only").mkdir()
+    (scratch / "data" / "read-only" / "file").touch()
+    (scratch / "data" / "read-only").chmod(0o500)
     done = guardian.watch(status, scratch, launcher.pid, start, poll=0.05)
     _wait_for(lambda: app.poll() is not None)  # the app's group was SIGKILLed
     assert app.returncode == -signal.SIGKILL

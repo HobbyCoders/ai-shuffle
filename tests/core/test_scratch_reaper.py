@@ -1,6 +1,10 @@
 """Only marked, stale, unused scratch can be removed; no live app required."""
+import asyncio
+import errno
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -8,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core import scratch_reaper as reaper
+from app.core import scratch_reaper as reaper, temp_scratch
 from app.core.temp_scratch import MARKER, PREFIXES, process_identity
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc scratch safety")
@@ -110,7 +114,9 @@ def test_symlink_root_and_nested_links_do_not_escape(tmp_path):
 
 def test_worktrees_and_recently_used_payloads_survive(tmp_path):
     path = stale(tmp_path)
-    (path / ".git").write_text("gitdir: never delete")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (path / ".git").write_text(f"gitdir: {outside}\n")
     os.utime(path / ".git", (1, 1))
     os.utime(path, (1, 1))
     assert reaper.sweep(tmp_path, ttl=1) == 0
@@ -260,7 +266,7 @@ def test_unreadable_process_is_classified_per_process(tmp_path, monkeypatch, cap
         return original(path)
 
     monkeypatch.setattr(reaper.os, "scandir", scan)
-    monkeypatch.setattr(reaper, "_disabled_logged", False)
+    monkeypatch.setattr(reaper, "_disabled_logged", {})
     for _ in range(2):
         references = reaper._references(proc, time.monotonic() + 5)
         assert (references is not None) == safe
@@ -319,7 +325,7 @@ def test_shim_import_failure_disables_sweep_once(tmp_path, opaque_python_process
         return original(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", importing)
-    monkeypatch.setattr(reaper, "_disabled_logged", False)
+    monkeypatch.setattr(reaper, "_disabled_logged", {})
     for _ in range(2):
         assert reaper.sweep(tmp_path, proc=proc) == 0
         assert path.exists()
@@ -353,7 +359,9 @@ def test_separate_git_directories_are_never_scratch(tmp_path, nested, kind):
         os.utime(store / "objects", (1, 1))
         os.utime(store / "HEAD", (1, 1))
     else:
-        (store / kind).write_text("/outside/repository\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (store / kind).write_text(f"{outside}\n")
         os.utime(store / kind, (1, 1))
     for directory in [store, store.parent, path]:
         os.utime(directory, (1, 1))
@@ -366,3 +374,298 @@ def test_nonprivate_scratch_is_not_reaped(tmp_path):
     path.chmod(0o755)
     assert reaper.sweep(tmp_path, ttl=1) == 0
     assert path.exists()
+
+
+def age(path):
+    for directory, folders, files in os.walk(path):
+        for name in [*folders, *files]:
+            os.utime(Path(directory) / name, (1, 1), follow_symlinks=False)
+    os.utime(path, (1, 1))
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                   cwd=cwd, check=True, capture_output=True)
+
+
+def repository(path):
+    path.mkdir(parents=True)
+    git(path, "init", "-q")
+    git(path, "commit", "-q", "--allow-empty", "-m", "first")
+    return path
+
+
+def test_tree_size_does_not_matter(tmp_path):
+    path = stale(tmp_path)
+    for index in range(4000):
+        (path / f"file-{index}").touch()
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 1
+    assert not path.exists()
+
+
+def test_every_owned_folder_is_reached_in_a_crowded_temp_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(reaper, "MAX_ENTRIES", 5)
+    for index in range(30):
+        (tmp_path / f"unrelated-{index}").touch()
+    for index in range(12):
+        stale(tmp_path).rename(tmp_path / f"{PREFIXES[1]}{index}")
+    assert reaper.sweep(tmp_path, ttl=1) == 12
+    assert len(list(tmp_path.glob("unrelated-*"))) == 30
+
+
+def test_large_tree_continues_over_short_passes_and_stays_marked(tmp_path, monkeypatch):
+    path = stale(tmp_path)
+    for index in range(3000):
+        folder = path / f"folder-{index % 30}"
+        folder.mkdir(exist_ok=True)
+        (folder / f"file-{index}").touch()
+    age(path)
+    monkeypatch.setattr(reaper, "_references", lambda *args, **kwargs: reaper.References())
+    monkeypatch.setattr(reaper, "SWEEP_SECONDS", 0.005)
+    backlog = reaper.Backlog()
+    passes = 1
+    while not reaper.sweep(tmp_path, ttl=1, backlog=backlog):
+        assert backlog.more and (path / MARKER).is_file()
+        passes += 1
+        assert passes < 2000
+    assert passes > 3 and not backlog.more and not path.exists()
+
+
+class Crash(BaseException):
+    """Stands in for SIGKILL: no cleanup code runs for it."""
+
+
+@pytest.fixture
+def crash_at(monkeypatch):
+    """Die just before the n-th change to the disk."""
+    def arm(patch, step):
+        left = [step]
+        for name in ("unlink", "rmdir", "rename", "chmod"):
+            def change(*args, _original=getattr(os, name), **kwargs):
+                if not left[0]:
+                    raise Crash
+                left[0] -= 1
+                return _original(*args, **kwargs)
+            patch.setattr(os, name, change)
+    return arm
+
+
+@pytest.mark.parametrize("cleanup", ["sweep", "normal"])
+def test_deletion_cut_off_anywhere_is_finished_by_a_later_sweep(tmp_path, monkeypatch, crash_at, cleanup):
+    later = {"now": time.time() + 7 * 3600}
+    for step in range(100):
+        root = tmp_path / f"root-{step}"
+        root.mkdir()
+        crashed = False
+        with monkeypatch.context() as patch:
+            try:
+                if cleanup == "sweep":
+                    path = stale(root)
+                    # Once half deleted, this store no longer says it is a bare one.
+                    git(path, "init", "-q", "--bare", "store.git")
+                    shutil.rmtree(path / "store.git" / "hooks")
+                    age(path)
+                    crash_at(patch, step)
+                    reaper.sweep(root, ttl=1)
+                else:
+                    patch.setattr(temp_scratch, "process_identity", lambda pid: "0")
+                    with temp_scratch.scratch_directory(PREFIXES[1], root=root) as directory:
+                        git(directory, "init", "-q", "--bare", "store.git")
+                        shutil.rmtree(Path(directory) / "store.git" / "hooks")
+                        crash_at(patch, step)
+            except Crash:
+                crashed = True
+        if not crashed:
+            break
+        assert reaper.sweep(root, **later) == 1, f"left behind after step {step}"
+        assert not list(root.iterdir())
+    assert step > 8 and not list(root.iterdir())
+
+
+def test_future_modification_times_do_not_keep_a_tree(tmp_path):
+    path = stale(tmp_path)
+    future = time.time() + 30 * 86400
+    os.utime(path / "payload", (future, future))
+    assert reaper.sweep(tmp_path) == 0  # written just now, whatever its mtime says
+    assert reaper.sweep(tmp_path, now=time.time() + 7 * 3600) == 1
+
+
+def test_repository_and_worktree_wholly_inside_are_removed(tmp_path):
+    path = stale(tmp_path)
+    repo = repository(path / "workspace" / "repo")
+    git(repo, "worktree", "add", "-q", str(path / "linked"))
+    git(path, "clone", "-q", "--bare", str(repo), "copy.git")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(path / "copy.git"), "sub")
+    (path / "made-up").mkdir()
+    (path / "made-up" / ".git").write_text(f"gitdir: {tmp_path / 'missing' / '.git'}\n")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 1
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("kind", ["worktree of outside", "serves outside", "separate store", "core.worktree",
+                                  "linked store"])
+def test_git_work_shared_with_outside_is_kept(tmp_path, kind):
+    path = stale(tmp_path)
+    outside = tmp_path / "outside"
+    if kind == "worktree of outside":
+        git(repository(outside), "worktree", "add", "-q", str(path / "deep" / "linked"))
+    elif kind == "serves outside":
+        git(repository(path / "deep" / "repo"), "worktree", "add", "-q", str(outside))
+    elif kind == "separate store":
+        git(tmp_path, "init", "-q", f"--separate-git-dir={path / 'store'}", str(outside))
+    elif kind == "core.worktree":
+        outside.mkdir()
+        config = repository(path / "repo") / ".git" / "config"
+        config.write_text(f"[core] worktree = {outside}\n")
+    else:
+        (path / "work").mkdir()
+        (path / "work" / ".git").symlink_to(repository(outside) / ".git")
+    age(path)
+    before = sorted(path.rglob("*"))
+    assert reaper.sweep(tmp_path, ttl=1) == 0
+    assert sorted(path.rglob("*")) == before
+
+
+def test_reused_owner_pid_is_a_dead_owner_but_its_cwd_still_counts(tmp_path, monkeypatch):
+    path = stale(tmp_path)
+    receipt = json.loads((path / MARKER).read_text())
+    (path / MARKER).write_text(json.dumps({**receipt, "pid": os.getpid(), "start": "1"}))
+    age(path)
+    with monkeypatch.context() as patch:
+        patch.chdir(path)
+        assert reaper.sweep(tmp_path, ttl=1) == 0
+    assert reaper.sweep(tmp_path, ttl=1) == 1
+
+
+def lock(path):
+    for name, mode in (("read-only", 0o500), ("closed", 0)):
+        (path / name / "inner").mkdir(parents=True)
+        (path / name / "inner" / "file").touch()
+        (path / name / "inner").chmod(mode)
+        (path / name).chmod(mode)
+
+
+def test_directories_without_owner_access_are_removed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").touch()
+    outside.chmod(0o500)
+    path = stale(tmp_path)
+    (path / "link").symlink_to(outside)
+    age(path)
+    lock(path)
+    later = time.time() + 7 * 3600
+    assert reaper.sweep(tmp_path, now=later) == 1
+    with temp_scratch.scratch_directory(PREFIXES[1], root=tmp_path) as directory:
+        lock(Path(directory))
+        (Path(directory) / "link").symlink_to(outside)
+    assert not Path(directory).exists()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500 and (outside / "file").exists()
+
+
+def test_failed_deletion_is_logged_once_and_keeps_the_receipt(tmp_path, monkeypatch, caplog):
+    path = stale(tmp_path)
+    (path / "stuck").touch()
+    age(path)
+    original = os.unlink
+
+    def unlink(name, **kwargs):
+        if name == "stuck":
+            raise PermissionError(errno.EACCES, "Permission denied", "stuck")
+        return original(name, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    backlog = reaper.Backlog()
+    for _ in range(3):
+        assert reaper.sweep(tmp_path, ttl=1, backlog=backlog) == 0
+    assert sorted(entry.name for entry in path.iterdir()) == [MARKER, "stuck"]
+    assert [message for message in caplog.messages if path.name in message] == [
+        f"Owned scratch {path.name} was not removed: Permission denied"]
+
+
+def test_file_written_after_the_check_stops_the_deletion(tmp_path):
+    path = stale(tmp_path)
+    (path / "payload").write_text("new work")
+    with pytest.raises(ValueError):
+        temp_scratch.remove_scratch(path, cutoff=time.time() - 60)
+    assert (path / "payload").read_text() == "new work" and (path / MARKER).exists()
+
+
+@pytest.mark.parametrize("state, threads, safe", [("Z (zombie)", 1, True), ("Z (zombie)", 2, False),
+                                                  ("S (sleeping)", 1, False)])
+def test_only_a_finished_process_is_ignored_when_opaque(tmp_path, opaque_python_process, state, threads, safe):
+    proc, target = opaque_python_process
+    with (target / "status").open("a") as status:
+        status.write(f"State:\t{state}\nThreads:\t{threads}\n")
+    (target / "cmdline").write_bytes(b"")
+    path = stale(tmp_path)
+    assert reaper.sweep(tmp_path, ttl=1, proc=proc) == int(safe)
+    assert path.exists() != safe
+    # The settled-session cleaner shares this scan; its rule is unchanged.
+    assert reaper._references(proc, time.monotonic() + 5, strict=True) is None
+
+
+def test_real_zombie_does_not_stop_the_sweep(tmp_path):
+    path = stale(tmp_path)
+    child = subprocess.Popen(["true"])
+    try:
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        (tmp_path / "proc" / str(child.pid)).symlink_to(Path("/proc") / str(child.pid))
+        assert reaper.sweep(tmp_path, ttl=1) == 1
+        assert not path.exists()
+    finally:
+        child.wait()
+
+
+def test_disabled_sweep_logs_each_reason_once_a_day(monkeypatch, caplog):
+    monkeypatch.setattr(reaper, "_disabled_logged", {})
+    for reason in ("opaque pid=1 name=python", "opaque pid=2 name=python", "opaque pid=3 name=other",
+                   "opaque pid=4 name=python"):
+        reaper._disabled(reason)
+    assert [message.split("pid=")[1] for message in caplog.messages] == ["1 name=python", "3 name=other"]
+    reaper._disabled_logged["opaque name=python"] -= 86401
+    reaper._disabled("opaque pid=5 name=python")
+    assert caplog.messages[-1].endswith("pid=5 name=python")
+
+
+async def test_unfinished_work_continues_soon_and_idle_rounds_wait(monkeypatch):
+    pauses = []
+    unfinished = iter([True, True, False])
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) > 3:
+            raise asyncio.CancelledError
+
+    def sweep(*, backlog):
+        backlog.more = next(unfinished)
+        return 0
+
+    monkeypatch.setattr(reaper.asyncio, "sleep", sleep)
+    monkeypatch.setattr(reaper, "sweep", sweep)
+    with pytest.raises(asyncio.CancelledError):
+        await reaper.maintain_scratch()
+    assert pauses == [1800, 10, 10, 1800]
+
+
+def test_refilled_pytest_scratch_is_removed_on_retry(tmp_path, monkeypatch, capsys):
+    from scripts.ci import test_scratch as plugin
+
+    monkeypatch.setenv("AI_SHUFFLE_TEST_SCRATCH_ROOT", str(tmp_path))
+    original = temp_scratch.remove_scratch
+    calls = []
+
+    def remove(path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(errno.ENOTEMPTY, "Directory not empty")
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(temp_scratch, "remove_scratch", remove)
+    monkeypatch.setattr(plugin, "remove_scratch", remove, raising=False)
+    with plugin._session_scratch() as directory:
+        (Path(directory) / "pytest").mkdir()
+    assert len(calls) == 2 and not Path(directory).exists()
+    assert "removed after retry" in capsys.readouterr().err

@@ -9,23 +9,22 @@ import errno
 from itertools import islice
 import os
 from pathlib import Path
-import shutil
 import sys
 import time
 from typing import Iterator
 
 import pytest
 
-from app.core.temp_scratch import MARKER, cleanup_on_sigterm, scratch_directory
+from app.core.temp_scratch import cleanup_on_sigterm, remove_scratch, scratch_directory
 
 
-def _retry_refilled_scratch(directory: Path, receipt: bytes | None, error: OSError) -> None:
+def _retry_refilled_scratch(directory: Path, error: OSError) -> None:
     # Only a transient concurrent refill is recoverable here. Persistent refills
     # and all other cleanup errors still fail rather than conceal a real leak.
     for delay in (0.05, 0.1, 0.2):
         time.sleep(delay)
         try:
-            shutil.rmtree(directory)
+            remove_scratch(directory)
         except FileNotFoundError:
             if directory.exists():
                 raise
@@ -37,14 +36,7 @@ def _retry_refilled_scratch(directory: Path, receipt: bytes | None, error: OSErr
               f"({error}); removed after retry", file=sys.stderr)
         return
 
-    # rmtree may have removed the receipt before a child refilled basetemp.
-    # Keep abandoned owned scratch eligible for the conservative app reaper.
-    if receipt is not None:
-        try:
-            (directory / MARKER).write_bytes(receipt)
-        except OSError as diagnostic_error:
-            print(f"NOTE: pytest scratch receipt restore failed: {diagnostic_error}",
-                  file=sys.stderr)
+    # The receipt is still there, so the app's reaper can take what is left.
     entries = []
     for parent in (directory, directory / "pytest"):
         try:
@@ -64,13 +56,9 @@ def _retry_refilled_scratch(directory: Path, receipt: bytes | None, error: OSErr
 @contextmanager
 def _session_scratch() -> Iterator[str]:
     stack = ExitStack()
-    receipt = None
     try:
         directory = stack.enter_context(scratch_directory(
             "ai-shuffle-pytest-", root=os.environ.get("AI_SHUFFLE_TEST_SCRATCH_ROOT")))
-        marker = Path(directory) / MARKER
-        if marker.exists():
-            receipt = marker.read_bytes()
         yield directory
     finally:
         try:
@@ -78,7 +66,7 @@ def _session_scratch() -> Iterator[str]:
         except OSError as error:
             if error.errno != errno.ENOTEMPTY:
                 raise
-            _retry_refilled_scratch(Path(directory), receipt, error)
+            _retry_refilled_scratch(Path(directory), error)
 
 
 def _stop_session(signum, frame):
