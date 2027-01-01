@@ -28,6 +28,8 @@ RUN_SH = """\
 set -euo pipefail
 key_file=$(realpath "$1")
 cd "$(dirname "$0")"
+# Harbor loads this file by itself, after the clean-up below.
+[ ! -e .env.local ] || { echo "remove .env.local from the run folder first" >&2; exit 2; }
 for name in $(compgen -e); do
   case $name in FLUID_*|CODEX_*|OPENAI_*|PI_*|ANTHROPIC_*) unset "$name" ;; esac
 done
@@ -70,6 +72,8 @@ def check_pilot(config: dict, about: dict, rows: list[dict]) -> None:
         raise ValueError(f"this is a {about['stage']} run, not a pilot")
     if about["config"] != config:
         raise ValueError("the scoreboard's settings changed since this pilot; run a new pilot")
+    if about["tasks"] != pilot_tasks(config) or about["attempts"] != config["run"]["pilot_attempts"]:
+        raise ValueError("the list of tasks changed since this pilot; run a new pilot")
     planned = sorted((t, a["id"]) for names in about["tasks"].values() for t in names for a in config["arm"])
     if sorted((r["task"], r["arm"]) for r in rows) != sorted(planned * about["attempts"]):
         raise ValueError(f"the pilot has {len(rows)} of {len(planned) * about['attempts']} trials; finish it first")

@@ -38,9 +38,11 @@ _OUTAGES = [
         r"sent nothing before the connection failed|connection was interrupted before the response|"
         r"stream (?:disconnected|closed|ended) before|connection error|fetch failed|socket hang up|"
         r"ECONNRE|ETIMEDOUT|error sending request|timed out", NetworkConnectionError),
-    ErrorPattern(r"(?:HTTP|status:?|^\[error\]|^) *5\d\d\b|server_error|server had an error|overloaded|high demand",
+    # The names cover a proxy's HTML page, which carries no "HTTP 502" wording.
+    ErrorPattern(r"(?:HTTP|status:?|^\[error\]|^) *5\d\d\b|server_error|server had an error|overloaded|high demand|"
+                 r"internal server error|bad gateway|service (?:temporarily )?unavailable|gateway time-?out",
                  ApiInternalServerError),
-    ErrorPattern(r"(?:HTTP|status:?|^\[error\]|^) *429\b|rate_limit", ApiRateLimitError),
+    ErrorPattern(r"(?:HTTP|status:?|^\[error\]|^) *429\b|rate_limit|too many requests", ApiRateLimitError),
     ErrorPattern(r"insufficient_quota|exceeded your current quota|out of credit or quota|billing_hard_limit",
                  ApiUsageLimitError),
     ErrorPattern(r"(?:HTTP|status:?|^\[error\]|^) *401\b|incorrect API key", AgentAuthenticationError),
@@ -53,6 +55,19 @@ def fluid_error(output: str) -> str:
     return output[found[-1].start():] if found else ""
 
 
+def codex_error(output: str) -> str:
+    """The last error event of ``codex exec --json``: earlier ones were retried."""
+    last = ""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") in ("turn.failed", "error"):
+            last = line
+    return last
+
+
 def pi_error(line: str) -> str:
     """The error in Pi's last assistant message, or "" when that call worked."""
     try:
@@ -63,9 +78,15 @@ def pi_error(line: str) -> str:
 
 
 class ScoreboardCodex(Codex):
-    """Harbor already narrows Codex's output to the errors Codex reports."""
-
     ERROR_PATTERNS = [*Codex.ERROR_PATTERNS, *_OUTAGES]
+
+    @override
+    def _classify_exec_error(self, command: str, result: Any) -> NonZeroAgentExitCodeError:
+        # Without an error event Codex never got as far as a turn: Harbor's
+        # own reading of the launch output stands.
+        if "codex exec" in command and (error := codex_error(result.stdout or "")):
+            result = SimpleNamespace(return_code=result.return_code, stdout=error, stderr="")
+        return super()._classify_exec_error(command, result)
 
 
 class ScoreboardFluid(FluidAgent):

@@ -131,12 +131,22 @@ def test_a_harness_that_often_solves_nothing_is_not_called_cheaper():
     json.dumps(cost, allow_nan=False)
 
 
+def test_no_cost_verdict_against_an_arm_that_solved_nothing():
+    rows = [row for i in range(5) for row in (_row(f"t{i}", "pi", True), _row(f"t{i}", "codex", False))]
+    for arm, other in (("pi", "codex"), ("codex", "pi")):
+        assert report.compare(rows, arm, other, 1)["cost_per_solved"] == {
+            "change": None, "ci95": None, "verdict": "no clear difference"}
+
+
 def test_the_full_run_needs_a_finished_pilot_with_the_same_settings():
     config = copy.deepcopy(CONFIG)
-    about = {"stage": "pilot", "config": config, "attempts": 1, "tasks": {"bugs": ["b"], "public": ["p"]}}
-    rows = [_row(task, arm, True) for task in ("b", "p") for arm in ARMS]
+    tasks = bundle.pilot_tasks(config)
+    about = {"stage": "pilot", "config": config, "attempts": 1, "tasks": tasks}
+    rows = [_row(task, arm, True) for names in tasks.values() for task in names for arm in ARMS]
     bundle.check_pilot(config, about, rows)
-    with pytest.raises(ValueError, match="7 of 8"):
+    with pytest.raises(ValueError, match="list of tasks changed"):
+        bundle.check_pilot(config, {**about, "tasks": {**tasks, "bugs": [*tasks["bugs"][1:], "renamed"]}}, rows)
+    with pytest.raises(ValueError, match=f"{len(rows) - 1} of {len(rows)}"):
         bundle.check_pilot(config, about, rows[1:])
     with pytest.raises(ValueError, match="not a pilot"):
         bundle.check_pilot(config, {**about, "stage": "full"}, rows)
@@ -180,6 +190,9 @@ def test_the_launcher_passes_only_the_key_and_its_own_settings(tmp_path):
     lines = out.stdout.splitlines()
     assert lines[0] == "run -c job.json --yes" and "OPENAI_API_KEY=sk-test" in lines and "FLUID_MAX_CALLS=0" in lines
     names = {line.split("=")[0] for line in lines[1:]}
+    (tmp_path / ".env.local").write_text("CODEX_FORCE_AUTH_JSON=1")  # Harbor would load it
+    refused = subprocess.run(["bash", "run.sh", "keys"], check=False, capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert refused.returncode == 2 and not refused.stdout
     assert not names & {"FLUID_CODE_MODE", "CODEX_FORCE_AUTH_JSON", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY"}
 
 
@@ -216,6 +229,7 @@ def test_harbor_accepts_every_arm(harbor_agents, tmp_path):
 @pytest.mark.parametrize("error, outage", [
     ("The provider sent nothing before the connection failed (3 attempts). No reply was received.", True),
     ('{"error": {"message": "The server had an error", "type": "server_error"}}', True),
+    ("<html><head><title>502 Bad Gateway</title></head><body>cloudflare</body></html>", True),
     ("the provider refused the request with HTTP 429: the account is out of credit or quota", True),
     ("the turn stopped on an unexpected harness error (ValueError: lstat: embedded null character in path).", False),
 ])
@@ -237,7 +251,8 @@ def test_only_an_error_the_harness_reports_is_an_outage(harbor_agents, tmp_path,
     codex = harbor_agents.ScoreboardCodex(logs_dir=tmp_path, model_name=CONFIG["model"]["id"])
     tool = json.dumps({"type": "item.completed", "item": {"aggregated_output": noise}})
     failed = json.dumps({"type": "turn.failed", "error": {"message": error}})
-    assert judge(codex, "codex exec x", f"{tool}\n{failed}\n") is outage
+    retried = json.dumps({"type": "error", "message": "Reconnecting: unexpected status 503"})
+    assert judge(codex, "codex exec x", f"{tool}\n{retried}\n{failed}\n") is outage
     assert judge(codex, "codex exec x", tool) is False
 
 

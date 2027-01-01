@@ -124,8 +124,10 @@ def compare(rows: list[dict], arm: str, baseline: str, seed: int) -> dict | None
         if field == "solve_rate":
             change, none = x[field] - y[field], 0
         else:
-            change, none = (x[field] / y[field] if x[field] is not None and y[field] else None), 1
+            change, none = _ratio(x[field], y[field]), 1
         ci = _interval(values)
+        if not change and field != "solve_rate" or change == math.inf:
+            change = ci = None  # an arm that solved nothing at all has no cost to compare
         verdict = "no clear difference"
         if ci and (ci[0] > none or ci[1] < none):
             # More solved is better; more cost or time is worse.
