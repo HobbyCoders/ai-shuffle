@@ -39,7 +39,11 @@ from typing import Any
 #: found after other text is a copy a person pasted.
 CHECK_IN_OPENER = "This chat has waited "
 
-#: On a transcript entry whose prompt a person is recorded to have sent.
+#: The source recorded for the run a check-in starts. Anything else that opens like
+#: one is a message: a steer or an older copied chat may have no source at all.
+CHECK_IN_SOURCE = "unpark"
+
+#: On a transcript entry that opens like a check-in and is not the app's.
 TYPED_ENTRY_FLAG = "typedPrompt"
 
 # First words of every reminder the harness writes into a user turn. Each is
@@ -131,8 +135,8 @@ def strip_harness_reminders(text: Any, *, typed: bool = False) -> Any:
 
     Non-strings are returned unchanged, so callers can pass message content of
     any shape. A string that held nothing but reminders becomes ``""``.
-    A check-in goes only where the app puts it, at the start, and not when a
-    person is known to have sent the text (``typed``).
+    A check-in goes only where the app puts it, at the start, and not when the
+    text is known not to be the app's own prompt (``typed``).
     """
     if not isinstance(text, str) or _OPEN not in text:
         return text
@@ -365,12 +369,12 @@ def sql_opens_with_check_in(expression: str) -> str:
     return f"(({expression}) ^@ {_sql_text(_OPEN_LINE + CHECK_IN_OPENER)})"
 
 
-def strip_harness_reminders_from_content(content: Any) -> Any:
+def strip_harness_reminders_from_content(content: Any, *, typed: bool = False) -> Any:
     """Message ``content`` (a string or a list of blocks) with reminder blocks
     stripped from its text. Text blocks left empty are dropped; other blocks
     are untouched. Returns the original object when nothing changed."""
     if isinstance(content, str):
-        return strip_harness_reminders(content)
+        return strip_harness_reminders(content, typed=typed)
     if not isinstance(content, list):
         return content
     out = []
@@ -378,7 +382,7 @@ def strip_harness_reminders_from_content(content: Any) -> Any:
     for block in content:
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text")
-            new = strip_harness_reminders(text)
+            new = strip_harness_reminders(text, typed=typed)
             if new is not text:
                 changed = True
                 if not new:
@@ -403,7 +407,7 @@ def strip_harness_reminders_from_entry(entry: Mapping[str, Any]) -> Mapping[str,
     if not isinstance(message, dict) or message.get("role") != "user":
         return entry
     content = message.get("content")
-    new = strip_harness_reminders_from_content(content)
+    new = strip_harness_reminders_from_content(content, typed=entry.get(TYPED_ENTRY_FLAG) is True)
     if new is content:
         return entry
     out: dict[str, Any] = dict(entry)

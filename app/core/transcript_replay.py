@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
-from app.core.harness_reminders import opens_with_check_in, strip_harness_reminders
+from app.core.harness_reminders import CHECK_IN_SOURCE, opens_with_check_in, strip_harness_reminders
 
 # A context-usage snapshot is 20-45 KB, mostly breakdown detail (gridRows,
 # mcpTools, skills, memoryFiles, ...) that only the context panel's on-demand
@@ -327,9 +327,9 @@ def _wire(row: Dict[str, Any]) -> Dict[str, Any]:
         payload = slim_turn_usage_payload(payload)
     if row.get("event_type") == "message.user" and isinstance(payload.get("content"), str):
         # Rows backfilled from a transcript can carry harness reminders.
-        source = payload.get("source")
-        check_in = source == "unpark" and opens_with_check_in(payload["content"])
-        content = strip_harness_reminders(payload["content"], typed=source in ("user", "queue"))
+        app_wake = payload.get("source") == CHECK_IN_SOURCE
+        check_in = app_wake and opens_with_check_in(payload["content"])
+        content = strip_harness_reminders(payload["content"], typed=not app_wake)
         if content is not payload["content"]:
             payload = {**payload, "content": content}
         if check_in:

@@ -420,7 +420,8 @@ def test_only_a_check_in_is_an_app_note(source, content, note, shown):
     assert wire["content"] == shown
 
 
-@pytest.mark.parametrize("source", ["user", "queue"])
+# No source: a message sent into a running turn, and rows rebuilt from a transcript.
+@pytest.mark.parametrize("source", ["user", "queue", None])
 @pytest.mark.parametrize("typed", [CHECK_IN, f"What is this?\n\n{CHECK_IN}", f"```\n{CHECK_IN}\n```"])
 def test_a_check_in_a_person_pasted_stays_in_their_message(source, typed):
     wire = _user_wire(source, typed)
@@ -465,11 +466,16 @@ def test_a_check_in_pasted_after_other_text_stays_in_every_stored_read(typed, as
     assert exported == ([{"type": "text", "text": typed}] if as_blocks else typed)
 
 
-def test_the_recorded_source_tells_a_pasted_check_in_from_the_apps_own(mock_db):
+def test_the_recorded_source_tells_a_pasted_check_in_from_the_apps_own(authenticated_client):
+    from app.api.events import _wire
+    from app.core.history_backfill import convert_messages_to_events
     from app.core.provider.fluid_transcript import fluid_live_messages
+    from app.db import database
     from tests.core.test_fluid_transcript import _assistant, _evt, _insert, _insert_events, _user
 
     note = f"{CHECK_IN}\n\n{MEMORY}"
+    database.create_session(session_id="pasted", profile_id=None, title="t")
+    database.update_session("pasted", sdk_session_id="ses_pasted")
     _insert("ses_pasted", [
         ("n1", None, _user("go")), ("n2", "n1", _assistant("Running.")),
         ("n3", "n2", _user(note)), ("n4", "n3", _assistant("Still running.")),
@@ -483,6 +489,38 @@ def test_the_recorded_source_tells_a_pasted_check_in_from_the_apps_own(mock_db):
     assert [m["content"] for m in messages] == [
         "go", "Running.", "Still running.", CHECK_IN, "That is a check-in."]
     assert [m["content"] for m in messages if (m.get("metadata") or {}).get("before_app_note")] == ["Running."]
+
+    # A fork rebuilds its event log from that read, and the feed strips it again.
+    rebuilt = [_wire({"event_type": event["type"], "seq": seq, "payload": event["payload"]})
+               for seq, event in enumerate(convert_messages_to_events("fork", messages), 1)
+               if event["type"] == "message.user"]
+    assert [event["content"] for event in rebuilt] == ["go", CHECK_IN]
+
+    for file_format in ("markdown", "json", "jsonl"):
+        for share_safe in ("true", "false"):
+            if (file_format, share_safe) == ("jsonl", "false"):
+                continue  # The private backup is the raw transcript.
+            out = authenticated_client.get(
+                f"/api/v1/sessions/pasted/export?format={file_format}&share_safe={share_safe}")
+            assert out.status_code == 200
+            assert out.text.count("This chat has waited") == 1, (file_format, share_safe)
+
+
+def test_a_check_in_pasted_into_a_running_turn_stays(mock_db):
+    from app.core.provider.fluid_transcript import fluid_live_messages
+    from tests.core.test_fluid_transcript import _seed_steered, _steered_result
+
+    _seed_steered("ses_steer_paste")
+    from app.db.base import get_cursor, get_db
+    from psycopg2.extras import Json
+
+    steer = {"text": CHECK_IN, "origin": "user", "sender": None, "id": "s1"}
+    with get_db() as conn:
+        get_cursor(conn).execute(
+            "UPDATE fluid_session_nodes SET message = %s WHERE session_id = %s AND node_id = %s",
+            (Json(_steered_result([steer])), "ses_steer_paste", "n3"))
+    messages, _usage = fluid_live_messages("ses_steer_paste", "/workspace")
+    assert CHECK_IN in [m["content"] for m in messages if m["role"] == "user"]
 
 
 def test_share_safe_jsonl_export_strips_user_messages():
