@@ -1148,7 +1148,8 @@ function askingLeadIns(response: Positioned[]): Set<Positioned> {
  * first prose after each steer is the reply to the steer, and the last prose
  * of the turn is its answer: all stay on screen, live and settled. When a
  * steer is followed only by tools and then the turn's last prose, that prose
- * is both, so it is kept once. A background-task wake counts as a steer.
+ * is both, so it is kept once. A background-task wake counts as a steer, and so
+ * does a note from the app that has no row: the reducer marks the reply before it.
  */
 function terminalProse(response: Positioned[]): Set<Positioned> {
 	const terminal = new Set<Positioned>();
@@ -1160,9 +1161,10 @@ function terminalProse(response: Positioned[]): Set<Positioned> {
 			lastProse = null;
 			awaitingReply = true;
 		} else if (isAssistantText(entry.message)) {
-			if (awaitingReply) terminal.add(entry);
-			awaitingReply = false;
-			lastProse = entry;
+			const beforeNote = entry.message.metadata?.before_app_note === true;
+			if (awaitingReply || beforeNote) terminal.add(entry);
+			awaitingReply = beforeNote;
+			lastProse = beforeNote ? null : entry;
 		}
 	}
 	if (lastProse) terminal.add(lastProse);

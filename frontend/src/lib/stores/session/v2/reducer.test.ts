@@ -556,6 +556,22 @@ describe('turn lifecycle', () => {
 			expect(s.messages.map((m) => m.content).slice(-2)).toEqual(['also this', STOPPED_BEFORE_REPLY]);
 		});
 
+		it('records a stop after a hidden check-in without marking the reply before it', () => {
+			const s = fold([
+				ev('message.user', { content: 'go' }),
+				ev('turn.started'),
+				ev('assistant.text_delta', { text: 'Running.' }),
+				ev('turn.completed', { usage: {} }),
+				ev('turn.parked'),
+				ev('turn.started', { continued: true }),
+				ev('message.user', { content: '', source: 'unpark', app_note: true }),
+				ev('assistant.thinking_delta', { text: 'hmm' }),
+				ev('turn.aborted', { reason: 'interrupt' }),
+			]);
+			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.metadata?.stopped).toBeUndefined();
+			expect(stoppedRecords(s)).toHaveLength(1);
+		});
+
 		it('still records it when Stop wrote not-sent rows for queued messages', () => {
 			const s = fold([
 				ev('message.user', { content: 'go' }),

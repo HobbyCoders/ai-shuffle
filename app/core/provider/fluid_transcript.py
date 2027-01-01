@@ -612,6 +612,34 @@ def recorded_compaction_cards(app_session_id: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _flag_typed_check_ins(session_id: str, entries: List[Dict[str, Any]]) -> None:
+    """Flag each prompt that opens like the app's check-in and is not one, by what
+    its run's first ``TurnStarted`` recorded. A steer starts no run, so it is a
+    person's. Events are read only when there is such a prompt."""
+    from app.core.harness_reminders import CHECK_IN_SOURCE, TYPED_ENTRY_FLAG, opens_with_check_in
+
+    found = []
+    for entry in entries:
+        content = (entry.get("message") or {}).get("content")
+        first = content[0] if isinstance(content, list) and content else None
+        if entry.get("type") == "user" and isinstance(first, dict) and opens_with_check_in(first.get("text")):
+            found.append(entry)
+    if not found:
+        return
+    from app.db import fluid_event_store
+    from app.db.base import get_cursor, get_db
+
+    with get_db() as conn:
+        rows = fluid_event_store.read_fields(
+            get_cursor(conn), session_id, ("node_id", "source"), ("TurnStarted",))
+    sources: Dict[str, Any] = {}
+    for row in rows:
+        sources.setdefault(row["node_id"], row["source"])
+    for entry in found:
+        if sources.get(entry.get("uuid")) != CHECK_IN_SOURCE:
+            entry[TYPED_ENTRY_FLAG] = True
+
+
 def fluid_transcript_entries(
     sdk_session_id: str, include_inner_calls: bool = False
 ) -> List[Dict[str, Any]]:
@@ -638,6 +666,7 @@ def fluid_transcript_entries(
     if not include_inner_calls:
         return entries
     entries = _splice_delivered_steers(entries, nodes, sdk_session_id)
+    _flag_typed_check_ins(sdk_session_id, entries)
     return _splice_compaction_cards(
         _splice_inner_calls(entries, sdk_session_id), sdk_session_id,
         node_ids={node["node_id"] for node in nodes},

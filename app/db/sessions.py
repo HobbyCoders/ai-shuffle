@@ -3016,7 +3016,7 @@ def _store_search_ctes(
 
 def _native_visible_texts() -> str:
     """Joins ``texts.content`` to the native message ``n``: what search matches and quotes."""
-    from app.core.harness_reminders import sql_search_visible_text
+    from app.core.harness_reminders import sql_opens_with_check_in, sql_search_visible_text
     native_content = ("CASE WHEN jsonb_typeof(n.message->'content') = 'array' "
                       "THEN n.message->'content' ELSE '[]'::jsonb END")
     return f"""CROSS JOIN LATERAL (
@@ -3031,6 +3031,7 @@ def _native_visible_texts() -> str:
                     WHEN jsonb_typeof(n.message->'submitted_prompt') = 'number'
                         AND (n.message->>'submitted_prompt')::numeric
                             BETWEEN 0 AND length(COALESCE(raw.joined, ''))
+                        AND NOT {sql_opens_with_check_in("COALESCE(raw.joined, '')")}
                         THEN left(COALESCE(raw.joined, ''), (n.message->>'submitted_prompt')::int)
                     ELSE (SELECT string_agg({sql_search_visible_text("block->>'text'")}, ' ' ORDER BY ord)
                           FROM jsonb_array_elements({native_content}) WITH ORDINALITY AS blocks(block, ord)
@@ -3051,8 +3052,9 @@ def _native_search_cte(
     truncated promotion. The final text/role predicate checks the entire visible
     text and excludes tool results, metadata, system prompts and the harness
     reminder blocks stored at the tail of a user message: up to the stored
-    ``submitted_prompt`` end offset where the engine recorded one, else each
-    text block through ``search_visible_text``. Both are text the projection
+    ``submitted_prompt`` end offset where the engine recorded one, else (and for
+    the app's own check-in prompt) each text block through
+    ``search_visible_text``. Both are text the projection
     indexes, so the prefilter never drops a row the final check would match.
     A string ``submitted_prompt`` (a transformed prompt, e.g. a custom command)
     is not indexed by the projection, so it is not matched either; its

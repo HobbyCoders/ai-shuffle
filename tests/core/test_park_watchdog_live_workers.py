@@ -584,6 +584,36 @@ async def test_a_held_progress_note_does_not_hide_a_park(mock_db):
         {"task_id": "hp-worker", "kind": "agent", "remote_device_id": None}, 60) == "parked_on_own_work"
 
 
+def _assert_hidden_from_the_chat(prompt):
+    """A check-in is for the agent: no reader of the chat gets a message for it."""
+    from app.api.sessions_helpers import project_event_messages
+    from app.core.cost_utils import attach_cost_metadata
+    from app.core.transcript_replay import _wire
+
+    def row(seq, event_type, **payload):
+        return {"id": f"e{seq}", "seq": seq, "turn_id": "t1", "event_type": event_type, "payload": payload}
+
+    check_in = row(3, "message.user", content=prompt, source="unpark")
+    wire = _wire(check_in)
+    assert wire["content"] == "" and wire["app_note"] is True
+    assert check_in["payload"] == {"content": prompt, "source": "unpark"}
+    shown = project_event_messages("s", [
+        row(1, "message.user", content="Run it", source="user"),
+        row(2, "assistant.text_delta", text="Running."), check_in,
+        row(4, "assistant.text_delta", text="Still running."),
+        row(5, "message.user", content="And now?", source="user"),
+        row(6, "assistant.text_delta", text="Done."),
+    ])
+    assert [m["content"] for m in shown] == ["Run it", "Running.", "Still running.", "And now?", "Done."]
+    # The check-in's run has a usage booking of its own, so each reply keeps its cost.
+    usage = [{"cost_usd": cost, "duration_ms": 1, "cumulative_cost_usd": total}
+             for cost, total in ((1.0, 1.0), (2.0, 3.0), (4.0, 7.0))]
+    attach_cost_metadata(shown, "s", usage_entries=usage)
+    replies = [m["metadata"] for m in shown if m["role"] == "assistant"]
+    assert [m["cost_usd"] for m in replies] == [1.0, 2.0, 4.0]
+    assert replies[-1]["total_cost_usd"] == 7.0
+
+
 async def test_running_command_is_kept_and_checked_in_on_once(mock_db):
     database.create_session(session_id="cmd-coord", profile_id=None, title="c")
     task_registry.start_task("cmd-coord", "cmd-1", "shell", "long job")
@@ -602,6 +632,7 @@ async def test_running_command_is_kept_and_checked_in_on_once(mock_db):
         started = await _wait_for_starts(engine, 1)
         assert len(started) == 1
         assert "STILL RUNNING" in started[0]["prompt"] and "cmd-1" in started[0]["prompt"]
+        _assert_hidden_from_the_chat(started[0]["prompt"])
         assert get_background_task("cmd-1", "cmd-coord")["status"] == "running"
 
         # Parked on it again an hour later: no second check-in.

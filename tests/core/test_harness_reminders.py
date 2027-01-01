@@ -16,7 +16,8 @@ from collections import deque
 import pytest
 
 from app.core.harness_reminders import strip_harness_reminders, strip_harness_reminders_from_entry
-from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
+from app.core.harness_reminders import CHECK_IN_OPENER, HARNESS_REMINDER_OPENERS, search_visible_text
+from fluid.context.peer import held_notes_block
 
 PROMPT = 'Run the Bash command "sleep 45 && echo first" in the foreground, then reply with just: finished'
 
@@ -291,18 +292,20 @@ def test_unknown_reminder_at_line_start_is_kept():
 
 
 def test_reminder_scan_matches_legacy_output_on_bounded_corpus():
+    # A check-in goes only at the start of a text; its own tests cover that.
+    headers = [header for header in HARNESS_REMINDER_OPENERS if header != CHECK_IN_OPENER]
     # The old expression is a bounded compatibility oracle only, never used
     # for the large adversarial inputs below or by production code.
     legacy = re.compile(
         r"(?:\n+|^)<system-reminder>\n(?:"
-        + "|".join(re.escape(header) for header in HARNESS_REMINDER_OPENERS)
+        + "|".join(re.escape(header) for header in headers)
         + r")[\s\S]*?\n</system-reminder>(?=\n|\Z)"
     )
     pieces = ["", "text", "\n", "\n\n", " \n", "\r\n", "\t", "</system-reminder>",
               "\n</system-reminder>", "\n</system-reminder> inline", "<system-reminder>\n",
               "<system-reminder>\nunknown\n", "<system-reminder>\r\n# Memory\n"]
     corpus = []
-    for header in HARNESS_REMINDER_OPENERS:
+    for header in headers:
         opener = "<system-reminder>\n" + header
         pieces.append(opener)
         for prefix in ("", "\n\n", "text\n\n", "text ", " \n"):
@@ -388,6 +391,136 @@ def test_event_feed_wire_strips_backfilled_user_rows():
     assert row["payload"]["content"] == _note(MEMORY)
     other = {"event_type": "message.assistant", "seq": 2, "payload": {"content": MEMORY}}
     assert _wire(other)["content"] == MEMORY
+
+
+CHECK_IN = ("<system-reminder>\nThis chat has waited 61 minutes for background work that is STILL RUNNING.\n"
+            "- cmd-1: long job\n</system-reminder>")
+
+
+# turn_scheduler._enqueue_context_wake appends messages other agents sent meanwhile.
+HELD = held_notes_block([("worker-1", "tests pass", "peer")])
+
+
+def _user_wire(source, content):
+    from app.api.events import _wire
+
+    payload = {"content": content, **({"source": source} if source else {})}
+    return _wire({"event_type": "message.user", "seq": 1, "payload": payload})
+
+
+@pytest.mark.parametrize("source,content,note,shown", [
+    ("unpark", CHECK_IN, True, ""),
+    ("unpark", f"{CHECK_IN}\n\n{HELD}", True, HELD),
+    ("unpark", MEMORY, False, ""),
+    ("unpark", "<task-notification>x</task-notification>", False, "<task-notification>x</task-notification>"),
+])
+def test_only_a_check_in_is_an_app_note(source, content, note, shown):
+    wire = _user_wire(source, content)
+    assert wire.get("app_note", False) is note
+    assert wire["content"] == shown
+
+
+# No source: a message sent into a running turn, and rows rebuilt from a transcript.
+@pytest.mark.parametrize("source", ["user", "queue", None])
+@pytest.mark.parametrize("typed", [CHECK_IN, f"What is this?\n\n{CHECK_IN}", f"```\n{CHECK_IN}\n```"])
+def test_a_check_in_a_person_pasted_stays_in_their_message(source, typed):
+    wire = _user_wire(source, typed)
+    assert "app_note" not in wire and wire["content"] == typed
+    # The app's other notes still leave the same message.
+    assert _user_wire(source, f"{typed}\n\n{MEMORY}")["content"] == typed
+
+
+@pytest.mark.parametrize("as_blocks", [False, True])
+def test_the_stored_transcript_ends_the_reply_a_check_in_follows(as_blocks):
+    """With no row for the check-in, each run's reply still gets its own cost."""
+    from app.core.cost_utils import attach_cost_metadata
+    from app.core.jsonl_parser import _transform_entries
+
+    def entry(role, n, text, blocks=True):
+        return {"type": role, "uuid": f"e{n}", "timestamp": f"2026-10-06T00:00:0{n}Z",
+                "message": {"role": role, "content": [{"type": "text", "text": text}] if blocks else text}}
+
+    messages, _usage = _transform_entries([
+        entry("user", 0, "go"), entry("assistant", 1, "Running."),
+        entry("user", 2, f"{CHECK_IN}\n\n{MEMORY}", as_blocks), entry("assistant", 3, "Still running."),
+        entry("user", 4, "next"), entry("assistant", 5, "Done."),
+    ], "sdk", "/workspace")
+    assert [m["content"] for m in messages] == ["go", "Running.", "Still running.", "next", "Done."]
+    attach_cost_metadata(messages, "s", usage_entries=[
+        {"cost_usd": cost, "duration_ms": 1, "cumulative_cost_usd": cost} for cost in (1.0, 2.0, 4.0)])
+    assert [m["metadata"]["cost_usd"] for m in messages if m["role"] == "assistant"] == [1.0, 2.0, 4.0]
+
+
+@pytest.mark.parametrize("as_blocks", [False, True])
+@pytest.mark.parametrize("typed", [f"What is this?\n\n{CHECK_IN}", f"```\n{CHECK_IN}\n```"])
+def test_a_check_in_pasted_after_other_text_stays_in_every_stored_read(typed, as_blocks):
+    """No source is stored there; the app's own check-in only ever comes first."""
+    from app.core.jsonl_parser import _transform_entries
+
+    text = f"{typed}\n\n{MEMORY}"
+    entry = {"type": "user", "uuid": "u1", "timestamp": "2026-10-06T00:00:00Z",
+             "message": {"role": "user", "content": [{"type": "text", "text": text}] if as_blocks else text}}
+    messages, _usage = _transform_entries([entry], "sdk", "/workspace")
+    assert [m["content"] for m in messages] == [typed]
+    exported = strip_harness_reminders_from_entry(entry)["message"]["content"]
+    assert exported == ([{"type": "text", "text": typed}] if as_blocks else typed)
+
+
+def test_the_recorded_source_tells_a_pasted_check_in_from_the_apps_own(authenticated_client):
+    from app.api.events import _wire
+    from app.core.history_backfill import convert_messages_to_events
+    from app.core.provider.fluid_transcript import fluid_live_messages
+    from app.db import database
+    from tests.core.test_fluid_transcript import _assistant, _evt, _insert, _insert_events, _user
+
+    note = f"{CHECK_IN}\n\n{MEMORY}"
+    database.create_session(session_id="pasted", profile_id=None, title="t")
+    database.update_session("pasted", sdk_session_id="ses_pasted")
+    _insert("ses_pasted", [
+        ("n1", None, _user("go")), ("n2", "n1", _assistant("Running.")),
+        ("n3", "n2", _user(note)), ("n4", "n3", _assistant("Still running.")),
+        ("n5", "n4", _user(note)), ("n6", "n5", _assistant("That is a check-in.")),
+    ])
+    _insert_events("ses_pasted", [
+        _evt("TurnStarted", node_id="n1", source="user"), _evt("TurnStarted", node_id="n3", source="unpark"),
+        _evt("TurnStarted", node_id="n5", source="user"),
+    ])
+    messages, _usage = fluid_live_messages("ses_pasted", "/workspace")
+    assert [m["content"] for m in messages] == [
+        "go", "Running.", "Still running.", CHECK_IN, "That is a check-in."]
+    assert [m["content"] for m in messages if (m.get("metadata") or {}).get("before_app_note")] == ["Running."]
+
+    # A fork rebuilds its event log from that read, and the feed strips it again.
+    rebuilt = [_wire({"event_type": event["type"], "seq": seq, "payload": event["payload"]})
+               for seq, event in enumerate(convert_messages_to_events("fork", messages), 1)
+               if event["type"] == "message.user"]
+    assert [event["content"] for event in rebuilt] == ["go", CHECK_IN]
+
+    for file_format in ("markdown", "json", "jsonl"):
+        for share_safe in ("true", "false"):
+            if (file_format, share_safe) == ("jsonl", "false"):
+                continue  # The private backup is the raw transcript.
+            out = authenticated_client.get(
+                f"/api/v1/sessions/pasted/export?format={file_format}&share_safe={share_safe}")
+            assert out.status_code == 200
+            assert out.text.count("This chat has waited") == 1, (file_format, share_safe)
+
+
+def test_a_check_in_pasted_into_a_running_turn_stays(mock_db):
+    from app.core.provider.fluid_transcript import fluid_live_messages
+    from tests.core.test_fluid_transcript import _seed_steered, _steered_result
+
+    _seed_steered("ses_steer_paste")
+    from app.db.base import get_cursor, get_db
+    from psycopg2.extras import Json
+
+    steer = {"text": CHECK_IN, "origin": "user", "sender": None, "id": "s1"}
+    with get_db() as conn:
+        get_cursor(conn).execute(
+            "UPDATE fluid_session_nodes SET message = %s WHERE session_id = %s AND node_id = %s",
+            (Json(_steered_result([steer])), "ses_steer_paste", "n3"))
+    messages, _usage = fluid_live_messages("ses_steer_paste", "/workspace")
+    assert CHECK_IN in [m["content"] for m in messages if m["role"] == "user"]
 
 
 def test_share_safe_jsonl_export_strips_user_messages():

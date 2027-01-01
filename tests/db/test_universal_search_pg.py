@@ -119,6 +119,54 @@ def test_harness_reminders_are_neither_matched_nor_quoted():
             cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
 
 
+def test_search_leaves_a_check_in_out_but_finds_one_a_person_quoted():
+    """The engine records the whole check-in as the submitted prompt, and search
+    trusts that boundary: it must still drop the app's own note."""
+    from app.db import sessions, profiles, base
+    from app.core.provider.fluid_pg_store import PgFluidStore
+    from fluid.messages import Message, Text
+    from fluid.store.base import SessionNode
+
+    token = uuid4().hex
+    profile = 'check-in-profile-' + token
+    memory = '<system-reminder>\n# Memory\n- [m1 r1; user] other\n</system-reminder>'
+
+    def check_in(needle):
+        return f'<system-reminder>\nThis chat has waited 61 minutes for {needle + token}\n</system-reminder>'
+
+    prompts = {'app': check_in('appneedle'), 'held': check_in('heldneedle') + '\n\nheldnote' + token,
+               'quoted': 'What is this?\n\n' + check_in('quotedneedle')}
+    chats = {name: (f'check-in-{name}-{token}', f'ses_{name}{token}') for name in prompts}
+    profiles.create_profile(profile, 'Search test', '', {})
+
+    async def produce():
+        store = PgFluidStore()
+        for name, prompt in prompts.items():
+            message = Message('user', [Text(prompt + '\n\n' + memory)])
+            message.record_prompt(prompt)
+            await store.create_session(chats[name][1])
+            await store.append(chats[name][1], SessionNode('u', None, message))
+    try:
+        for sid, store_id in chats.values():
+            sessions.create_session(sid, profile, title='Unrelated title')
+            sessions.update_session(sid, sdk_session_id=store_id)
+        asyncio.run(produce())
+        for needle, found in (('appneedle', []), ('heldneedle', []), ('heldnote', ['held']),
+                              ('quotedneedle', ['quoted'])):
+            expected = [chats[name][0] for name in found]
+            assert [r['id'] for r in sessions.search_sessions(needle + token)] == expected, needle
+            paged, count = sessions.search_sessions_paginated(needle + token)
+            assert [r['id'] for r in paged] == expected and count == len(expected), needle
+    finally:
+        for sid, _store in chats.values():
+            sessions.delete_session(sid)
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute('DELETE FROM fluid_sessions WHERE session_id = ANY(%s)',
+                        ([store_id for _sid, store_id in chats.values()],))
+            cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
+
+
 def test_sql_search_rule_matches_the_python_rule():
     """search_sessions matches through ``sql_search_visible_text``."""
     from app.core.harness_reminders import search_visible_text, sql_search_visible_text

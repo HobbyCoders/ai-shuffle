@@ -903,6 +903,7 @@ async def _check_in(
     A result that arrives while it is queued takes its place.
     """
     from app.core import turn_scheduler
+    from app.core.harness_reminders import CHECK_IN_OPENER
     from app.core.task_registry import task_registry
     from fluid.tools.hardening import defang_harness_markers
 
@@ -934,7 +935,7 @@ async def _check_in(
         return "\n".join(lines)
 
     parts = [
-        f"This chat has waited {max(1, parked_seconds // 60)} minutes for background work that is "
+        f"{CHECK_IN_OPENER}{max(1, parked_seconds // 60)} minutes for background work that is "
         "STILL RUNNING. Nothing was stopped, and you are still woken when it ends."
     ]
     if quiet:

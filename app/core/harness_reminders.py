@@ -31,8 +31,20 @@ kept.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping, Sequence
 from typing import Any
+
+#: First words of the park watchdog's check-in (``startup_reconcile._check_in``).
+#: Unlike the notes below it opens a prompt of its own, with no typed text, so one
+#: found after other text is a copy a person pasted.
+CHECK_IN_OPENER = "This chat has waited "
+
+#: The source recorded for the run a check-in starts. Anything else that opens like
+#: one is a message: a steer or an older copied chat may have no source at all.
+CHECK_IN_SOURCE = "unpark"
+
+#: On a transcript entry that opens like a check-in and is not the app's.
+TYPED_ENTRY_FLAG = "typedPrompt"
 
 # First words of every reminder the harness writes into a user turn. Each is
 # pinned to its producer by tests (tests/core/test_harness_reminders.py), so
@@ -67,6 +79,7 @@ HARNESS_REMINDER_OPENERS = (
     "The owner declined this request:",
     # app.core.turn_scheduler.RESTART_STOP_HEADER
     "The app restarted and stopped these background tasks before they finished.",
+    CHECK_IN_OPENER,
     # app.core.working_record.HEADER (turn_note): every live chat's title.
     "Owner working record (",
     # app.core.agent_state.HEADER (turn_note): the owner agent's duties, posts and spend.
@@ -95,11 +108,35 @@ _OPEN_LINE = _OPEN + "\n"
 _CLOSE_LINE = "\n</system-reminder>"
 
 
-def strip_harness_reminders(text: Any) -> Any:
+def opens_with_check_in(text: Any) -> bool:
+    """Whether a prompt is the park watchdog's check-in, alone or with more after it."""
+    return isinstance(text, str) and text.startswith(_OPEN_LINE + CHECK_IN_OPENER)
+
+
+def mark_reply_before_note(messages: Sequence[MutableMapping[str, Any]]) -> None:
+    """Mark the reply a hidden check-in follows, in place.
+
+    The check-in starts a run of its own with its own usage booking. With no row
+    for it, the mark is what still ends the run before it
+    (``cost_utils.attach_cost_metadata``). The UI reducer sets the same one.
+    """
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            return
+        content = message.get("content")
+        if (message.get("role") == "assistant" and message.get("type") in ("text", None)
+                and isinstance(content, str) and content.strip()):
+            message["metadata"] = {**(message.get("metadata") or {}), "before_app_note": True}
+            return
+
+
+def strip_harness_reminders(text: Any, *, typed: bool = False) -> Any:
     """``text`` without harness reminder blocks (see the module rule).
 
     Non-strings are returned unchanged, so callers can pass message content of
     any shape. A string that held nothing but reminders becomes ``""``.
+    A check-in goes only where the app puts it, at the start, and not when the
+    text is known not to be the app's own prompt (``typed``).
     """
     if not isinstance(text, str) or _OPEN not in text:
         return text
@@ -110,7 +147,7 @@ def strip_harness_reminders(text: Any) -> Any:
         if opener and text[opener - 1] != "\n":
             continue
         header = next((h for h in HARNESS_REMINDER_OPENERS if text.startswith(h, search)), None)
-        if header is None:
+        if header is None or (header == CHECK_IN_OPENER and (typed or opener)):
             continue
         # Never rescan the suffix for every opener when no eligible close
         # remains. Both searches advance monotonically, including malformed
@@ -327,12 +364,17 @@ def sql_search_visible_text(expression: str) -> str:
         ) END, {e}) END"""
 
 
-def strip_harness_reminders_from_content(content: Any) -> Any:
+def sql_opens_with_check_in(expression: str) -> str:
+    """SQL for :func:`opens_with_check_in` of the text ``expression``."""
+    return f"(({expression}) ^@ {_sql_text(_OPEN_LINE + CHECK_IN_OPENER)})"
+
+
+def strip_harness_reminders_from_content(content: Any, *, typed: bool = False) -> Any:
     """Message ``content`` (a string or a list of blocks) with reminder blocks
     stripped from its text. Text blocks left empty are dropped; other blocks
     are untouched. Returns the original object when nothing changed."""
     if isinstance(content, str):
-        return strip_harness_reminders(content)
+        return strip_harness_reminders(content, typed=typed)
     if not isinstance(content, list):
         return content
     out = []
@@ -340,7 +382,7 @@ def strip_harness_reminders_from_content(content: Any) -> Any:
     for block in content:
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text")
-            new = strip_harness_reminders(text)
+            new = strip_harness_reminders(text, typed=typed)
             if new is not text:
                 changed = True
                 if not new:
@@ -365,7 +407,7 @@ def strip_harness_reminders_from_entry(entry: Mapping[str, Any]) -> Mapping[str,
     if not isinstance(message, dict) or message.get("role") != "user":
         return entry
     content = message.get("content")
-    new = strip_harness_reminders_from_content(content)
+    new = strip_harness_reminders_from_content(content, typed=entry.get(TYPED_ENTRY_FLAG) is True)
     if new is content:
         return entry
     out: dict[str, Any] = dict(entry)

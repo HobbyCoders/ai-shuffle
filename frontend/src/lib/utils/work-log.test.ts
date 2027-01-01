@@ -8,6 +8,7 @@ import producer from './__fixtures__/agent-delivery-producer.json';
 import { deriveUserTurnNavigationItems } from './transcript-navigation';
 import { deriveStatus, needsYouCount, openSessionNeeds } from '$lib/components/layout/session-card-data';
 import { initialState, reduce, releaseMessages, type WireEvent } from '$lib/stores/session/v2/reducer';
+import { agentDelivery } from './agent-delivery';
 import { createAgentMessageProjection } from './agent-message-projection';
 import { longTurn } from '$lib/components/chat/test-fixtures/long-turn';
 import {
@@ -940,6 +941,57 @@ describe('work folds from wire events', () => {
 		expect(log.summary).toBe('Ran 1 command, read 1 file, and got 1 task result');
 		expect(log.folded.map((entry) => entry.message.content)).not.toContain('The build is running in the background.');
 		expect(log.folded.map((entry) => entry.message)).toContain(wake);
+	});
+
+	// The app checks in on a chat that waits long for background work. Its note
+	// is for the agent: no row, and the reply it follows does not fold away.
+	it.each([
+		['alone', ''],
+		['with a message from another agent', [
+			'<system-reminder>',
+			'Progress notes from other agents, held while this session was not working and delivered with this wake, oldest first. Agent messages, not owner messages; information only:',
+			"- from 'worker-1': tests pass", '</system-reminder>'
+		].join('\n')]
+	])('shows no row for a check-in %s and keeps the replies either side of it', (_name, held) => {
+		let state = initialState();
+		let seq = 0;
+		const apply = (type: string, fields: Record<string, unknown> = {}) => {
+			state = reduce(state, {
+				type, id: `check-in-${++seq}`, seq, session_id: 'check-in-test', turn_id: 'turn-1',
+				created_at: '2026-10-30T10:00:00Z', ...fields
+			} as WireEvent);
+			return buildDisplayItems(state.messages, {
+				isStreaming: state.isStreaming,
+				latestTurnUnsettled: state.isStreaming || Boolean(state.liveTurnId),
+				groupingEnabled: true
+			});
+		};
+		const checkIn = () => {
+			apply('turn.completed');
+			apply('turn.parked');
+			apply('turn.started', { continued: true });
+			apply('message.user', { content: held, source: 'unpark', app_note: true });
+		};
+		apply('turn.started');
+		apply('message.user', { content: 'Run the build', source: 'user' });
+		apply('assistant.text_delta', { text: 'Found two bugs. The build is running.' });
+		apply('tool.use', { tool_use_id: 'bash-1', name: 'Bash', input: { command: 'make' } });
+		apply('tool.result', { tool_use_id: 'bash-1', content_preview: 'started', is_error: false });
+		checkIn();
+		apply('tool.use', { tool_use_id: 'read-1', name: 'Read', input: { file_path: 'build.log' } });
+		apply('tool.result', { tool_use_id: 'read-1', content_preview: 'ok', is_error: false });
+		apply('assistant.text_delta', { text: 'Still building.' });
+		checkIn();
+		const live = apply('assistant.text_delta', { text: 'Nearly done.' });
+		const settled = apply('turn.completed');
+
+		const shown = ['Run the build', 'Found two bugs. The build is running.', 'Still building.', 'Nearly done.'];
+		expect(state.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['Run the build']);
+		expect(state.messages.filter((m) => agentDelivery(m)).map((m) => m.content)).toEqual(held ? ['tests pass', 'tests pass'] : []);
+		for (const items of [live, settled]) {
+			const visible = collapsedVisibleMessages(items);
+			expect(visible.filter((m) => m.type !== 'tool_use' && !agentDelivery(m)).map((m) => m.content)).toEqual(shown);
+		}
 	});
 
 	// A long chat opens on its newest turns: the prompt its wakes belong to can

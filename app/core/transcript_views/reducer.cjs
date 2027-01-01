@@ -967,6 +967,17 @@ function appendAgentDeliveries(state, deliveries, eventId, stamp, seq, sole, sta
   });
   return next;
 }
+function keepReplyBeforeNote(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role === "user" || message.metadata?.task_wake || message.metadata?.before_app_note) break;
+    if (message.role !== "assistant" || message.type !== "text" || !message.content?.trim()) continue;
+    const next = [...messages];
+    next[i] = { ...message, metadata: { ...message.metadata, before_app_note: true } };
+    return next;
+  }
+  return messages;
+}
 function parseTaskNotification(block) {
   const usage = {};
   const subagentTokens = parseUsageNum(extractTag(block, "subagent_tokens"));
@@ -1213,7 +1224,7 @@ function reduceInternal(state, event, observe) {
         let recorded = false;
         for (let i = msgs.length - 1; i >= 0; i--) {
           const m = msgs[i];
-          if (m.role === "user" && !m.metadata?.not_sent) break;
+          if (m.role === "user" && !m.metadata?.not_sent || m.metadata?.before_app_note) break;
           if (m.role === "system" && m.systemSubtype === "info" && m.content === STOPPED_BEFORE_REPLY) {
             recorded = true;
           }
@@ -1321,6 +1332,10 @@ function reduceInternal(state, event, observe) {
       if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
       if (event.ends_reply === true) state = closeOpen(state);
       const content = str(event.content);
+      if (event.app_note === true) {
+        state = { ...state, messages: keepReplyBeforeNote(state.messages) };
+        if (!content) return { ...state, pendingPumpAck: null, pumpAckBuffer: "" };
+      }
       if (content.includes("<task-notification>")) {
         const { blocks, outside } = splitTaggedBlocks(content, "task-notification");
         if (blocks.length > 0) {
@@ -2531,7 +2546,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "7ba3ddf24ce3aaa812f4eed91a14891125b23654823b0b1b6db3d6f3f635ae2c";
+var REDUCER_FINGERPRINT = "fab6deffa29fc35be50da54efa386e701eb11e7fce052fed1663b4201635f3f9";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {
