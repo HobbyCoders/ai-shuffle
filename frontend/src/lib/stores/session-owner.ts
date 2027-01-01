@@ -1,3 +1,4 @@
+import { resetAppWritten } from './session/app-written';
 import { TAB_ACTIVE_SESSION_KEY } from './device-id';
 import { EMPTY_CHAT_KEY } from './session/empty-chat-memory';
 import { sessionEphemeralCache } from './session-cache';
@@ -37,6 +38,7 @@ export function bindSessionOwner(
   epoch++;
   sessionEphemeralCache.clear();
   thoughtChoices.clear();
+  resetAppWritten();
   try {
    sessionStorage.removeItem(TAB_ACTIVE_SESSION_KEY);
    sessionStorage.removeItem(EMPTY_CHAT_KEY);

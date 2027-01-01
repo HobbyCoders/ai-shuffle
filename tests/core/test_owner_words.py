@@ -1,6 +1,5 @@
 """The memory learner is handed only what a person wrote, read from the turn row."""
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -10,8 +9,7 @@ from app.core import owner_words, session_runtime
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.query_background import apply_turn_context
 from app.core.user_question_handler import DISMISSED_KEY, QUESTION_KIND, SKIPPED_KEY
-from app.db import interactions, turns as turns_db
-from app.db.base import get_db
+from app.db import database, interactions, turns as turns_db
 from tests.api.test_antigravity_person_entry import SID, _handler, _owner, _queued, chat as chat
 from tests.core.test_steering_delivery_flows import _harness, _live_runtime, _native_loop, _pooled, _start_live
 
@@ -45,16 +43,25 @@ CARD = [
     ({DISMISSED_KEY: True}, ""),
 ])
 def test_a_card_answer_counts_only_what_was_written_into_it(mock_db, answer, words):
-    card = interactions.create_interaction(
-        "s-q", QUESTION_KIND, {"request_id": "q-1", "questions": CARD}, None)
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE pending_interactions SET answer=%s, state='answered' WHERE id=%s",
-                              (json.dumps(answer), card["id"]))
-    row = {"session_id": "s-q", "source": "user", "prompt": "Answer to your question:\nWhere should I deploy?",
-           "payload": {"person_entered": True, "question_request_id": "q-1"}}
-    assert owner_words.owner_words(row) == words
-    row["payload"]["question_answer_human_input"] = False  # Away answered it
-    assert owner_words.owner_words(row) == ""
+    from app.api.chat_ws_handler import _v2_queue_view
+
+    database.create_session("s-q", None)
+
+    def answered(human):
+        request = f"q-{human}"
+        card = interactions.create_interaction("s-q", QUESTION_KIND, {"request_id": request, "questions": CARD}, None)
+        # The turn that asked was itself a message the app wrote.
+        asked = {"payload": {turns_db.OWNER_WORDS_KEY: "typed before the question"}}
+        assert interactions.answer_question_and_enqueue(
+            card, answer, None, "Answer to your question:\nWhere should I deploy?", asked, human_input=human,
+            person_entered=human)
+        return next(t for t in turns_db.get_queued_turns("s-q")
+                    if (t["payload"] or {}).get("question_request_id") == request)
+
+    assert owner_words.owner_words(answered(True)) == words
+    # Taken back out of the queue, the card's words do not become the user's.
+    assert [row["owner_words"] for row in _v2_queue_view("s-q")] == [words]
+    assert owner_words.owner_words(answered(False)) == ""  # Away answered it
 
 
 @pytest.mark.parametrize("labels, several, given, picked", [
@@ -62,6 +69,9 @@ def test_a_card_answer_counts_only_what_was_written_into_it(mock_db, answer, wor
     (["Build docs", "Build docs, publish"], True, "Build docs, publish", True),
     (["Lint", "Test"], True, "Test, Lint", True),
     (["Lint", "Test"], True, "Test, Lint, and tag it", False),
+    (["Lint", "Test"], True, "Lint, Lint", False),
+    (["Lint", " Always run tests "], True, "Lint,  Always run tests", True),
+    ([" Always run tests ", "Lint"], True, "Always run tests , Lint", True),
     (["Lint", "Test"], False, "Lint, Test", False),
     (["Lint", "Test"], False, "Lint", True),
     ([], False, "Lint", False),
@@ -104,9 +114,8 @@ def test_a_message_delivered_before_is_not_handed_over_again(mock_db, flag):
 
 
 def test_an_unreadable_row_has_no_owner_words(monkeypatch):
-    monkeypatch.setattr(owner_words, "_answer", lambda *_: 1 / 0)
-    assert owner_words.owner_words({"source": "user", "prompt": "x", "payload": {
-        "person_entered": True, "question_request_id": "q-1"}}) == ""
+    monkeypatch.setattr(turns_db, "_parse_json", lambda *_: 1 / 0)
+    assert owner_words.owner_words({"source": "user", "prompt": "x", "payload": {"person_entered": True}}) == ""
     assert owner_words.owner_words(None) == ""
 
 
