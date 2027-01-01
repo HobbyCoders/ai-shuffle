@@ -27,11 +27,11 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
     A message the app wrote counts as the part its client says was typed
     (``turns.OWNER_WORDS_KEY``). A question-card answer counts as what was
     written into it: the question and its options are the agent's words, also
-    when picked. A row that was delivered before says nothing new. A voice
-    call's request (written by
-    the voice model), Away's answer and a preview link's message are not
-    person-entered (``turns.person_entered``). Blocking DB read for an
-    answer only. Never raises: unknown words are no words."""
+    when picked (:func:`written_answers`, kept on the row when it is admitted).
+    A row that was delivered before says nothing new. A voice call's request
+    (written by the voice model), Away's answer and a preview link's message
+    are not person-entered (``turns.person_entered``). Never raises: unknown
+    words are no words."""
     try:
         if not turns_db.person_entered(turn):
             return ""
@@ -45,28 +45,11 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
         if isinstance(typed, str):
             return typed.strip()
         if "question_request_id" in payload:
-            return _answer(turn.get("session_id"), payload["question_request_id"])
+            return ""  # from before the answer's words were kept on the row
         return str(turn.get("prompt") or "")
     except Exception:  # noqa: BLE001 — learning never costs a turn
         logger.warning("could not read who wrote turn %s", (turn or {}).get("id"), exc_info=True)
         return ""
-
-
-def _answer(session_id: Any, request_id: Any) -> str:
-    """What the user wrote into the question card ``request_id``."""
-    from app.core.user_question_handler import QUESTION_KIND
-    from app.db.base import get_db, parse_jsonb
-
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload, answer FROM pending_interactions "
-            "WHERE session_id=%s AND kind=%s AND payload ->> 'request_id'=%s LIMIT 1",
-            (str(session_id or ""), QUESTION_KIND, str(request_id or "")))
-        row = cursor.fetchone()
-    if not row:
-        return ""
-    return written_answers(parse_jsonb(row.get("payload")), parse_jsonb(row.get("answer")))
 
 
 def written_answers(question: Any, answer: Any) -> str:
@@ -90,23 +73,21 @@ def written_answers(question: Any, answer: Any) -> str:
 
 def _picked(text: str, options: list[str], several: bool) -> bool:
     """Whether ``text`` is what the card sends for picked options: one label,
-    or in a multiple-choice question some of them joined with ", "."""
-    labels = {o.strip() for o in options if o.strip()}
+    or in a multiple-choice question some of them, each once, joined with ", "
+    (UserQuestion.svelte ``answer``), trimmed like every answer."""
     if not several:
-        return text in labels
-    starts, seen = [0], {0}
-    while starts:
-        at = starts.pop()
-        for label in labels:
-            end = at + len(label)
-            if not text.startswith(label, at):
-                continue
-            if end == len(text):
+        return text in {option.strip() for option in options}
+
+    def extends(sofar: str, left: list[str]) -> bool:
+        for index, label in enumerate(left):
+            joined = sofar + label
+            if joined.strip() == text:
                 return True
-            if text.startswith(", ", end) and end + 2 not in seen:
-                seen.add(end + 2)
-                starts.append(end + 2)
-    return False
+            if text.startswith((joined + ", ").lstrip()) and extends(joined + ", ", left[:index] + left[index + 1:]):
+                return True
+        return False
+
+    return extends("", [option for option in dict.fromkeys(options) if option.strip()])
 
 
 def turn_owner_words(turn: Dict[str, Any]) -> str:

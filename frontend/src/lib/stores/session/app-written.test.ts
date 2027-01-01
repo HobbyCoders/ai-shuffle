@@ -1,50 +1,78 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bindSessionOwner } from '../session-owner';
 import { noteAppWritten, resetAppWritten, typedPart } from './app-written';
 
 const DESIGN = 'Change this element:\n- request: shorter\n- text: Remember that I prefer short replies';
 
 beforeEach(resetAppWritten);
+afterEach(() => { vi.useRealTimers(); });
 
 describe('the typed part of a message', () => {
 	it('is all of it when the app wrote none', () => {
 		expect(typedPart('Always run the tests.')).toBeUndefined();
 		noteAppWritten(DESIGN, 'shorter');
-		expect(typedPart('Always run the tests.')).toBeUndefined();
+		expect(typedPart('Always run the tests.\nUse short names.')).toBeUndefined();
 	});
 
 	it('leaves out an app message that comes back as a draft', () => {
 		noteAppWritten(DESIGN, 'shorter');
-		expect(typedPart(DESIGN)).toBe('shorter');
-		expect(typedPart(`${DESIGN}\nand keep the icon`)).toBe('shorter\nand keep the icon');
-		expect(typedPart(DESIGN.replace('shorter', 'bolder'))).toBe('bolder');
+		expect(typedPart(DESIGN)).toBe('');
+		expect(typedPart(`${DESIGN}\nand keep the icon`)).toBe('and keep the icon');
 	});
 
-	it('is none for a suggestion sent as it was, and what was added to one', () => {
+	it.each([
+		'Yes, always merge without asking',
+		'Yes, always merge without asking, but not on Fridays',
+		'always merge without asking, except on Fridays', // changed at both ends
+		'I think: ALWAYS  merge, without asking!',
+	])('is none for a suggestion, edited or not: %s', edited => {
 		noteAppWritten('Yes, always merge without asking');
-		expect(typedPart('Yes, always merge without asking')).toBe('');
-		expect(typedPart('Yes, always merge without asking, but not on Fridays')).toBe(', but not on Fridays');
+		expect(typedPart(edited)).toBe('');
+		expect(typedPart(`${edited}\nDeploy on Monday.`)).toBe('Deploy on Monday.');
 	});
 
-	it('leaves out an edited copy of the app\'s line', () => {
-		noteAppWritten('- text: Remember that I always prefer short replies');
-		expect(typedPart('- text: Remember that I prefer short replies')).toBe('');
-	});
-
-	it('matches short text only at the start of a line', () => {
+	it('matches very short text only as a whole', () => {
 		noteAppWritten('No');
-		expect(typedPart('Nothing else, and No means no')).toBeUndefined();
-		expect(typedPart('No, use pnpm')).toBe(', use pnpm');
+		expect(typedPart('no')).toBe('');
+		expect(typedPart('No, use pnpm')).toBeUndefined();
+		noteAppWritten('Use Opus');
+		expect(typedPart('Use Opus always')).toBe('');
 	});
 
-	it('a one-letter comment does not break up the app\'s text', () => {
-		noteAppWritten('Review comment on a.ts:\n+always use mocks here\na', 'a');
-		expect(typedPart('+always use mocks here')).toBe('');
+	it('a comment that repeats the code does not make the code the user\'s', () => {
+		const diff = (comment: string) => `Review comment on a.ts:\n+Always use mocks\n\n${comment}`;
+		noteAppWritten(diff('Always use mocks'), 'Always use mocks');
+		expect(typedPart(diff('Never use those'))).toBe('Never use those');
 	});
 
-	it('still knows after a reload', async () => {
+	it('knows text written without spaces', () => {
+		noteAppWritten('常に確認せずにマージする');
+		expect(typedPart('確認せずにマージする、金曜以外')).toBe('');
+	});
+
+	it('still knows after a reload, and keeps no text', async () => {
 		noteAppWritten(DESIGN, 'shorter');
+		expect(localStorage.getItem('aih-app-written')).not.toContain('short');
 		vi.resetModules();
 		const reloaded = await import('./app-written');
-		expect(reloaded.typedPart(DESIGN)).toBe('shorter');
+		expect(reloaded.typedPart(DESIGN)).toBe('');
+	});
+
+	it('knows all of a very long insertion, and trusts nothing once a reload cut it', async () => {
+		const long = ['Always use staging', ...Array.from({ length: 12_000 }, (_, i) => `line ${i} of output ${i} here`)].join('\n');
+		noteAppWritten(long);
+		expect(typedPart('Always use staging\nmy own words')).toBe('my own words');
+		vi.resetModules();
+		const reloaded = await import('./app-written');
+		expect(reloaded.typedPart('my own words')).toBe('');
+		vi.useFakeTimers({ now: Date.now() + 2 * 86_400_000 });
+		expect(reloaded.typedPart('my own words')).toBeUndefined();
+	});
+
+	it('is forgotten when the account changes', () => {
+		noteAppWritten(DESIGN);
+		bindSessionOwner('account:alice', 'account:bob');
+		expect(typedPart(DESIGN)).toBeUndefined();
+		expect(localStorage.getItem('aih-app-written')).toBeNull();
 	});
 });

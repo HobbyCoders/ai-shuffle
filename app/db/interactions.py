@@ -147,6 +147,8 @@ def answer_question_and_enqueue(
     """
     from app.db import turns
 
+    from app.core.owner_words import written_answers
+
     # A "user" row keeps the folder list it names, but this one would be the
     # context turn's copy: name none, so it runs with the chat's stored folders.
     overrides = {key: value for key, value in (context.get("overrides") or {}).items()
@@ -181,6 +183,9 @@ def answer_question_and_enqueue(
                      **({turns.PERSON_INPUT_KEY: True} if human_input else {}),
                      "deferred_user_record": True,
                      "question_answer_human_input": human_input,
+                     # The rest of the row is the card's; a context turn's own
+                     # typed words are not this message's.
+                     turns.OWNER_WORDS_KEY: written_answers(row.get("payload"), answer) if human_input else "",
                      "question_request_id": (row.get("payload") or {}).get("request_id")},
             command_id=f"question-answer-{row['id']}",
             # Only as the answering admission stated it (the owner's own card
