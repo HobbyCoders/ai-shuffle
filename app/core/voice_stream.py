@@ -48,6 +48,9 @@ SETTLE_MAX_S = 3.0
 # A handoff can arrive before any transcript of the words it is for. It waits
 # this long for them, so a short "Stop." is not taken as nothing said.
 LATE_WORDS_WAIT_S = 2.0
+# Caller words this close together are one utterance even when the voice was
+# heard between them: it may still be talking when the caller cuts in.
+ONE_UTTERANCE_GAP_MS = 700
 # Caller speech with no reply yet is held this long before a checkpoint stores
 # it, so a pause to think does not split one request into two chat messages.
 HOLD_UNANSWERED_S = 10.0
@@ -191,6 +194,29 @@ def only_control_asides(entries) -> bool:
                for role, group in groupby(entries, key=lambda e: e["role"]) if role == "user")
 
 
+def _same_clock(a: dict, b: dict) -> bool:
+    """Both carry a start time, on the timeline of the same provider session."""
+    return None not in (a.get("start_ms"), b.get("start_ms")) and a.get("session") == b.get("session")
+
+
+def _spoken_order(entries) -> list[dict]:
+    """Caption deltas in the order they were spoken: GPT Live can transcribe
+    the caller after the reply. Those without times keep their arrival order."""
+    ordered: list[dict] = []
+    for e in entries:
+        at = len(ordered)
+        while at and _same_clock(e, ordered[at - 1]) and (
+                (e["start_ms"], e["role"] != "user") < (ordered[at - 1]["start_ms"], ordered[at - 1]["role"] != "user")):
+            at -= 1
+        ordered.insert(at, e)
+    return ordered
+
+
+def _one_utterance(before: dict | None, after: dict | None) -> bool:
+    return bool(before and after and _same_clock(before, after) and after["start_ms"] - max(
+        before["start_ms"], before.get("offset_ms") or 0) < ONE_UTTERANCE_GAP_MS)
+
+
 def newest_utterance(entries) -> str:
     """The caller's newest utterance in ``entries``: their words back to the
     voice's last spoken words.
@@ -199,23 +225,23 @@ def newest_utterance(entries) -> str:
     shortcut and Grok's check_work alike: turns the voice already answered
     (small talk, an earlier status question) are not part of the question.
     Voice words after the caller's (spoken with the tool call) do not end it.
-    GPT Live can transcribe the end of a sentence after the reply to it, so a
-    reply that started later than the words by the session's timeline does not
-    end them either: "Do not", reply, "stop." is never read as "stop.".
+    Read in spoken order, and a voice talking over the caller does not split
+    what they say: "Do not", reply, "stop." is never taken for "stop.".
     Entries are caption deltas that can split a word ("What", "'s running?"):
     they are joined as they came, and noise is judged on the joined text."""
-    parts, spoken_at = [], None
-    for e in reversed(entries):
-        start = e.get("start_ms")
+    parts, first = [], None
+    ordered = _spoken_order(entries)
+    for at in range(len(ordered) - 1, -1, -1):
+        e = ordered[at]
         if e["role"] == "user":
             parts.append(e["text"])
-            spoken_at = start
+            first = e
         elif e["text"].strip():
-            if parts and spoken_at is not None and start is not None and start >= spoken_at:
+            if _one_utterance(next((b for b in reversed(ordered[:at]) if b["role"] == "user"), None), first):
                 continue
             if not is_noise("".join(reversed(parts))):
                 break
-            parts = []  # Only an "um" since the voice spoke: not part of the words before it.
+            parts, first = [], None  # Only an "um" since the voice spoke: not part of the words before it.
     text = "".join(reversed(parts)).strip()
     return "" if is_noise(text) else text
 
@@ -1131,7 +1157,7 @@ class VoiceStream:
         self.last_caption_role = role
         self.transcript_seq += 1
         self.transcript.append({"role": role, "text": delta, "offset_ms": offset, "start_ms": start_ms,
-                                "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
+                                "session": self.reconnects, "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
         if role == "assistant":
             if start_ms is None:
                 self.reply_timed = False
@@ -1247,18 +1273,18 @@ class VoiceStream:
         self.submitting[task] = None
         task.add_done_callback(lambda done: self.submitting.pop(done, None))
 
-    def words_missing(self) -> bool:
-        """A handoff opened now is for words with no transcript yet: none came
-        since the last handoff, or the voice's answer to them is long over."""
-        newest = next((e for e in reversed(self.transcript) if e.get("seq", 0) > self.delegated_seq
-                       and not e.get("typed") and e["text"].strip()), None)
-        return newest is None or (newest["role"] == "assistant"
-                                  and time.monotonic() - self.last_caption_at > SETTLE_QUIET_S)
+    def late_words_wait(self) -> float:
+        """How long a handoff opened now waits for words not transcribed yet."""
+        roles = [e["role"] for e in self.transcript if e.get("seq", 0) > self.delegated_seq
+                 and not e.get("typed") and e["text"].strip()]
+        if roles and roles[-1] == "user":
+            return 0.0
+        if "user" in roles and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:
+            return SETTLE_QUIET_S  # The voice just spoke, most likely in answer to those words.
+        return LATE_WORDS_WAIT_S  # Nothing heard, or only words answered a while ago.
 
     async def await_late_words(self) -> None:
-        if not self.words_missing():
-            return
-        heard, deadline = self.last_user_seq, time.monotonic() + LATE_WORDS_WAIT_S
+        heard, deadline = self.last_user_seq, time.monotonic() + self.late_words_wait()
         while self.last_user_seq == heard and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
 

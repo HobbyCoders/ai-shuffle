@@ -13,6 +13,7 @@ from collections import OrderedDict
 
 from websockets.exceptions import ConnectionClosed
 
+from app.core import voice_stream
 from app.core.voice_endpoints import grok_url
 from app.core.voice_models import GROK_URL
 from app.core.voice_progress import NOTE_PREFIX, SPOKEN_NOTE_PREFIX, STATUS_NOTE, note_kind
@@ -173,8 +174,8 @@ class GrokVoiceStream(VoiceStream):
         return newest_utterance([e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
                                  and e.get("seq") not in self.approval_consumed and not e.get("typed")])
 
-    def words_missing(self) -> bool:
-        return self.words_owed  # xAI says when a caller turn is over.
+    def late_words_wait(self) -> float:
+        return voice_stream.LATE_WORDS_WAIT_S if self.words_owed else 0.0  # xAI says when a caller turn is over.
 
     async def awaited_words(self) -> str:
         """The caller's newest utterance, once their words have settled."""

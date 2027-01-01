@@ -82,17 +82,21 @@ async def test_stop_ends_the_running_turn_and_the_queue_and_sends_no_message(moc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("small_talk", [False, True])
-async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, small_talk):
+@pytest.mark.parametrize("before", ["nothing", "small talk", "acknowledgement", "small talk and acknowledgement"])
+async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, before):
     """GPT Live can open the handoff before it sends the caller's words."""
     call, delegate = _call(monkeypatch), AsyncMock()
     stop = AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
     monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
     monkeypatch.setattr(voice_stop, "stop_work", stop)
-    if small_talk:
+    monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.3)
+    monkeypatch.setattr(voice_stream, "SETTLE_MAX_S", 1.0)
+    if "small talk" in before:
         await call.caption("user", "How's your day?")
         await call.caption("assistant", "Pretty good.")
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.35)
+    if "acknowledgement" in before:
+        await call.caption("assistant", "Okay, stopping.")
     call.settling = ["d1"]
     call.start_handoff(call.dispatch_when_settled())
     await asyncio.sleep(0.1)
@@ -116,14 +120,43 @@ async def test_words_the_reply_was_transcribed_between_are_one_request(monkeypat
     await call.dispatch_when_settled()
     stop.assert_not_awaited()
     delegate.assert_awaited_once()
-    # Said after the reply, it is a stop of its own.
-    await call.caption("user", "Do the docs.", start_ms=5000)
+    # Said after the reply, it is a stop of its own, whichever was transcribed first.
     await call.caption("assistant", "On it.", start_ms=6000)
+    await call.caption("user", "Do the docs.", start_ms=5000)
     await call.caption("user", "Stop.", start_ms=7000)
     stop.return_value = (True, voice_stop.STOPPED_NOTE)
     call.settling = ["d2"]
     await call.dispatch_when_settled()
     stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_a_new_provider_session_is_not_joined_to_the_old_one(monkeypatch):
+    """Each provider session counts its time from zero."""
+    call, stop = _call(monkeypatch), AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    await call.caption("user", "How's your day?", start_ms=55000)
+    await call.caption("assistant", "Pretty good.", start_ms=57000)
+    call.reconnects += 1
+    await _say_at(call, "Stop.", 1000)
+    stop.assert_awaited_once()
+
+
+async def _say_at(call, text, start_ms):
+    await call.caption("user", text, start_ms=start_ms)
+    call.settling = ["d1"]
+    await call.dispatch_when_settled()
+
+
+def test_a_voice_talking_over_the_caller_does_not_split_their_words():
+    def said(role, text, start, end):
+        return {"role": role, "text": text, "start_ms": start, "offset_ms": end, "session": 0}
+
+    over = [said("user", "Do not", 1500, 1900), said("assistant", " and then", 1950, 2300), said("user", " stop.", 2100, 2400)]
+    assert voice_stream.newest_utterance(over) == "Do not stop."
+    # After a real pause the voice's words do end the caller's.
+    over[2] = said("user", " Stop.", 4000, 4300)
+    assert voice_stream.newest_utterance(over) == "Stop."
 
 
 @pytest.mark.asyncio
