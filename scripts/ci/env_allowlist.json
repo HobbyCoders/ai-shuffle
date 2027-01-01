@@ -1359,6 +1359,11 @@
     "target_pr": 2,
     "base_settings": true
   },
+  "FLUID_WHEEL": {
+    "kind": "internal",
+    "reason": "Path of the Fluid wheel the benchmark adapter installs in a task container; read by developer benchmarks only, never by the app.",
+    "base_settings": false
+  },
   "FORCE_DB_MIGRATIONS": {
     "kind": "infra",
     "reason": "Force the managed database migration path during maintenance",
