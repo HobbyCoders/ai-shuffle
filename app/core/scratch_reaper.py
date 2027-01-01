@@ -394,11 +394,12 @@ def _temp_uses(root, proc, cutoff, deadline):
         return os.fsdecode(path.read_bytes())
 
     # A bound socket's path is here only, also for the app's own and for opaque
-    # processes. Nothing tells from which folder a relative one started.
+    # processes. Nothing tells from which folder a relative one started, nor whether
+    # one with a leading @ is abstract or a file of that name.
     bound = [fields[7] for line in read(proc / "net" / "unix").splitlines()[1:]
              if len(fields := line.split(maxsplit=7)) == 8]
     uses = {os.path.normpath(name) for name in bound}
-    sockets = {os.path.basename(name) for name in bound if name[0] not in "/@"}
+    sockets = {os.path.basename(name) for name in bound if name[0] != "/"}
     booted = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
     for pid in filter(str.isdigit, os.listdir(proc)):
         if time.monotonic() >= deadline:
@@ -572,6 +573,8 @@ def _check_tree(root, backlog, cutoff, device, deadline, unmarked):
             seen[path] = info.st_ctime_ns
         if folder:
             names = os.listdir(path)
+            if unmarked and path == str(root) and MARKER in names:
+                raise _Kept  # a locked folder hid its receipt: the next round judges by that
             if "HEAD" in names and "objects" in names:
                 try:
                     _check_git_store(path, root, deadline)

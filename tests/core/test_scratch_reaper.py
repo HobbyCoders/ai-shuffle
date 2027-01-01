@@ -1253,17 +1253,18 @@ def test_entries_a_live_process_uses_survive(tmp_path, use):
         assert sweep_all(root) == 1
 
 
-def test_live_socket_with_a_relative_name_stays_itself(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["live", "@live"])  # the system shows abstract names with an @
+def test_live_socket_with_a_relative_name_stays_itself(tmp_path, monkeypatch, name):
     root = tmp_path / "temp"
     root.mkdir()
     monkeypatch.chdir(root)
     with socket.socket(socket.AF_UNIX) as live, socket.socket(socket.AF_UNIX) as dead:
-        live.bind("live")
+        live.bind(name)
         dead.bind("dead")
         dead.close()
         monkeypatch.chdir("/")
         assert sweep_all(root) == 1
-        assert [path.name for path in root.iterdir()] == ["live"]
+        assert [path.name for path in root.iterdir()] == [name]
     assert sweep_all(root) == 1
 
 
@@ -1377,10 +1378,14 @@ def test_unmarked_entries_keep_outside_repositories_and_other_owners(tmp_path, m
     assert (root / "file").exists()
 
 
-def test_receipt_of_a_live_owner_outranks_the_day(tmp_path):
+@pytest.mark.parametrize("locked", [False, True])
+def test_receipt_of_a_live_owner_outranks_the_day(tmp_path, locked):
     root = tmp_path / "temp"
     root.mkdir()
     with temp_scratch.scratch_directory(PREFIXES[2], root=root) as directory:
+        if locked:  # hides the receipt until the check opens the folder
+            Path(directory).chmod(0)
+        assert sweep_all(root) == 0
         assert sweep_all(root) == 0
         assert Path(directory).is_dir()
 
