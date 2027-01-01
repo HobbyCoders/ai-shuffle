@@ -2694,7 +2694,7 @@ class Synthesizer:
         return changed
 
     def _apply_rules(self, text: str, entries: list[dict] | None,
-                     errors: list[str]) -> list[str]:
+                     errors: list[str], written: set[str] | None = None) -> list[str]:
         """Save each ``<rule>`` the output writes as a behaviour-rule fact
         (fluid.codemode.behavior). A rule needs a ``quote`` found in what the
         user wrote in this slice: the model that proposes it is the one tool
@@ -2835,8 +2835,10 @@ class Synthesizer:
             if old is None or old.scope != saved.scope:
                 added.append(saved)
         # After every save: room made earlier could archive a rule a later
-        # tag rewrites, and the rewrite would find it changed.
-        written = {c.partition(":")[2] for c in changed if c.startswith("rule:")}
+        # tag rewrites, and the rewrite would find it changed. ``written``
+        # carries what earlier calls for the same chat saved.
+        written = set() if written is None else written
+        written.update(c.partition(":")[2] for c in changed if c.startswith("rule:"))
         for scope in dict.fromkeys(m.scope for m in added):
             changed.extend(f"retired-rule:{rid}" for rid in self._make_room_for_rules(scope, written))
         return changed

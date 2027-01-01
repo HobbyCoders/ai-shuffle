@@ -30,6 +30,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "get_paired_client_from_token", lambda *a, **k: None)
     monkeypatch.setattr(owner_auth, "owner_session", lambda *a: False)
     monkeypatch.setattr(memories, "get_projects_by_ids", lambda ids: {})
+    monkeypatch.setattr(memories, "get_projects_v2_by_ids", lambda ids: {
+        pid: {"id": pid, "name": "Website"} for pid in ids if pid == "pv2-web"})
     app = FastAPI()
     app.include_router(learner.router)
     app.include_router(memories.router)
@@ -194,6 +196,14 @@ def test_undo_brings_a_rule_back_to_the_project_it_was_learned_in(world):
     assert item["scope_label"] == "All projects" and item["previous_text"] == f"One project only: {text}"
     assert client.post(f"{BASE}/rules/{entry.id}/undo", json=version(item)).status_code == 200
     assert [(m.text, m.scope) for m in store.memories()] == [(text, "project:api")]
+
+
+def test_a_rule_names_the_project_a_chat_taught_it_in(world):
+    client, store = world
+    for scope, label in (("project:pv2-web", "Website"), ("project:gone", "One project"), ("git:abc", "One project")):
+        text = f"When in {scope}: read the log."
+        entry = store.save_memory(text, scope=scope, provenance="user", durable=True, key=behavior.rule_key("all", text))
+        assert rule(client, entry.id)["scope_label"] == label
 
 
 def test_undo_refuses_to_move_a_rule_onto_a_family_slot_another_rule_holds(world):

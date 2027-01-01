@@ -200,16 +200,34 @@ def quote_families(quote: Any, entries: Iterable[dict], *, default: str = "other
 
 _EVERYWHERE = re.compile(
     r"\b(every|all|any|each)\b(\s+\w+){0,2}\s+(projects?|repos?|repositor(y|ies)|chats?|sessions?)\b"
-    r"|\beverywhere\b|\b(whatever|whichever|no matter (what|which))\b.{0,30}\b(work|project|repo)",
+    r"|\beverywhere\b|\b(whatever|whichever|no matter (what|which))\b.{0,30}\b(work(ing)? on|projects?|repos?|repository)\b",
     re.IGNORECASE)
+# "Everywhere except here", "not in any other project", "don't do that in every
+# project"; but "never do that in any project" does mean all of them.
+_NOT_EVERYWHERE = re.compile(
+    r"\b(except|unless|but not|other than|only (here|in|for|this))\b"
+    r"|\bnot\s+(\w+\s+)?(every|all|any|each|everywhere|whatever|whichever)"
+    r"|(\b(not|never)\b|n['’]t\b)(?!.*\bany\b)", re.IGNORECASE)
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     """Whether the user wrote ``words`` in the message ``quote`` is from, and
     they speak of every project. "Always" alone does not: it is said of the
-    work at hand far more often."""
-    return bool(_EVERYWHERE.search(str(words or ""))) and any(
-        quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry]) for entry in entries)
+    work at hand far more often. Nor do words a "not" or an "except" in the same
+    clause may limit: the lesson then stays in its project, which costs him
+    saying it once more at most."""
+    from fluid.codemode.journal import strip_reminders
+
+    said = _normal(words)
+    if not _EVERYWHERE.search(said):
+        return False
+    for entry in entries:
+        if quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry]):
+            clauses = re.split(r"[,.;:!?()\n]+\s*|\s[-–—]+\s", strip_reminders(str(entry.get("text", ""))))
+            around = [c for c in map(_normal, clauses) if c and (c in said or said in c or _EVERYWHERE.search(c))]
+            if not any(_NOT_EVERYWHERE.search(c) for c in around):
+                return True
+    return False
 
 
 # ── frustration ─────────────────────────────────────────────────────────

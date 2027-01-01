@@ -810,7 +810,8 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
     from fluid.codemode import behavior, facts
 
     store = synth._store
-    changed = list(synth._apply_rules(text, entries, errors))
+    written: set[str] = set()  # by this chat: none of it makes room for the rest
+    changed = list(synth._apply_rules(text, entries, errors, written))
     # A rule write also names the rules it archived ("merged-rule:<id>",
     # "retired-rule:<id>"); only the rules count as rules.
     counts = {"rules": sum(c.startswith("rule:") for c in changed), "facts": 0}
@@ -859,7 +860,7 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
                    f'everywhere="{attrs.get("everywhere") or ""}">'
                    f"{_preference_rule(body, when)}</rule>")
             refused: list[str] = []
-            rules = synth._apply_rules(tag, entries, refused)
+            rules = synth._apply_rules(tag, entries, refused, written)
             if rules:
                 changed.extend(rules)
                 counts["rules"] += sum(c.startswith("rule:") for c in rules)

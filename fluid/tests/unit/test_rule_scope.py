@@ -46,12 +46,26 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
 @pytest.mark.parametrize("words, everywhere", [
     ("do that in every project", True), ("in all of my repos", True), ("everywhere, please", True),
     ("whatever you work on", True), ("no matter which project it is", True), ("for every chat", True),
+    ("never skip it in any project", True),
     ("always", False), ("always use pnpm in this repo", False), ("every time", False), ("all the tests", False),
+    ("no matter which worker builds it", False), ("but not in every project", False), ("don't do that everywhere", False),
+    ("not in any other project", False), ("everywhere except the website", False),
 ])
 def test_only_words_about_every_project_make_a_lesson_count_everywhere(tmp_path, words, everywhere):
     store = SkillStore(tmp_path)
     teach(store, HERE, rule(everywhere=words), said=[f"{SAID}, {words}"])
     assert scopes(store) == {RULE: "global" if everywhere else HERE}
+
+
+@pytest.mark.parametrize("said, words, counts_in", [
+    ("no, read the log first here, not in every project", "every project", HERE),
+    ("no, read the log first, I don't want that in all projects", "in all projects", HERE),
+    ("no, read the log first. Don't guess. In every project", "in every project", "global"),
+])
+def test_what_the_model_leaves_out_of_his_words_still_counts(tmp_path, said, words, counts_in):
+    store = SkillStore(tmp_path)
+    teach(store, HERE, rule(everywhere=words), said=[said])
+    assert scopes(store) == {RULE: counts_in}
 
 
 def test_words_about_every_project_in_another_message_say_nothing_of_this_lesson(tmp_path):
@@ -118,6 +132,23 @@ def test_room_is_made_only_after_every_lesson_of_a_pass_is_saved(tmp_path):
     changed, errors = teach(store, HERE, rule("When all fails: ask."), rule(AGAIN, id=oldest.id))
     assert not errors and f"rule:{oldest.id}" in changed
     assert {AGAIN, "When all fails: ask."} <= set(scopes(store))
+    assert len(store.memories()) == behavior.MAX_LEARNED_RULES
+
+
+@pytest.mark.memory_reflection
+async def test_a_preference_does_not_push_out_a_rule_the_same_chat_taught_again(tmp_path):
+    store = SkillStore(tmp_path)
+    teach(store, HERE, rule())
+    (oldest,) = store.memories()
+    for n in range(behavior.MAX_LEARNED_RULES - 1):
+        teach(store, HERE, rule(f"When step {n} fails: stop there."))
+    store.journal_context(session_id="ses_p", project=HERE)
+    for kind, said in [("user", "Build it."), ("assistant", "It failed."), ("user", f"{SAID}. I prefer one line.")]:
+        store.journal_append({"kind": kind, "text": said, "by": "owner"})
+    provider = Reply(lambda prompt: rule(id=oldest.id) + (
+        '<fact kind="owner_preference" quote="I prefer one line" when="When reporting">Reply in one line.</fact>'))
+    await Synthesizer(provider, "gpt-test", store, session_id="ses_p", own_session="ses_p").drain()
+    assert {RULE, "When reporting: Reply in one line."} <= set(scopes(store))
     assert len(store.memories()) == behavior.MAX_LEARNED_RULES
 
 
