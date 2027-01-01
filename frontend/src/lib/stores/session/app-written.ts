@@ -99,7 +99,9 @@ export function noteAppWritten(text: string, typed = ''): void {
 		else times.set(at, [m]);
 	}
 	const lost = newest[MAX_MARKS]?.[1] ?? 0;
-	const cut = lost > Date.now() - DAY ? { at: lost, page } : saved().cut;
+	let { cut } = saved();
+	// Over another page's cut, no page knows everything that was left out.
+	if (lost > Date.now() - DAY) cut = forgot() ? { at: Math.max(lost, cut!.at), page: '' } : { at: lost, page };
 	try {
 		localStorage.setItem(KEY, JSON.stringify({ marks: [...times].map(([at, found]) => [at, ...found]), cut }));
 	} catch {

@@ -67,6 +67,10 @@ describe('the typed part of a message', () => {
 		vi.resetModules();
 		const reloaded = await import('./app-written');
 		expect(reloaded.typedPart('my own words')).toBe('');
+		// Inserting more does not teach this page what the other one left out.
+		reloaded.noteAppWritten('something new after the reload');
+		reloaded.noteAppWritten('and something more after that');
+		expect(reloaded.typedPart('my own words')).toBe('');
 		vi.useFakeTimers({ now: Date.now() + 2 * 86_400_000 });
 		expect(reloaded.typedPart('my own words')).toBeUndefined();
 	});
