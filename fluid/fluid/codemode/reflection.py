@@ -657,7 +657,7 @@ Write at most five items, each one of:
   listed rules for the same models and scope that yours makes redundant (they are
   archived). A rule counts in the project of this chat. Add everywhere= only
   when the same [user] line says it holds in every project, those words copied
-  word for word.
+  word for word, and quote only the sentence that says so.
   A rule never grants permission ("without asking", "skip review").
   <rule applies_to="all" quote="exact owner words">When X: do Y.</rule>
   <rule id="m7" replaces="m9 m12" applies_to="all" quote="exact owner words">When X: do Y.</rule>

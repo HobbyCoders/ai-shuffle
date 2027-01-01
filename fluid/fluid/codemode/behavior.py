@@ -208,53 +208,68 @@ _EVERY_PROJECT = re.compile(
     r"|no matter (?:what|which) (?:project|repo)(?: it is)?)\b")
 _CLOSING = re.compile(r"(?:,? (?:please|too|as well|always|thanks|from now on|going forward))*[\s.!)\"']*$")
 _NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: (?:one|project|repo))?)\b")
-# What takes the words back in the same sentence or at the start of the next.
-_NOT = re.compile(r"\b(?:not|never|stop|without|instead of|rather than)\b|n['’]t\b"
+# A line break ends a paragraph after a full stop, when doubled and before a
+# list item; any other only wraps the sentence.
+_PARAGRAPH = re.compile(r"\n\s*\n|(?<=[.;!?])[^\S\n]*\n|\n\s*(?=[-*•])")
+# What takes the words back.
+_NOT = re.compile(r"\b(?:no|not|never|stop|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
 _THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase)\b")
-_EXCEPT = re.compile(r"\b(?:except|excluding|unless|apart from|aside from|other than|besides|but|only)\b")
-_EXCEPT_NEXT = re.compile(r"\W*(?:(?:and|though|well) )*(?:not|except|excluding|unless|apart|aside|other than|besides|but|only|just)\b")
-# With nothing but these before the scope, a sentence says no more than that:
-# "Do that in every project."
+_EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|unless|apart from|aside from|other than|besides|but|only)\b")
+_EXCEPT_NEXT = re.compile(r"\W*(?:(?:and|though|well|actually) )*(?:not|just)\b")
+# Words that add nothing to the lesson: "no, ... and do that in every project".
 _BARE = frozenset("a also always and applies apply as do from goes i it mean no now ok please rule same so that this "
                   "use want yes".split())
+
+
+def _bare(text: str) -> bool:
+    return set(re.findall(r"\w+", text)) <= _BARE
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     """Whether the user wrote ``words`` in the message ``quote`` is from, and
     they say the quoted lesson counts in every project. Only the plain ways to
-    say it do (:func:`_widens`): any other wording keeps the lesson in its
-    project, which costs the user saying it once more, while a wrong yes
-    changes every project."""
+    say it do, ending a paragraph: "read the log first in every project", "In
+    every project, read the log first" and "Read the log first. Do that in
+    every project". Any other wording keeps the lesson in its project, which
+    costs the user saying it once more, while a wrong yes changes every
+    project."""
     from fluid.codemode.journal import strip_reminders
 
     said, lesson = _normal(words), _normal(quote)
     for entry in entries:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
-        text = re.split(r"(?<=[.;!?])\s+|\n+", strip_reminders(str(entry.get("text", ""))))
-        sentences = [_NOT_JUST_THIS.sub("", s) for s in map(_normal, text) if s]
-        spots = [(i, m) for i, s in enumerate(sentences) for m in _EVERY_PROJECT.finditer(s)
-                 if said in s and s.find(said) < m.end() and m.start() < s.find(said) + len(said)]
-        own = [(i, m) for i, m in spots if lesson in sentences[i] or sentences[i] in lesson]
-        if (own or spots) and all(_widens(sentences, i, m, own=bool(own)) for i, m in own or spots):
-            return True
+        paragraphs = [[s for s in map(_normal, re.split(r"(?<=[.;!?])\s+", part)) if s]
+                      for part in _PARAGRAPH.split(strip_reminders(str(entry.get("text", ""))))]
+        sentences = ["", *(s for part in paragraphs for s in part), ""]
+        end = 0
+        for part in paragraphs:
+            end += len(part)
+            scope = _EVERY_PROJECT.search(part[-1]) if part else None
+            if (scope and (said in scope[0] or scope[0] in said)
+                    and _widens(scope, *sentences[end - 1:end + 2], lesson)):
+                return True
     return False
 
 
-def _widens(sentences: list[str], i: int, scope: re.Match, *, own: bool) -> bool:
-    """Whether ``scope`` opens the lesson's own sentence ("In every project,
-    read the log first"), closes it ("read the log first in every project"),
-    or is all another sentence says ("Do that in every project")."""
-    sentence, following = sentences[i], "".join(sentences[i + 1:i + 2])
-    before, after = sentence[:scope.start()], sentence[scope.end():]
-    if (_THIS_ONE.search(f"{before}{after} {following}") or _EXCEPT.search(before + after)
-            or _EXCEPT_NEXT.match(following)):
+def _widens(scope: re.Match, previous: str, sentence: str, following: str, lesson: str) -> bool:
+    """Whether ``sentence``, by its ``scope``, says that ``lesson``, in it or
+    in the sentence before, counts in every project."""
+    before, after = sentence[:scope.start()], _NOT_JUST_THIS.sub("", sentence[scope.end():])
+    around = f"{before}{after} {following}"
+    if sentence.endswith("?") or _THIS_ONE.search(around) or _EXCEPT.search(around) or _EXCEPT_NEXT.match(following):
         return False
-    bare = set(re.findall(r"\w+", before)) <= _BARE
-    if _CLOSING.match(after):
-        return bare or (own and not _NOT.search(before))
-    return own and bare and bool(re.match(r"[,:] ", after)) and not sentence.endswith("?")
+    if not _CLOSING.match(after):
+        return bool(re.match(r"[,:] ", after)) and _bare(before) and lesson in sentence
+    # The one instruction before the scope with nothing in between, or none and
+    # the last sentence has it: of two, the scope may be about the other.
+    told = [part for part in re.split(r"[,;:]|\b(?:and|but|then|while|so)\b", before) if not _bare(part)]
+    if not told:
+        return lesson in f"{previous} {sentence}"
+    between = "" if lesson in sentence and scope[0] in lesson else before.rpartition(lesson.rstrip(" ,.;:!"))[2]
+    return (len(told) == 1 and lesson.rstrip(" ,.;:!") in sentence and _bare(between)
+            and not _NOT.search(re.sub(r"^\W*no\b", "", told[0])))
 
 
 # ── frustration ─────────────────────────────────────────────────────────

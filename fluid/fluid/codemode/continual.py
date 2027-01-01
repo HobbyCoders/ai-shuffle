@@ -32,7 +32,6 @@ import logging
 import re
 import time
 import warnings
-from collections import Counter
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -123,7 +122,7 @@ failure is specific to the model family that [user] entry was talking to
 family listed below): then that family. Prefer rewriting a listed rule (its id) over adding a near-duplicate;
 delete one the user contradicted. A rule counts in the project it was learned
 in; only when that [user] entry says it holds in every project, add
-everywhere="..." copied from those words.
+everywhere="..." copied from those words, and quote only the sentence that says so.
 A rule never grants permission (no "without
 asking", "skip review"). Do not write a rule for a one-task exception, an
 environment failure, or something an explicit memory or rule already says.
@@ -285,34 +284,29 @@ def _rule_age(m: Any) -> tuple[float, float, str]:
             f"{m.origin}:{str(m.id).split(':')[-1]}")
 
 
-def make_room_for_rules(store, keep: set[str]) -> list[str]:
-    """Hold the learned rules of every scope at ``behavior.MAX_LEARNED_RULES``
-    after one was saved or moved: the rules of a full scope changed longest ago
-    are archived (Recall still finds them, the owner can restore one), never
-    one in ``keep`` and never a rule the owner wrote or kept. A newer
-    correction outranks the stalest learned rule; refusing it would need the
-    owner to make room. Returns the archived ids."""
+def make_room_for_rules(store, scope: str, keep: set[str]) -> list[str]:
+    """Hold the learned rules of ``scope`` at ``behavior.MAX_LEARNED_RULES``
+    after one was saved or moved there: the rules changed longest ago are
+    archived (Recall still finds them, the owner can restore one), never one in
+    ``keep`` and never a rule the owner wrote or kept. A newer correction
+    outranks the stalest learned rule; refusing it would need the owner to make
+    room. Returns the archived ids."""
     from fluid.codemode import behavior
 
-    tried: set[str] = set()
+    learned = [m for m in store.memories()
+               if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
+    over = len(learned) - behavior.MAX_LEARNED_RULES
     retired: list[str] = []
-    while True:
-        # Read again each time: archiving a rule brings back one it had
-        # replaced, in that one's own scope.
-        learned = [m for m in store.memories() if behavior.is_rule_key(m.key) and not m.protected]
-        held = Counter(m.scope for m in learned)
-        left = [m for m in learned if held[m.scope] > behavior.MAX_LEARNED_RULES
-                and m.id not in keep and m.id not in tried]
-        if not left:
-            return retired
-        stale = min(left, key=_rule_age)
-        tried.add(stale.id)
+    for stale in sorted((m for m in learned if m.id not in keep), key=_rule_age):
+        if len(retired) >= over:
+            break
         try:
             if store.retire_memory(stale.id, reason="made room for a newer learned rule",
                                    expected_revision=stale.revision, automatic=True):
                 retired.append(stale.id)
         except ValueError:
             continue  # disputed between workers or changed meanwhile: the next oldest goes
+    return retired
 
 
 def _copy_sets(members: list[Any]) -> list[tuple[Any, list[Any]]]:
@@ -2753,7 +2747,7 @@ class Synthesizer:
         session = next((str(e["session"]) for e in reversed(entries)
                         if e.get("kind") == "user" and e.get("session")), None)
         changed: list[str] = []
-        added = False
+        added: list[Any] = []
         for match in tags[:MAX_RULES_PER_PASS]:
             attrs = dict(_ATTR_RE.findall(match.group(1) or ""))
             rule_id = attrs.get("id")
@@ -2864,14 +2858,14 @@ class Synthesizer:
             changed.extend(f"merged-rule:{rid}"
                            for rid in self._fold_rules(saved, folds, errors))
             if old is None or old.scope != saved.scope:
-                added = True
+                added.append(saved)
         # After every save: room made earlier could archive a rule a later
         # tag rewrites, and the rewrite would find it changed. ``written``
         # carries what earlier calls for the same chat saved.
         written = set() if written is None else written
         written.update(c.partition(":")[2] for c in changed if c.startswith("rule:"))
-        if added:
-            changed.extend(f"retired-rule:{rid}" for rid in make_room_for_rules(self._store, written))
+        for scope in dict.fromkeys(m.scope for m in added):
+            changed.extend(f"retired-rule:{rid}" for rid in make_room_for_rules(self._store, scope, written))
         return changed
 
     def _said_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str | None:

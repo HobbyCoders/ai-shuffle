@@ -422,7 +422,7 @@ def _undo(rule_id, body: RuleVersion):
             if scope and scope != old.get("scope", "global"):
                 from fluid.codemode.continual import make_room_for_rules
 
-                make_room_for_rules(store, {rule_id})  # it is one more there
+                make_room_for_rules(store, scope, {rule_id})  # it is one more there
             return {"restored": _saved(store, rule_id)}
         if not _forget_rule(store, rule_id, body.expected_revision):
             raise HTTPException(404, _NOT_FOUND)

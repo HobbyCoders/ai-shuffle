@@ -868,6 +868,12 @@ def _in_pool(entry):
     return not entry.get("protected") and not _is_rule_key(entry.get("key"))
 
 
+def _learned_rules(doc, scope):
+    """How many of the rules live in ``scope`` were learned, not the owner's own."""
+    return sum(1 for e in doc["entries"] if _is_rule_key(e.get("key")) and not e.get("protected")
+               and e.get("scope", "global") == scope)
+
+
 def _created(entry):
     try:
         return float(entry.get("created_at") or entry.get("updated_at") or 0)
@@ -1263,6 +1269,7 @@ class FactStore:
         their predecessors keep links and age out on their own. Read paths
         repair legacy links too. Text and lifetime are never renewed here.
         """
+        from fluid.codemode.behavior import MAX_LEARNED_RULES
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         records = doc["entries"] + doc["archived"]
@@ -1357,8 +1364,9 @@ class FactStore:
                 else:
                     old.pop("superseded_by", None)
                     old.pop("supersession_confirmed", None)
-                    room = old.get("protected") or _is_rule_key(old.get("key")) or sum(
-                        _in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE
+                    room = old.get("protected") or (
+                        _learned_rules(doc, old.get("scope", "global")) < MAX_LEARNED_RULES if _is_rule_key(old.get("key"))
+                        else sum(_in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE)
                     if (old.get("retired_reason") == "superseded" and room
                             and (old.get("protected") or old.get("expires_at", now + 1) > now)):
                         doc["archived"] = [e for e in doc["archived"] if e is not old]

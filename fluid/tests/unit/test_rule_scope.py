@@ -49,14 +49,24 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("read the log first in every project, not just this one", "in every project", True),
     ("read the log first in every project I work on with you, please.", "every project I work on", True),
     ("read the log first no matter which project it is", "no matter which project", True),
-    ("read the log first in every project. Don't use pnpm in every project", "in every project", True),
+    ("read the log first in every project.\nDon't use pnpm in every project", "in every project", True),
+    ("no read the log first in every repo", "in every repo", True),
     ("In all of my repos, read the log first.", "in all of my repos", True),
     ("No, in every project: read the log first, then change code.", "in every project", True),
     # In a sentence that says nothing else.
-    ("read the log first. Don't guess. In every project", "In every project", True),
+    ("Don't guess, read the log first. Do that in every project.\n\nNext, fix the header.", "in every project", True),
     ("read the log first\n\nDo that in every project please.", "in every project", True),
     ("read the log first. I want this for all my projects from now on!", "for all my projects", True),
+    # About another instruction, or maybe so.
     ("read the log first. Keep replies short in every project.", "in every project", False),
+    ("read the log first. Don't guess. In every project", "In every project", False),
+    ("read the log first for the dashboard, and run tests in every project.", "in every project", False),
+    ("read the log first for the dashboard and run tests in every project.", "in every project", False),
+    ("read the log first for the dashboard\nRun tests in every project.", "in every project", False),
+    ("read the log first for the dashboard - run tests in every project.", "in every project", False),
+    ("read the log first for the dashboard like you did in every project", "in every project", False),
+    ("Run the tests. Do that in every project. Then read the log first.", "in every project", False),
+    ("Run the tests. Do that in every project.\nread the log first", "in every project", False),
     ("read the log first. Is this in every project?", "in every project", False),
     ("read the log first. is this in every project", "in every project", False),
     # Not words about every project, or not surely.
@@ -80,11 +90,17 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("read the log first in every project\nexcept the website", "in every project", False),
     ("read the log first in every project. Not the website though.", "in every project", False),
     ("read the log first in every project. This repo is different.", "in every project", False),
+    ("read the log first in every project. The website is an exception.", "in every project", False),
+    ("read the log first in every project.\nThe website is an exception.", "in every project", False),
+    ("read the log first in every project. Actually, only for the website.", "in every project", False),
+    ("read the log first in every project\nwe deploy to Vercel.", "in every project", False),
     ("except for the website, read the log first in every project", "in every project", False),
     ("In every project, read the log first, but not on the website.", "in every project", False),
     # Negated or asked.
     ("read the log first here. Don't do it in any other project", "any other project", False),
     ("read the log first for the dashboard, not in any repo you happen to open.", "in any repo", False),
+    ("read the log first for the dashboard, no need to do that in every project.", "in every project", False),
+    ("read the log first for the dashboard no need to do that in every project", "in every project", False),
     ("read the log first, I don't want that in all projects", "in all projects", False),
     ("read the log first, I dont want that in all projects", "in all projects", False),
     ("read the log first. Not in every project.", "in every project", False),
@@ -94,6 +110,24 @@ def test_only_words_that_say_every_project_make_a_lesson_count_everywhere(tmp_pa
     store = SkillStore(tmp_path)
     teach(store, HERE, rule(quote="read the log first", everywhere=words), said=[said])
     assert scopes(store) == {RULE: "global" if everywhere else HERE}
+
+
+@pytest.mark.parametrize("said, quote, everywhere", [
+    # The sentence that says it, all of it or the instruction in it.
+    ("No essays. In every project, lead with the answer, then details.", "In every project, lead with the answer, then details.", True),
+    ("No essays. In every project, lead with the answer, then details.", "lead with the answer", True),
+    ("No, lead with the answer. Do that in every project please.", "Do that in every project please.", True),
+    ("No, lead with the answer. Do that in every project please.", "lead with the answer. Do that in every project", True),
+    ("Lead with the answer in every project.", "Lead with the answer in every project.", True),
+    # More than that sentence, or less than the instruction: it may be about the rest.
+    ("Use pnpm for the dashboard. In every project, run the tests.", "Use pnpm for the dashboard. In every project, run the tests.", False),
+    ("Use pnpm for the dashboard. Run the tests in every project.", "Use pnpm for the dashboard. Run the tests in every project.", False),
+    ("Use pnpm for the dashboard, and run the tests in every project.", "Use pnpm for the dashboard, and run the tests in every project.", False),
+    ("Use pnpm for the dashboard in every project", "Use pnpm", False),
+])
+def test_the_lesson_is_the_one_the_words_speak_of(tmp_path, said, quote, everywhere):
+    words = "In every project" if "In every" in said else "in every project"
+    assert behavior.said_everywhere(words, quote, [{"kind": "user", "by": "owner", "text": said}]) is everywhere
 
 
 def test_words_about_every_project_in_another_message_say_nothing_of_this_lesson(tmp_path):
@@ -188,6 +222,8 @@ async def test_a_preference_does_not_push_out_a_rule_the_same_chat_taught_again(
     ("I prefer one-line replies in every chat for the website.", "in every chat", HERE),
     ("I prefer one-line replies in every project where we have a staging server.", "in every project", HERE),
     ("I prefer one-line replies for the dashboard, not in any repo you happen to open.", "in any repo", HERE),
+    ("I prefer one-line replies for the dashboard, no need to do that in every project.", "in every project", HERE),
+    ("I prefer one-line replies in every project. The website is an exception.", "in every project", HERE),
 ])
 async def test_a_preference_for_some_projects_stays_in_this_one(tmp_path, said, everywhere, counts_in):
     store = SkillStore(tmp_path)
@@ -200,7 +236,9 @@ async def test_a_preference_for_some_projects_stays_in_this_one(tmp_path, said, 
     assert list(scopes(store).values()) == [counts_in]
 
 
-def test_room_is_made_in_the_project_an_archived_rule_gives_one_back_to(tmp_path):
+@pytest.mark.parametrize("full", [True, False])
+@pytest.mark.parametrize("how", ["archived for room", "deleted", "deleted by the learner"])
+def test_a_rule_that_goes_gives_back_the_one_it_replaced_only_where_there_is_room(tmp_path, how, full):
     store = SkillStore(tmp_path)
     teach(store, HERE, rule("When a step fails: wait."))
     (folded,) = store.memories()
@@ -209,12 +247,17 @@ def test_room_is_made_in_the_project_an_archived_rule_gives_one_back_to(tmp_path
     assert store.propose_memory_supersession(folded.id, keeper.id, old_revision=folded.revision,
                                              new_revision=keeper.revision, merged_rule=True)
     teach(store, HERE, rule(everywhere=EVERYWHERE))  # the keeper now counts everywhere
-    for n in range(behavior.MAX_LEARNED_RULES):
+    for n in range(behavior.MAX_LEARNED_RULES - (0 if full else 1)):
         teach(store, HERE, rule(f"When step {n} fails: stop there."))
-        teach(store, None, rule(f"When check {n} fails: stop there."))
-    held = [m.scope for m in store.memories()]
-    assert held.count("global") == held.count(HERE) == behavior.MAX_LEARNED_RULES
-    assert RULE not in scopes(store)
+    if how == "archived for room":
+        for n in range(behavior.MAX_LEARNED_RULES):
+            teach(store, None, rule(f"When check {n} fails: stop there."))
+    else:
+        keeper = next(m for m in store.memories() if m.text == RULE)
+        assert store.delete_memory(keeper.id, explicit=how == "deleted", expected_revision=keeper.revision)
+    held = scopes(store)
+    assert RULE not in held and ("When a step fails: wait." in held) is not full
+    assert list(held.values()).count(HERE) == behavior.MAX_LEARNED_RULES
 
 
 def test_every_worker_learns_that_a_lesson_counts_everywhere(tmp_path):
