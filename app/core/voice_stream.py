@@ -212,7 +212,7 @@ def _spoken_order(entries) -> list[dict]:
     return ordered
 
 
-def _one_utterance(before: list[dict], reply: str, after: dict) -> bool:
+def _one_utterance(before: list[dict], reply: list[dict], after: dict) -> bool:
     """The caller's words ``before`` and ``after`` a ``reply`` are one utterance.
 
     They are when hardly any time passed between them: the voice was talking
@@ -226,7 +226,9 @@ def _one_utterance(before: list[dict], reply: str, after: dict) -> bool:
             return True
     else:
         gap = (after["at"] - last["at"]) * 1000 if "at" in last and "at" in after else ONE_UTTERANCE_GAP_MS
-    return is_backchannel(reply) and (
+    # A sound caption() dropped was whole when it was judged; here it may be in pieces.
+    listening = all(e.get("listening") for e in reply) or is_backchannel("".join(e["text"] for e in reply))
+    return listening and (
         gap < ONE_UTTERANCE_GAP_MS or not _SENTENCE_END.search("".join(e["text"] for e in before)))
 
 
@@ -242,15 +244,19 @@ def newest_utterance(entries) -> str:
     what they say: "Do not", reply, "stop." is never taken for "stop.".
     Entries are caption deltas that can split a word ("What", "'s running?"):
     they are joined as they came, and noise is judged on the joined text."""
-    turns = [(caller, list(group)) for caller, group in groupby(
-        (e for e in _spoken_order(entries) if e["role"] == "user" or e["text"].strip()), key=lambda e: e["role"] == "user")]
+    turns = [(caller, list(group)) for caller, group in groupby(_spoken_order(entries), key=lambda e: e["role"] == "user")]
     words, first = "", None
     for at in range(len(turns) - 1, -1, -1):
         caller, group = turns[at]
         text = "".join(e["text"] for e in group)
         if caller:
             words, first = text + words, group[0]
-        elif first is not None and not (at and _one_utterance(turns[at - 1][1], text, first)):
+        elif first is not None and re.search(r"\w", text):
+            # An "um" between two parts of a sentence is not what came before.
+            before = next((said for by_caller, said in reversed(turns[:at])
+                           if by_caller and not is_noise("".join(e["text"] for e in said))), None)
+            if before is not None and _one_utterance(before, group, first):
+                continue
             if not is_noise(words):
                 break
             words, first = "", None  # Only an "um" since the voice spoke: not part of the words before it.
@@ -1135,7 +1141,7 @@ class VoiceStream:
                 self.reply_starts, self.reply_timed = [], True
                 self.caption_ids["assistant"] += 1
                 self.listening_sounds.extend(
-                    e for e in self.transcript if e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)
+                    {**e, "listening": True} for e in self.transcript if e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)
                 self.transcript = deque(
                     (e for e in self.transcript if not (e["role"] == "assistant" and e.get("seq", 0) > self.last_user_seq)),
                     maxlen=self.transcript.maxlen,

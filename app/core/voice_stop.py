@@ -28,7 +28,7 @@ _ALL_WORK = (r"(?:it|that|this|everything|all of it|all of that|all work|(?:all 
              r"what(?:'s| is) running|(?:what(?:ever)?|everything) (?:you're|you are) (?:doing|working on|running))")
 _STOP = (r"(?:(?:stop|cancel|abort|halt)(?: " + _ALL_WORK + r")?|stop (?:working|running|doing (?:it|that|this))"
          r"(?: on (?:it|that|this|everything))?)")
-_LEAD = (r"(?:(?:hey|so|okay|ok|um|uh|oh|no|nope|wait|hold on|hang on|actually|sorry|well|and|alright|yeah|yes|"
+_LEAD = (r"(?:(?:hey|so|okay|ok|u[hm]+|h?m+|ah|oh|er|no|nope|wait|hold on|hang on|actually|sorry|well|and|alright|yeah|yes|"
          r"never ?mind|please|just|i said|(?:can|could|would|will) you|you can|you need to|"
          r"i (?:want|need) you to|i'd like you to|let's|go ahead and) )*")
 _TAIL = r"(?: (?:please|now|right now|right away|immediately|at once|for now|okay|ok|thanks|thank you))*"

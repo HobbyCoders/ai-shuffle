@@ -16,7 +16,7 @@ from app.network import control
     "Stop.", "stop", "Stop, stop, stop!", "Please stop.", "Okay, stop now.", "No, stop it.", "Wait, stop that please",
     "Stop what you're doing.", "Stop whatever you’re doing right now.", "Can you stop?", "Cancel that.", "Cancel.",
     "Never mind, cancel it.", "Just stop everything.", "I want you to stop working on that.", "Stop all the work.",
-    "Abort.", "Stop. Stop working.", "Hold on, stop, please.",
+    "Abort.", "Stop. Stop working.", "Hold on, stop, please.", "Hmm, stop.", "Um. Stop.",
 ])
 def test_a_plain_stop_is_one(text):
     assert voice_stop.is_stop_request(text)
@@ -164,6 +164,17 @@ async def test_a_dropped_listening_sound_still_separates_a_later_stop(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("noise", ["Hmm", "Um."])
+async def test_a_stop_after_an_answered_hmm_is_still_a_stop(monkeypatch, noise):
+    call, stop = _call(monkeypatch), AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    await call.caption("user", noise, 1300, start_ms=1000)
+    await call.caption("assistant", "Okay.", 2200, start_ms=1800)
+    await _say_at(call, "Stop.", 5000)
+    stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatch):
     call, stop = _call(monkeypatch), AsyncMock()
     delegate = AsyncMock(return_value="")
@@ -186,6 +197,12 @@ async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatc
 @pytest.mark.parametrize("captions,stored", [
     ([("user", "Do", 1000, 1300), ("assistant", "Okay.", 2100, 2300), ("user", " not", 1400, 1800),
       ("user", " stop.", 2700, 3000)], "Do not stop."),
+    ([("user", "Do not", 1000, 1600), ("assistant", "I", 1800, 1900), ("assistant", " ", 1900, 1950),
+      ("assistant", "see.", 1950, 2300), ("user", " stop.", 2700 + 300, 3300)], "Do not stop."),
+    ([("user", "Do", 1000, 1300), ("assistant", "Okay", 1350, 1500), ("assistant", ".", 2200, 2300),
+      ("user", " not", 1600, 1900), ("user", " stop.", 3000, 3300)], "Do not stop."),
+    ([("user", "Do not", 1000, 1600), ("assistant", "Okay.", 1800, 2000), ("user", " um", 2800, 2900),
+      ("assistant", "Mm-hmm.", 3100, 3300), ("user", " stop.", 4200, 4500)], "Do not um stop."),
     ([("user", "Check the", 1000, 1600), ("assistant", "I", 1800, 1950), ("assistant", " see.", 2100, 2350),
       ("user", " latest build.", 2000, 2600)], "Check the latest build."),
 ])
