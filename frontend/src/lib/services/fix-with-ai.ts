@@ -10,6 +10,7 @@
  * collapsing the sidebar first when it's an overlay).
  */
 
+import { noteAppWritten } from '$lib/stores/session/app-written';
 import { activeSession } from '$lib/stores/active-session';
 import { layout } from '$lib/stores/layout.svelte';
 
@@ -48,6 +49,7 @@ export function startFixChat(err: FixWithAiError): void {
 	const prompt = buildFixPrompt(err);
 
 	activeSession.newChat();
+	noteAppWritten(prompt);
 	activeSession.setDraft(prompt);
 
 	// Match +page.svelte: on an overlay sidebar, collapse it first, then open

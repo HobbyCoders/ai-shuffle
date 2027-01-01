@@ -55,6 +55,7 @@
 	import { captureDestination, keepRefusedSend, onDraftChanged, movedAwayFrom, putBackUnsent, retirePutBack, SEND_MOVED_MESSAGE, stillAtDestination, type SendDestination } from './send-destination';
 	import type { SendReservation } from '$lib/stores/session/send-order';
 	import { KEPT_UNSENT_MESSAGE, keptWords, pendingQueue } from '$lib/stores/session/pending-queue';
+	import { noteAppWritten } from '$lib/stores/session/app-written';
 	import { composerInsert, completeComposerInsert } from '$lib/stores/composer-insert';
 	import PromptStashMenu from './PromptStashMenu.svelte';
 	import { sessionOwnerEpoch } from '$lib/stores/session-owner';
@@ -476,7 +477,7 @@
 	function acceptSuggestion() {
 		if (!ghostReply || !editorRef) return;
 		const text = composerSuggestion.accept();
-		if (text) { editorRef.setPlainText(text); editorRef.focus(); }
+		if (text) { noteAppWritten(text); editorRef.setPlainText(text); editorRef.focus(); }
 	}
 
 	/** Put back the caret or selection this chat's draft had when it was left

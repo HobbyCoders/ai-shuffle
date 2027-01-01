@@ -132,6 +132,13 @@ def _encode_frame(data: Dict[str, Any]) -> str:
 _V2_QUEUE_SOURCES = ("user", "queue")
 
 
+def _queue_owner_words(payload: Any) -> Dict[str, str]:
+    """The typed part of a message the app wrote, so a client that takes it
+    back as a draft does not send all of it as the user's words."""
+    words = payload.get(turns_db.OWNER_WORDS_KEY) if isinstance(payload, dict) else None
+    return {turns_db.OWNER_WORDS_KEY: words} if isinstance(words, str) else {}
+
+
 def _queue_upload_paths(payload: Any) -> Dict[str, Any]:
     """A queued send's recorded attachment paths, for its chips (#1313)."""
     paths = payload.get("upload_paths") if isinstance(payload, dict) else None
@@ -174,6 +181,7 @@ def _v2_queue_view(session_id: str) -> List[Dict[str, Any]]:
             "session_id": session_id,
             "content": turn.get("prompt") or "",
             **_queue_upload_paths(payload),
+            **_queue_owner_words(payload),
             **({"recorded": True} if isinstance(payload, dict)
                and payload.get("user_message_already_recorded") else {}),
             "profile_id": turn.get("profile_id"),
@@ -198,6 +206,7 @@ def _v2_queue_view(session_id: str) -> List[Dict[str, Any]]:
             "session_id": session_id,
             "content": held.get("prompt") or "",
             **_queue_upload_paths(held.get("payload")),
+            **_queue_owner_words(held.get("payload")),
             "profile_id": held.get("profile_id"),
             "project_id": held.get("project_id"),
             "position": pos,

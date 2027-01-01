@@ -82,17 +82,31 @@ def written_answers(question: Any, answer: Any) -> str:
         given = answer.get(str(item.get("question") or item.get("header") or f"question_{index}"))
         options = [str(o.get("label") if isinstance(o, dict) else o) for o in item.get("options") or []]
         for part in given if isinstance(given, list) else [given]:
-            if isinstance(part, str) and part.strip() and not _picked(part.strip(), options):
+            if isinstance(part, str) and part.strip() and not _picked(
+                    part.strip(), options, bool(item.get("multiSelect") or item.get("multi_select"))):
                 written.append(part.strip())
     return "\n".join(written)
 
 
-def _picked(text: str, options: list[str]) -> bool:
-    """Whether ``text`` is only option labels, which the card joins with ", "."""
-    rest = f", {text}"
-    for label in sorted((o.strip() for o in options if o.strip()), key=len, reverse=True):
-        rest = rest.replace(f", {label}", "", 1)
-    return not rest.strip()
+def _picked(text: str, options: list[str], several: bool) -> bool:
+    """Whether ``text`` is what the card sends for picked options: one label,
+    or in a multiple-choice question some of them joined with ", "."""
+    labels = {o.strip() for o in options if o.strip()}
+    if not several:
+        return text in labels
+    starts, seen = [0], {0}
+    while starts:
+        at = starts.pop()
+        for label in labels:
+            end = at + len(label)
+            if not text.startswith(label, at):
+                continue
+            if end == len(text):
+                return True
+            if text.startswith(", ", end) and end + 2 not in seen:
+                seen.add(end + 2)
+                starts.append(end + 2)
+    return False
 
 
 def turn_owner_words(turn: Dict[str, Any]) -> str:

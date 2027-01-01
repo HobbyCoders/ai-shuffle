@@ -5,6 +5,7 @@
  * Plain .ts file — no $state/$derived/$effect runes (rune-free so it can be imported before component init).
  */
 
+import { noteAppWritten, typedPart } from './app-written';
 import { get } from 'svelte/store';
 import { isLocalRunner, workerInstalls } from '../worker-presence';
 import type { ActiveSessionState } from '../active-session';
@@ -285,6 +286,16 @@ interface SendMessageOptions {
 	/** A new chat's send with Away, whose page was left, made no chat: the caller
 	 *  keeps Away with its words. The send then returns false. */
 	onAwayRefused?: () => void;
+}
+
+/** What the user wrote in this message, as the caller knows it or as what the
+ *  app put into their draft shows. A message the app wrote is remembered: it can
+ *  come back as a draft (unsend, rewind) and be sent again as if typed. */
+function ownWords(prompt: string, options?: SendMessageOptions): string | undefined {
+	const stated = options?.ownerWords ?? options?.creation?.ownerWords;
+	if (stated === undefined) return typedPart(prompt);
+	noteAppWritten(prompt, stated);
+	return stated;
 }
 
 /** A create the worker answered and did not take. A lost answer proves nothing. */
@@ -702,7 +713,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				// leaving during the create says nothing about the message.
 				const bootClaim = claimBootSend();
 				let accepted = false;
-				const creation: Creation = { holdUntil: (after) => letNextGo?.(after), made: (chat) => letNextGo?.made?.(chat), awayRefused: options?.onAwayRefused, ownerWords: options?.ownerWords };
+				const creation: Creation = { holdUntil: (after) => letNextGo?.(after), made: (chat) => letNextGo?.made?.(chat), awayRefused: options?.onAwayRefused, ownerWords: ownWords(prompt, options) };
 				let createEnded!: () => void;
 				let createOver = false;
 				letNextGo?.({ ended: () => createOver, done: new Promise<void>(resolve => { createEnded = resolve; }) });
@@ -937,7 +948,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					type: 'query',
 					client_message_id: clientMessageId,
 					prompt,
-					owner_words: options?.ownerWords ?? options?.creation?.ownerWords,
+					owner_words: ownWords(prompt, options),
 					session_id: _state.sessionId,
 					profile: queryProfileId,
 					project: _state.project || undefined,

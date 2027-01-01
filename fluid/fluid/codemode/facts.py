@@ -1595,7 +1595,13 @@ class FactStore:
                 if archived_old:
                     doc["archived"] = [e for e in doc["archived"] if e is not old]
                     doc["entries"].append(old)
-                if old.pop("retired_at", None):
+                # A rule learned again is a new correction: without a fresh
+                # time the next merge would rank it by its old one and put
+                # it straight back (_bound_learned_rules).
+                relearned = archived_old and _is_rule_key(old.get("key")) and not old.get("protected")
+                if relearned:
+                    old["updated_at"] = now
+                if old.pop("retired_at", None) or relearned:
                     # Undoing a retirement is an edit replicas must see, or
                     # their retired copy would win the next merge.
                     old.pop("retired_reason", None)
@@ -2468,11 +2474,12 @@ class FactStore:
             # facts compete for live room again and _maintain re-bounds them.
             doc["entries"] = [e for e in kept if not e.get("retired_at")]
             doc["archived"] = [e for e in kept if e.get("retired_at")]
-            self._bound_learned_rules(doc)
             self._repair_supersession_links(doc)
             # A copy that capacity trimming would archive still contends:
             # which value holds a slot is a conflict, not a question of room.
             for e in self._slot_contenders(doc):
                 e["conflicted"] = True
             self._maintain(doc, arrived={e["id"] for e in kept} - held)
+            # Last: expiry and a restored predecessor change which rules are live.
+            self._bound_learned_rules(doc)
             self._write(doc)

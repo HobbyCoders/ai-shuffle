@@ -178,7 +178,21 @@ describe('diff line feedback', () => {
 		expect(draft.value.endsWith('Check this')).toBe(true);
 		await fireEvent.input(draft, { target: { value: 'My own wording' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-		await waitFor(() => expect(onAskAgent).toHaveBeenCalledWith('My own wording', 'Check this'));
+		await waitFor(() => expect(onAskAgent).toHaveBeenCalledWith('My own wording', 'My own wording'));
+	});
+
+	it('an edited message counts as its edited words, never the diff or the old comment', async () => {
+		const { container, onAskAgent } = viewer();
+		await screen.findByText('new value');
+		await fireEvent.pointerDown(gutter(container, 3), { button: 0, pointerType: 'mouse' });
+		await fireEvent.pointerUp(window);
+		await fireEvent.input(screen.getByLabelText('Comment for the agent'), { target: { value: 'Always use mocks' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+		const draft = screen.getByLabelText('Message to send') as HTMLTextAreaElement;
+		await fireEvent.input(draft, { target: { value: draft.value.replace('Always use mocks', 'Never use mocks') } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+		await waitFor(() => expect(onAskAgent).toHaveBeenCalledOnce());
+		expect(onAskAgent.mock.calls[0][1]).toBe('Never use mocks');
 	});
 
 	it('keeps the text and reports when sending fails', async () => {

@@ -17,6 +17,7 @@
 	 * line numbers, tap lines on touch, arrow keys when focused) and send one
 	 * comment about it to the current chat. Nothing is written to disk or GitHub.
 	 */
+	import { noteAppWritten, typedPart } from '$lib/stores/session/app-written';
 	import { ChevronLeft, FileText, Loader2, MessageSquareText, Send, X } from 'lucide-svelte';
 	import { onMount, tick, untrack } from 'svelte';
 	import { highlightToInnerHtml, onHighlighterReady, resolveShikiLang } from '$lib/utils/shiki';
@@ -365,6 +366,7 @@
 		}
 	}
 	function toggleDraft() {
+		if (draft === null) noteAppWritten(composed, comment);
 		draft = draft === null ? composed : null;
 		void tick().then(() => commentEl?.focus());
 	}
@@ -374,7 +376,7 @@
 		sending = true;
 		sendError = null;
 		try {
-			if (await onAskAgent(text, comment.trim())) {
+			if (await onAskAgent(text, draft === null ? comment.trim() : typedPart(text) ?? text)) {
 				comment = '';
 				clearSelection();
 				notify('Sent to the chat');

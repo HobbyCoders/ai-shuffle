@@ -5,6 +5,7 @@
  * mounted waits until it is.
  */
 import { writable } from 'svelte/store';
+import { noteAppWritten } from './session/app-written';
 
 export interface ComposerInsert {
 	sessionId: string;
@@ -18,6 +19,7 @@ export const composerInsert = writable<ComposerInsert | null>(null);
 
 export function requestComposerInsert(sessionId: string, text: string): void {
 	if (!sessionId || !text) return;
+	noteAppWritten(text);
 	seq += 1;
 	composerInsert.set({ sessionId, text, seq });
 }

@@ -32,7 +32,7 @@ def test_only_a_row_a_person_entered_holds_the_owners_words(mock_db, source, per
 
 CARD = [
     {"question": "Where should I deploy?", "options": [{"label": "I prefer staging"}, {"label": "Production"}]},
-    {"question": "Anything else?", "options": [{"label": "No"}, {"label": "Lint"}, {"label": "Test, twice"}]},
+    {"question": "Anything else?", "options": [{"label": "No"}, {"label": "Lint"}, {"label": "Test, twice"}], "multiSelect": True},
 ]
 
 
@@ -55,6 +55,30 @@ def test_a_card_answer_counts_only_what_was_written_into_it(mock_db, answer, wor
     assert owner_words.owner_words(row) == words
     row["payload"]["question_answer_human_input"] = False  # Away answered it
     assert owner_words.owner_words(row) == ""
+
+
+@pytest.mark.parametrize("labels, several, given, picked", [
+    (["Build docs", "Build docs, publish", "publish preview"], True, "Build docs, publish preview", True),
+    (["Build docs", "Build docs, publish"], True, "Build docs, publish", True),
+    (["Lint", "Test"], True, "Test, Lint", True),
+    (["Lint", "Test"], True, "Test, Lint, and tag it", False),
+    (["Lint", "Test"], False, "Lint, Test", False),
+    (["Lint", "Test"], False, "Lint", True),
+    ([], False, "Lint", False),
+])
+def test_an_answer_is_picked_only_when_the_card_could_have_sent_it(labels, several, given, picked):
+    card = {"questions": [{"question": "Which?", "options": labels, "multiSelect": several}]}
+    assert owner_words.written_answers(card, {"Which?": given}) == ("" if picked else given)
+
+
+def test_a_waiting_message_shows_which_part_was_typed(mock_db):
+    from app.api.chat_ws_handler import _v2_queue_view
+
+    turns_db.enqueue_turn("s-view", "user", prompt="Change this: blue", person_entered=True,
+                          payload={turns_db.OWNER_WORDS_KEY: "blue"})
+    turns_db.enqueue_turn("s-view", "user", prompt="typed", person_entered=True)
+    first, second = _v2_queue_view("s-view")
+    assert first["owner_words"] == "blue" and "owner_words" not in second
 
 
 @pytest.mark.parametrize("stated, words", [("make it blue", "make it blue"), ("", ""), (None, "the whole message"), (7, "the whole message")])
