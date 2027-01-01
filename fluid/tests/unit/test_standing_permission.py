@@ -47,6 +47,7 @@ def test_lasting_leave_is_recognised(message):
     "Yes, you can merge it now.",
     "Merge it without asking this time.",
     "Can you always merge?",
+    LEAVE + " […]",  # only part of a message, such as a card answer
     "Merge it.", "", None,
 ])
 def test_anything_less_is_not(message):
@@ -97,6 +98,7 @@ async def test_a_first_message_that_gives_lasting_leave_is_worth_a_reflection():
     {"kind": "remember", "text": LEAVE, "by": "owner"},
     {"kind": "user", "text": "Yes, merge it now. Stop asking me before you merge?", "by": "owner"},
     {"kind": "user", "text": LEAVE + " x" * 400, "by": "owner"},  # too long to keep whole
+    {"kind": "user", "text": LEAVE + "\n" * 700, "by": "owner"},  # may have been cut
 ])
 def test_only_the_owners_whole_clear_message_counts(tmp_path, turn):
     store, errors = SkillStore(tmp_path), []

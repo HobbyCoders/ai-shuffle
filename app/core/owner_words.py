@@ -43,13 +43,22 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
             return ""
         typed = payload.get(turns_db.OWNER_WORDS_KEY)
         if isinstance(typed, str):
-            return typed.strip()
+            return _in_part(typed.strip(), str(turn.get("prompt") or ""))
         if "question_request_id" in payload:
             return ""  # from before the answer's words were kept on the row
         return str(turn.get("prompt") or "")
     except Exception:  # noqa: BLE001 — learning never costs a turn
         logger.warning("could not read who wrote turn %s", (turn or {}).get("id"), exc_info=True)
         return ""
+
+
+def _in_part(typed: str, message: str) -> str:
+    """``typed``, marked when the message said more than that: read alone it
+    may lack what it answers or depends on (``standing`` keeps none of those)."""
+    from fluid.codemode.standing import PART_MARK
+
+    whole = not typed or typed.split() == message.split()
+    return typed if whole else f"{typed} {PART_MARK}"
 
 
 def written_answers(question: Any, answer: Any) -> str:

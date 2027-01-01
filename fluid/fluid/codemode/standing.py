@@ -9,7 +9,8 @@ the owner's whole message, word for word, in a record of its own:
   (``reflection.owner_wrote``), and keeps all of it, so no condition is lost. A
   message too long to keep whole is not kept.
 * :func:`is_standing` must read it as lasting leave. Whatever it cannot place is
-  not, and the agent asks as before.
+  not, and the agent asks as before. Neither is part of a message, such as a
+  question-card answer: what it answers is missing.
 * It holds in the project it was said in, unless it names every project.
 * The key is a digest of text and scope. Text changed by anything that does not
   know about these records (an older worker, an edit) no longer matches, and
@@ -30,6 +31,8 @@ from typing import Any, Iterable
 KEY_PREFIX = "grant."
 MAX_CHARS = 600
 MAX_LIVE = 24
+#: The host ends the typed part of a longer message with this (app.core.owner_words).
+PART_MARK = "[…]"
 PROMPT_CHARS = 3_000
 WHEN = "When deciding whether to ask the owner first"
 HEADING = "# What the owner allowed"
@@ -97,7 +100,7 @@ def is_standing(message: Any) -> bool:
     sentences tells the agent to go ahead from now on, and nothing in it is
     somebody else's words. Errs towards no."""
     raw = str(message or "")
-    if not raw.strip() or _QUOTED.search(raw):
+    if not raw.strip() or PART_MARK in raw or _QUOTED.search(raw):
         return False
     text = " ".join(raw.replace("’", "'").lower().split())
     return not _REPORTED.search(text) and any(_gives_leave(s) for s in _sentences(text))
@@ -180,7 +183,7 @@ def apply_output(store: Any, text: str, entries: list[dict], project: str | None
 
 def _keep(store: Any, said: dict, project: str | None) -> list[str]:
     body = " ".join(str(said.get("text") or "").split())
-    if len(body) > MAX_CHARS:
+    if len(str(said.get("text") or "")) > MAX_CHARS:  # as journaled: a longer one may be cut
         raise ValueError("the message is too long to keep whole")
     if not is_standing(said.get("text")):
         raise ValueError("the message gives no clear lasting permission")

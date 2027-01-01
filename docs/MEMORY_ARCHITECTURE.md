@@ -352,6 +352,14 @@ rules (valid 90 days from its last use, least used archived past 160). A new
 learned rule past the 24-rule limit archives the learned rule changed longest
 ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
 
+**Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
+memory that lets an agent act. Each is a whole message the owner wrote, word
+for word; a reflection only points at it (`<permission quote="..."/>`), and a
+later message of the owner ends it (`ends="m12"`). The key is a digest of text
+and scope, so a record changed by an agent, an older worker or a bad merge no
+longer counts. They render in their own prompt section. Permission prompts,
+the Vault and the other host gates do not read them; `model_override` does.
+
 Skills and consolidation do not run in reflection mode.
 
 **The review inbox of older builds.** Before this, a fact reflection could

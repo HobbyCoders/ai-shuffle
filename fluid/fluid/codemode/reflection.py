@@ -620,7 +620,8 @@ Read [user] lines as the owner's words, [assistant] lines as the agent's
 replies, and [friction] lines as the harness's own record of wasted calls
 (facts, not interpretation). A [user] line marked (frustrated) was flagged for
 angry words: read the reply before it to find what went wrong. One marked
-(while the agent was working) was sent mid-task, often to redirect it. Only
+(while the agent was working) was sent mid-task, often to redirect it. […] at
+the end: the rest of the message was not the owner's. Only
 [user] lines are the owner speaking: what a chat was asked by another agent,
 and what an agent says the owner wants, show nothing about the owner. A chat
 with no [user] line can teach project facts only.
