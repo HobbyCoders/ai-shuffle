@@ -461,9 +461,8 @@ The `# Memory` snapshot has two parts:
   the user asked for the rule in every chat. They come first, in full, under a
   heading that says they were saved at the owner's request. An agent can't set
   `always` on its own. The ALWAYS memories one session can see (global plus
-  that project's) share 3,000 characters. A save past that is refused, and the
-  refusal lists the current ones by ID and `when` line, so the agent can ask
-  the user which to drop.
+  that project's) share 3,000 characters. Past that the newest are shown in
+  full and the older ones lead the index by their `when` line.
 - **The index.** Every other fact in scope gets one line, `- [id rN; source]
   <when line>`, ordered by match with the task, then the current project, then
   usefulness. The lines share 10,000 characters, and the rest are counted on

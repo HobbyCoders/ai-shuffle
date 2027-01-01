@@ -151,45 +151,28 @@ def test_snapshot_slice_prefers_recalled_facts_over_unconfirmed_harvests(tmp_pat
     assert said.id in plan["shown_ids"] and harvest.id in plan["omitted_ids"]
 
 
-def test_a_full_store_refuses_a_new_user_fact_and_keeps_every_saved_one(tmp_path, monkeypatch):
+def test_a_full_store_takes_a_new_user_fact_and_archives_the_least_used(tmp_path, monkeypatch):
     from fluid.codemode import facts
 
     monkeypatch.setattr(facts, "MAX_EXPLICIT", 2)
     store = SkillStore(tmp_path)
-    first = store.save_memory("User preference number 0", protected=True)
-    store.save_memory("User preference number 1", protected=True)
-    with pytest.raises(ValueError, match=r"^Memory is full: 2 facts .*Forget or merge one first"):
-        store.save_memory("User preference number 2", protected=True)
-    # Promoting an agent fact to a user fact also needs a free slot.
+    always = store.save_memory("User preference number 0", protected=True, always=True, when="When writing")
+    used = store.save_memory("User preference number 1", protected=True)
+    store.note_memories_recalled([used.id])
+    store.save_memory("User preference number 2", protected=True)
+    assert [m.text[-1] for m in store.archived_memories()] == ["1"]  # the new one and the always one stay
     agent = store.save_memory("The deploy host is Atlas.", durable=True)
-    with pytest.raises(ValueError, match="Memory is full"):
-        store.save_memory("The deploy host is Atlas.", protected=True)
-    doc = store._facts.snapshot()
-    kept = sorted(e["text"] for e in doc["entries"] + doc["archived"] if e.get("protected"))
-    assert kept == ["User preference number 0", "User preference number 1"]
-    assert not doc.get("losses", {}).get("explicit_dropped")
-    assert not [e for e in doc["archived"] if e.get("protected")]
-    assert agent.id in {m.id for m in store.memories()}
-    # Correcting a saved fact needs no new slot, and agent saves still work.
-    fixed = store.save_memory("User preference number 0, corrected", memory_id=first.id,
-                              protected=True, expected_revision=first.revision)
-    assert fixed.revision == first.revision + 1
+    store.save_memory("The deploy host is Atlas.", protected=True)  # a promotion takes a place too
+    assert {m.id for m in store.memories()} == {always.id, agent.id}
+    assert sorted(m.text[-1] for m in store.archived_memories()) == ["1", "2"]
+    # Nothing is lost: an archived one never expires, and saving it again brings it back.
+    monkeypatch.setattr(facts.time, "time", lambda now=facts.time.time() + 3 * 365 * 86_400: now)
     store.save_memory("Another agent fact.", durable=True)
-    # A refusal is the rule working, not a lost write.
-    assert store.memory_save_failures().get("storage") is None
-    assert store.memory_save_failures()["rejected"] == 2
-
-
-def test_forgetting_frees_a_slot_for_the_next_user_fact(tmp_path, monkeypatch):
-    from fluid.codemode import facts
-
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 1)
-    store = SkillStore(tmp_path)
-    old = store.save_memory("User preference number 0", protected=True)
-    with pytest.raises(ValueError, match="Memory is full"):
-        store.save_memory("User preference number 1", protected=True)
-    assert store.delete_memory(old.id, explicit=True, expected_revision=old.revision)
-    assert store.save_memory("User preference number 1", protected=True).protected
+    assert sorted(m.text[-1] for m in store.archived_memories() if m.protected) == ["1", "2"]
+    store.save_memory("User preference number 1", protected=True)
+    assert "User preference number 1" in {m.text for m in store.memories()}
+    assert not store._facts.snapshot().get("losses", {}).get("explicit_dropped")
+    assert store.memory_save_failures() == {} or not store.memory_save_failures().get("rejected")
 
 
 def test_merge_past_the_cap_keeps_every_user_fact(tmp_path, monkeypatch):
@@ -201,10 +184,10 @@ def test_merge_past_the_cap_keeps_every_user_fact(tmp_path, monkeypatch):
         a.save_memory(f"User fact from worker A {i}", protected=True)
         b.save_memory(f"User fact from worker B {i}", protected=True)
     a._facts.merge(b._facts.export())
+    a.save_memory("One more user fact", protected=True)
     doc = a._facts.snapshot()
-    assert sum(1 for e in doc["entries"] + doc["archived"] if e.get("protected")) == 4
-    with pytest.raises(ValueError, match="Memory is full"):
-        a.save_memory("One more user fact", protected=True)
+    assert sum(1 for e in doc["entries"] + doc["archived"] if e.get("protected")) == 5
+    assert sum(1 for e in doc["entries"] if e.get("protected")) == 2
 
 
 def test_failed_saves_are_counted_by_kind(tmp_path, monkeypatch):
@@ -321,9 +304,9 @@ def test_two_workers_keep_their_own_environment_facts_through_sync(tmp_path):
     harvest(b, B_PYTEST)
     user = a.save_memory("The user prefers tabs.", protected=True)
     sync(a, b)
-    # Both copies replicate to both workers, unchanged and not in conflict.
+    # Both copies replicate to both workers, unchanged and both live.
     for store in (a, b):
-        env = sorted((e["text"], e["revision"], bool(e.get("conflicted")))
+        env = sorted((e["text"], e["revision"], bool(e.get("retired_at")))
                      for e in raw(store) if e.get("key") == "env.pytest")
         assert env == [(A_PYTEST, 1, False), (B_PYTEST, 1, False)]
     # Each worker sees, recalls and renders only its own.
@@ -440,7 +423,7 @@ def test_snapshot_note_counts_omitted_and_archived_facts_recall_finds(tmp_path, 
     assert B_PYTEST not in section and "node_modules" not in section
 
 
-def _disputed_pair(tmp_path):
+def _edited_apart(tmp_path):
     """Workers a and b each edit the same r1 fact to r2 while apart."""
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     first = a.save_memory("Deploys go to staging.", provenance="session")
@@ -454,24 +437,25 @@ def _disputed_pair(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_learner_edits_skip_a_fact_a_sync_left_disputed(tmp_path):
-    a, b, mine = _disputed_pair(tmp_path)
+async def test_learner_edits_skip_a_fact_a_sync_changed_meanwhile(tmp_path):
+    a, b, mine = _edited_apart(tmp_path)
     synth = Synthesizer(provider=None, model="m", store=a)
     synth._memory_lines()  # lists a's r2
-    a._facts.merge(b._facts.export())  # b's edit arrives during inference
-    [entry] = [e for e in a._facts.snapshot()["entries"] if e["id"] == mine.id]
-    assert entry["revision"] == mine.revision and entry["conflicted"]
+    a._facts.merge(b._facts.export())  # b's later edit arrives during inference
     changed = await synth._apply(
         f'<memory id="{mine.id}">Deploys go to production.</memory>\n'
         f'<delete-memory id="{mine.id}"/>'
     )
-    assert changed == []
-    assert "disputed" in (synth.last_error or "")
+    assert changed == [] and synth.last_error
     [entry] = [e for e in a._facts.snapshot()["entries"] if e["id"] == mine.id]
-    # Both edits stay recorded for the owner to choose between.
-    assert entry["conflicted"] and entry["text"] == "Deploys go to prod."
-    assert set(entry["alternatives"]) == {"Deploys go to prod.", "Deploys go to canary."}
-    assert not archived_ids(a)
+    assert entry["text"] == "Deploys go to canary." and entry["revision"] == mine.revision + 1
+    b._facts.merge(a._facts.export())
+    [theirs] = [e for e in b._facts.snapshot()["entries"] if e["text"].startswith("Deploys")]
+    assert theirs["revision"] == entry["revision"]
+    # The delete did nothing: only a's own overtaken edit is archived, on both.
+    for store in (a, b):
+        [lost] = store.archived_memories()
+        assert lost.text == "Deploys go to prod." and lost.id != mine.id
 
 
 @pytest.mark.asyncio
@@ -514,8 +498,7 @@ async def test_an_expired_slot_contender_does_not_block_the_survivor(tmp_path, m
     avery = a.save_memory("The owner's name is Avery.", provenance="session", key="profile.name",
                           durable=True)
     a._facts.merge(b._facts.export())
-    assert all(m.conflicted for m in a.memories() if m.key == "profile.name")
-    # Avery was recalled lately, Blair not: Blair expires into the archive.
+    # Avery stands, and Blair is archived.
     outlive(a, {avery.id}, monkeypatch, time_mod.time)
     [survivor] = [m for m in a.memories() if m.key == "profile.name"]
     assert survivor.id == avery.id
@@ -541,41 +524,3 @@ async def test_learner_insert_without_an_id_cannot_rewrite_a_superseded_value(tm
     # Forgetting the owner's replacement cannot bring back the learner's text.
     assert store.delete_memory(blair.id, explicit=True, expected_revision=blair.revision)
     assert "Casey" not in json.dumps([m.text for m in store.memories() + store.archived_memories()])
-
-
-def test_a_settled_contention_still_shields_older_facts_from_curation(tmp_path, monkeypatch):
-    import time as time_mod
-
-    a, b, c = (SkillStore(tmp_path / n) for n in "abc")
-    yarn = c.save_memory("Use yarn for frontend installs.", provenance="session", durable=True)
-    pnpm = a.save_memory("Use pnpm for frontend installs; it replaces yarn.", provenance="session",
-                         durable=True, key="frontend.installer")
-    b.save_memory("Use bun for frontend installs.", provenance="session", key="frontend.installer")
-    a._facts.merge(b._facts.export())  # the contention flags the survivor
-    a._facts.merge(c._facts.export())  # an older matching fact arrives meanwhile
-    # The contender expires; the survivor and the older fact live on.
-    outlive(a, {pnpm.id, yarn.text}, monkeypatch, time_mod.time)
-    survivor = next(m for m in a.memories() if m.id == pnpm.id)
-    assert not survivor.conflicted  # back in prompts
-    a._facts.reconcile_supersessions()
-    assert {m.text for m in a.memories()} == {pnpm.text, yarn.text}
-    assert yarn.text not in {m.text for m in a.archived_memories()}
-
-
-@pytest.mark.asyncio
-async def test_consolidation_never_retires_a_fact_whose_contention_settled(tmp_path, monkeypatch):
-    import time as time_mod
-
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    avery = a.save_memory("The owner's name is Avery.", provenance="session", key="profile.name",
-                          durable=True)
-    b.save_memory("The owner's name is Blair.", provenance="session", key="profile.name")
-    a._facts.merge(b._facts.export())
-    # Blair expires; Avery keeps the merge's flag until the owner answers.
-    outlive(a, {avery.id}, monkeypatch, time_mod.time)
-    synth = Synthesizer(Scripted(f'<delete-memory id="{avery.id}"/>'), "m", a)
-    assert await synth.consolidate() == []
-    assert avery.id in {m.id for m in a.memories()}
-    with pytest.raises(ValueError, match="disputed"):
-        a.retire_memory(avery.id, reason="consolidation", automatic=True)
-    assert avery.id not in archived_ids(a)

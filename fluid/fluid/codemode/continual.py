@@ -2128,7 +2128,7 @@ class Synthesizer:
 
         groups: dict[tuple[str, str], list[Any]] = {}
         for m in self._store.memories():
-            if is_rule_key(m.key) and not m.protected and not (m.conflicted or m.conflict_settled):
+            if is_rule_key(m.key) and not m.protected:
                 groups.setdefault((behavior.rule_family(m.key) or "", m.scope), []).append(m)
         return {k: sorted(v, key=lambda m: m.id) for k, v in sorted(groups.items()) if len(v) >= 2}
 
@@ -2209,9 +2209,8 @@ class Synthesizer:
         now = time.time()
         # Behaviour rules are curated by the synthesis pass that sees the
         # user's words behind them (their quote check), not here.
-        # A settled conflict stays out too: this pass can archive what it lists.
         everything = [m for m in self._store.memories()
-                      if not (m.conflicted or m.conflict_settled) and not is_rule_key(m.key)
+                      if not is_rule_key(m.key)
                       and not _historical_answer(m)]
         # Grouped by scope and key/topic so a fact sits beside the facts that
         # could supersede it, and read from a rotating offset so a store too
@@ -2546,7 +2545,7 @@ class Synthesizer:
         family = family_for(self._session_model)
         project = self._project
         rules = [m for m in self._store.memories()
-                 if is_rule_key(m.key) and not (m.conflicted or m.conflict_settled)
+                 if is_rule_key(m.key)
                  and (m.scope == "global" or (project is not None and m.scope == project))]
         rules.sort(key=lambda m: -(m.updated_at or m.created_at or 0.0))
         self._rule_revisions = {}
@@ -2864,7 +2863,7 @@ class Synthesizer:
 
         same = [m for m in self._store.memories()
                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                and m.scope == scope and not (m.conflicted and not m.conflict_settled)
+                and m.scope == scope
                 and behavior.same_rule(m.text, body)]
         return max(same, key=lambda m: (bool(m.protected), *_rule_age(m))) if same else None
 

@@ -200,7 +200,7 @@ def test_undo_refuses_to_move_a_rule_onto_a_family_slot_another_rule_holds(world
     assert rule(client, kept.id)["text"] == "When reporting: lead with the blocker."
 
 
-def test_editing_a_rule_that_conflicted_on_sync_resolves_it(world, tmp_path):
+def test_of_two_workers_versions_the_newest_stands_and_can_be_edited(world, tmp_path):
     client, store = world
     text = "When reporting: lead with the result."
     key = behavior.rule_key("all", text)
@@ -210,16 +210,15 @@ def test_editing_a_rule_that_conflicted_on_sync_resolves_it(world, tmp_path):
     peer.save_memory("When reporting: lead with the blocker.", provenance="user", durable=True,
                      key=key, when="When working with the owner")
     store._facts.merge(peer._facts.export())
-    copies = [r for r in client.get(BASE).json()["rules"] if r["applies_to"] == "all"]
-    assert len(copies) == 2
-    item = copies[0]
+    (item,) = [r for r in client.get(BASE).json()["rules"] if r["applies_to"] == "all"]
+    assert item["text"] == "When reporting: lead with the blocker."
     response = client.put(f"{BASE}/rules/{item['id']}",
                           json={"text": text, "applies_to": "all", **version(item)})
     assert response.status_code == 200, response.text
     assert [r["text"] for r in client.get(BASE).json()["rules"]] == [text]
 
 
-def test_undo_refuses_a_rule_another_worker_holds_a_different_copy_of(world, tmp_path):
+def test_undo_on_the_version_that_stands_leaves_the_other_archived(world, tmp_path):
     client, store = world
     key = behavior.rule_key("all", "When reporting: lead with the result.")
     mine = store.save_memory("When reporting: lead with the result.", provenance="user",
@@ -229,11 +228,13 @@ def test_undo_refuses_a_rule_another_worker_holds_a_different_copy_of(world, tmp
     peer = SkillStore(tmp_path / "peer")
     peer.save_memory("When reporting: lead with the blocker.", provenance="user", durable=True,
                      key=key, when="When working with the owner")
+    store.save_memory("When reporting: lead with the result, and keep it short.", memory_id=mine.id,
+                      provenance="user", durable=True, key=key)
     store._facts.merge(peer._facts.export())
-    # Undo would leave both copies in the slot, so neither would reach prompts.
     response = client.post(f"{BASE}/rules/{mine.id}/undo", json=version(rule(client, mine.id)))
-    assert response.status_code == 409 and "Edit the one you want to keep" in response.json()["detail"]
-    assert rule(client, mine.id)["text"] == "When reporting: lead with the result, then the blocker."
+    assert response.status_code == 200, response.text
+    assert [r["text"] for r in client.get(BASE).json()["rules"]] == [
+        "When reporting: lead with the result, then the blocker."]
 
 
 def test_activity_reads_the_pass_log_without_error_text(world):

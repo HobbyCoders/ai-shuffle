@@ -462,11 +462,11 @@ async def test_case_only_copies_two_workers_learn_are_folded_not_disputed(tmp_pa
     learned(b, lower)
     sync(a, b)
     rules = live_rules(a)
-    assert len(rules) == 2 and not any(facts.open_conflict(m) for m in rules)
+    assert len(rules) == 2
     await synth(a, Reply()).merge_duplicate_rules()
     (left,) = live_rules(a)
     assert behavior.same_rule(left.text, upper)
-    # Genuinely different wordings holding one slot stay disputed.
+    # Of genuinely different wordings holding one slot the newer one stands.
     c = SkillStore(tmp_path / "c")
     d = SkillStore(tmp_path / "d")
     key = behavior.rule_key("all", upper)
@@ -474,73 +474,31 @@ async def test_case_only_copies_two_workers_learn_are_folded_not_disputed(tmp_pa
     d.save_memory("When reviewing: read the tests first.", provenance="user", durable=True,
                   key=key, when=OWNER_WHEN)
     sync(c, d)
-    assert all(facts.open_conflict(m) for m in live_rules(c))
+    assert [m.text for m in live_rules(c)] == [m.text for m in live_rules(d)] == ["When reviewing: read the tests first."]
+    assert upper in {m.text for m in c.archived_memories()}
 
 
 def flag_conflicted(store, *ids):
-    """Leave the stored ``conflicted`` flag a sync writes on these rules,
-    with no live contention behind it (a settled or stale dispute)."""
+    """Leave the ``conflicted`` flag an older worker's sync wrote on these rules."""
     with facts.file_transaction(store._facts.lock):
         doc = store._facts._prepare()
         for e in doc["entries"]:
             if e["id"] in ids:
-                e["conflicted"] = True
+                e.update(conflicted=True, alternatives=[e["text"], "When reviewing: skim it."])
         store._facts._write(doc)
 
 
-def test_a_rule_still_flagged_disputed_is_not_merged_into_a_paraphrase(tmp_path):
-    """A rule whose dispute the owner has not answered keeps its flag: a
-    model merge may not retire it into a differently worded rule."""
+def test_a_flag_from_an_older_worker_hides_nothing_and_ends_with_the_next_save(tmp_path):
     store = SkillStore(tmp_path)
-    flagged, other = learned(store, REVIEW[0]), learned(store, REVIEW[1])
-    flag_conflicted(store, flagged.id)
-    flagged = next(m for m in live_rules(store) if m.id == flagged.id)
-    assert not store.propose_memory_supersession(
-        flagged.id, other.id, old_revision=flagged.revision,
-        new_revision=other.revision, merged_rule=True)
-    assert {m.id for m in live_rules(store)} == {flagged.id, other.id}
-
-
-def test_a_sync_dispute_whose_contender_expired_still_blocks_merges(tmp_path):
-    """Two workers hold different wordings of one rule; the sync flags both.
-    The other wording then expires, so nothing contends any more, but the
-    owner never answered: the survivor is merged into neither a paraphrase
-    nor a copy of its own wording."""
-    c, d = SkillStore(tmp_path / "c"), SkillStore(tmp_path / "d")
-    survivor = learned(c, REVIEW[0])
-    d.save_memory("When reviewing: read the tests first.", provenance="user", durable=True,
-                  key=survivor.key, when=OWNER_WHEN)
-    sync(c, d)
-    with facts.file_transaction(c._facts.lock):
-        doc = c._facts._prepare()
-        for e in doc["entries"]:
-            if e["id"] != survivor.id and e.get("key") == survivor.key:
-                e["expires_at"] = 1.0
-        c._facts._write(doc)
-    survivor = next(m for m in c.memories() if m.id == survivor.id)
-    # Contention is gone (no open conflict) but the stored flag stays.
-    stored = next(e for e in c._facts._prepare()["entries"] if e["id"] == survivor.id)
-    assert stored.get("conflicted") and not facts.open_conflict(survivor)
-    target = learned(c, REVIEW[1])
-    survivor = next(m for m in c.memories() if m.id == survivor.id)
-    assert not c.propose_memory_supersession(
-        survivor.id, target.id, old_revision=survivor.revision,
-        new_revision=target.revision, merged_rule=True)
-    assert any(m.id == survivor.id for m in live_rules(c))
-
-
-async def test_flagged_copies_of_one_wording_wait_for_the_owner(tmp_path):
-    """Matching text is no proof a stored dispute was a false alarm (a real
-    one can settle into copies of one wording): flagged copies are never
-    folded; only the owner's answer clears the flag."""
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    upper, lower = "When reviewing: read the diff first.", "when reviewing: read the diff first."
-    learned(a, upper)
-    learned(b, lower)
-    sync(a, b)
-    flag_conflicted(a, *(m.id for m in live_rules(a)))
-    await synth(a, Reply()).merge_duplicate_rules()
-    assert len(live_rules(a)) == 2
+    rule = learned(store, REVIEW[0])
+    flag_conflicted(store, rule.id)
+    assert [m.text for m in live_rules(store)] == [REVIEW[0]]
+    store.save_memory("The build cache is warm.", provenance="session")
+    assert "When reviewing: skim it." not in store.render_memory_section()
+    store.save_memory(REVIEW[0], memory_id=rule.id, expected_revision=rule.revision, protected=True, key=rule.key)
+    [entry] = [e for e in store._facts.snapshot()["entries"] if e["id"] == rule.id]
+    assert "conflicted" not in entry and "alternatives" not in entry
+    assert "When reviewing: skim it." in [h["text"] for h in entry["history"]]
 
 
 def sync(a, b):
@@ -558,7 +516,6 @@ async def test_two_workers_that_both_merge_their_synced_copies_agree(tmp_path):
     for store in (a, b):
         rules = live_rules(store)
         assert sorted(m.text for m in rules) == sorted(FINAL)
-        assert not any(m.conflicted for m in rules)
 
 
 async def test_two_workers_that_keep_different_rules_of_a_set_lose_neither(tmp_path):
@@ -574,14 +531,14 @@ async def test_two_workers_that_keep_different_rules_of_a_set_lose_neither(tmp_p
         sync(a, b)
     for store in (a, b):
         rules = live_rules(store)
-        usable = {m.text for m in rules if not m.conflicted}
+        usable = {m.text for m in rules}
         assert usable & {REVIEW[0], REVIEW[1]}
         assert {NOTIFY[0], UNRELATED, OWNER_REVIEW} <= usable
         snapshot = store._facts.snapshot()
         kept_text = {e["text"] for e in snapshot["entries"] + snapshot["archived"]}
         assert set(REVIEW) <= kept_text
-    assert ({m.text for m in live_rules(a) if not m.conflicted}
-            == {m.text for m in live_rules(b) if not m.conflicted})
+    assert ({m.text for m in live_rules(a)}
+            == {m.text for m in live_rules(b)})
 
 
 async def test_two_workers_that_kept_each_others_rule_lose_neither(tmp_path):
@@ -617,7 +574,7 @@ async def test_an_owners_keep_on_one_worker_wins_over_a_merge_on_another(tmp_pat
     for store in (a, b):
         rules = {m.text: m for m in live_rules(store)}
         assert set(rules) == {NOTIFY[1], NOTIFY_COPY}
-        assert rules[NOTIFY_COPY].protected and not rules[NOTIFY_COPY].conflicted
+        assert rules[NOTIFY_COPY].protected
 
 
 async def test_no_merge_while_the_learner_is_off(tmp_path):

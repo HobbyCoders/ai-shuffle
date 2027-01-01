@@ -29,12 +29,11 @@ _log = logging.getLogger(__name__)
 #
 # * owner-kept (``protected``): the user asked for it or corrected a fact. No
 #   TTL, its value (text, always flag) never touched by the learner, never
-#   removed or archived by any automatic path. The one automatic write is
+#   removed by any automatic path. The one automatic write is
 #   metadata only: the when-line backfill may add a missing when-line
 #   (:meth:`FactStore.annotate`), which leaves the text, the revision and the
-#   clock as they are. At MAX_EXPLICIT user-saved facts (live and archived
-#   together) a new one is refused with a reason the agent can relay;
-#   nothing already saved is dropped to make room.
+#   clock as they are. Past MAX_EXPLICIT live ones the least used is archived,
+#   where it never expires and Recall still finds it. Never a refusal.
 # * agent-saved (Remember without ``user_requested``, accepted proposals,
 #   learner output and tool harvests): one pool. A fact earns its place by
 #   use: a delivery, a Recall or a save renews it for AGENT_TTL, and one
@@ -48,9 +47,6 @@ _log = logging.getLogger(__name__)
 # ``durable`` stays on the record because older workers still tier by it.
 MAX_EXPLICIT = 512
 MAX_AGENT_LIVE = 160
-EXPLICIT_FULL_MESSAGE = (
-    "Memory is full: {cap} facts are saved at the user's request. Forget or merge "
-    "one first; nothing was saved.")
 AGENT_TTL = 90 * 86400
 VALUE_WINDOW = 60 * 86400
 # How many of the newest agent facts the live limit spares, and for how long.
@@ -123,9 +119,8 @@ MAX_WHEN_CHARS = 140
 DERIVED_WHEN_CHARS = 100
 # ALWAYS memories (saved at the owner's request with always=true) render in
 # full every time, above the index. Those visible in one project (global plus
-# that project's) share this many characters of text; a save that would
-# exceed it is refused with the list of current ones, so the agent asks the
-# owner which to drop. The snapshot enforces the same bound on render.
+# that project's) share this many characters of text. Past it the newest render
+# in full and the older ones are listed first in the index.
 ALWAYS_CHARS = 3000
 # ``when`` and ``always`` are metadata, not the fact's value: each carries
 # its own stamp (``when_at``/``always_at``: [hybrid timestamp, store id]) and
@@ -139,6 +134,8 @@ ALWAYS_CHARS = 3000
 # ``summary`` (an act-time rule's one-line imperative, see validate_summary)
 # is a fourth, merged and passed on the same way.
 METADATA_FIELDS = ("when", "always", "triggers", "summary")
+#: Those about a memory's words; ``always`` is about the memory itself.
+WORDING_FIELDS = tuple(f for f in METADATA_FIELDS if f != "always")
 # An act-time rule's index line: ``When <when>: <summary>``, one imperative
 # line of at most MAX_SUMMARY_CHARS. A fact saved without one is listed by a
 # line derived from its text at render time (:func:`derived_summary`).
@@ -395,22 +392,10 @@ def is_superseded(entry: "dict | Any") -> bool:
                 or get("supersession_confirmed") or get("retired_reason") == "superseded"))
 
 
-def open_conflict(entry: "dict | Any") -> bool:
-    """Whether a fact is held back as conflicted: a merge flagged it and the
-    contention has not since gone (``conflict_settled``, which
-    :meth:`FactStore._settle_slot_conflicts` derives on every pass). For
-    prompts, listings, review badges and owner edits only. Anything that
-    archives, retires or grants authority reads the raw ``conflicted`` flag,
-    which stays until the owner answers, so a settled contention never lets
-    it do what an unsettled one prevented."""
-    get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
-    return bool(get("conflicted")) and not get("conflict_settled")
-
-
 def always_applies(entry: "dict | Any") -> bool:
     """An ALWAYS memory: owner-saved, flagged always, live and current."""
     get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
-    return bool(get("always") and get("protected") and not is_superseded(entry))
+    return bool(get("always") and get("protected") and not get("retired_reason") and not is_superseded(entry))
 
 
 def fingerprint(text):
@@ -504,9 +489,9 @@ def _union_rule_fences(target, other):
 
 
 def _carry_contested(winner, loser):
-    """A newer copy replacing one that recorded a dispute keeps the disputed
-    wordings fenced (and, while it is still conflicted, recorded), even if
-    the newer copy's writer never saw them. Its text and clock still win."""
+    """A newer copy replacing one that recorded competing wordings keeps them
+    fenced, even if the newer copy's writer never saw them. Its text and clock
+    still win."""
     if not _is_rule_key(winner.get("key")):
         return
     disputed, recorded = set(_contested(loser)), set(_contested(winner))
@@ -514,15 +499,351 @@ def _carry_contested(winner, loser):
     # `contested`: replaying the dispute changes nothing, so every replica
     # keeps the resolved copy exactly as written.
     unfenced = disputed - set(winner.get("fences") or [])
-    unrecorded = disputed - recorded if winner.get("conflicted") else set()
     if unfenced:
         # Every wording of the dispute, not just the missing ones: fencing
         # one must not evict another the same dispute already fenced.
         keep = sorted(recorded | disputed | {_fence_fingerprint(winner["text"], winner.get("key"))})
         held = [f for f in winner.get("fences") or [] if isinstance(f, str) and f not in keep]
         winner["fences"] = _bounded_fences(held, keep[-MAX_RULE_FENCES:])
-    if unrecorded:
-        winner["contested"] = sorted(recorded | unrecorded)[:MAX_RULE_FENCES]
+
+
+def standing_order(entry):
+    """Which of two versions of a fact stands: what the owner said before what
+    an agent saved, a live one before an archived one, a fact before tool
+    output, then the newest. The same order on every worker, so they agree
+    without asking anyone."""
+    try:
+        at = float(entry.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        at = 0.0
+    return (bool(entry.get("protected")), not entry.get("retired_at"),
+            entry.get("provenance") != "tool", at, str(entry.get("text") or ""), global_id(entry))
+
+
+#: ``retired_reason`` of a version that did not stand.
+NOT_STANDING = "newer version"
+
+
+def _clock(entry):
+    return entry.get("clock") or {entry["origin"]: entry.get("revision", 1)}
+
+
+def _join_clocks(target, a, b):
+    """Give ``target`` the joined clock of two copies, and the revision every
+    worker derives from it: an edit begun from either copy must not land on
+    the joined one unseen."""
+    one, other = _clock(a), _clock(b)
+    clock = {k: max(one.get(k, 0), other.get(k, 0)) for k in set(one) | set(other)}
+    revision = max(sum(clock.values()), a.get("revision", 1), b.get("revision", 1))
+    if revision != target.get("revision", 1):
+        _set_tips(target, _edits(target), _tips(target))  # the edit keeps the revision it was made as
+    target.update(clock=clock, revision=revision)
+
+
+#: Edits a memory remembers it came from (about 25 bytes each).
+MAX_EDITS = 32
+_EDIT = re.compile(r"[0-9a-f]{12}\.[0-9]{1,9}(?:\.~?[A-Za-z0-9_-]{1,8})?")
+#: Other memories a version names as the same one (``family``).
+MAX_FAMILY = 16
+_GLOBAL_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}:[A-Za-z0-9_.-]{1,160}")
+
+
+def _edit_id(entry, text, protected, revision, writer=""):
+    """One edit of ``entry``: what was written, on whose word, as which
+    revision and by which worker. The same words written again, or written
+    elsewhere, are another edit. An older worker does not say which worker
+    wrote it: see :func:`_last_edit`."""
+    told = hashlib.sha256(f"{global_id(entry)}:{bool(protected)}:{text}".encode()).hexdigest()[:12]
+    revision = revision if type(revision) is int and 0 <= revision < 10**9 else 1
+    return f"{told}.{revision}" + (f".{re.sub('[^A-Za-z0-9_-]', '', writer)[:8]}" if writer else "")
+
+
+def _wrote(entry, edit, text):
+    """Whether ``edit`` of ``entry`` wrote ``text``, on anyone's word."""
+    return edit.split(".")[0] in {_edit_id(entry, text, own, 0).split(".")[0] for own in (True, False)}
+
+
+def _edit_at(edit):
+    """Sorts edits by revision, the same way on every worker."""
+    return int(edit.split(".")[1]), edit
+
+
+def _edit_key(edit):
+    """What makes two edits one. Merges raise the revision of a copy an older
+    worker wrote, but not the time it was written at."""
+    told, _, writer = edit.partition(".")
+    return f"{told}.{writer.partition('.')[2]}" if ".~" in edit else edit
+
+
+def _last_edit(entry):
+    """The edit that wrote ``entry``'s text, for a copy that does not name it:
+    told apart by when it was written."""
+    at = hashlib.sha256(repr(float(entry.get("updated_at") or 0)).encode()).hexdigest()[:7]
+    return f"{_edit_id(entry, entry['text'], entry.get('protected'), entry.get('revision', 1))}.~{at}"
+
+
+def _edits(entry, *, guess=False):
+    """The edits behind ``entry``'s text, oldest first, the one that wrote it
+    last (``edits``). Kept apart from ``history``, which is bounded for undo:
+    a copy must still be known as an earlier state after many corrections.
+    ``guess`` adds, for a copy an older worker wrote, what
+    its history shows, as an agent's edits: history says neither who wrote
+    the words nor whether this is the same edit another copy holds."""
+    held = list(entry.get("edits") or [])
+    tip = _last_edit(entry)
+    known = max((_edit_at(e)[0] for e in held), default=-1)
+    past = [h for h in entry.get("history") or []
+            if h.get("text") and type(h.get("revision", 1)) is int and h.get("revision", 1) > known]
+    if held and held[-1].split(".")[0] == tip.split(".")[0] and all(h["text"] == entry["text"] for h in past):
+        return held
+    if guess:
+        held += [_edit_id(entry, h["text"], False, h.get("revision", 1)) for h in past]
+    return list(dict.fromkeys(held + [tip]))[-MAX_EDITS:]
+
+
+def _tips(entry):
+    """The edits that wrote ``entry``'s text, the one it goes by last. More
+    than one (``twins``) when workers wrote the same words apart: each is
+    forgotten, or built on, for itself."""
+    held, tip = entry.get("edits") or [""], _edits(entry)[-1]
+    if _edit_key(held[-1]) != _edit_key(tip):
+        return [tip]  # an older worker wrote since, and passed the rest on
+    return [t for t in entry.get("twins") or []
+            if t.split(".")[0] == tip.split(".")[0] and _edit_key(t) != _edit_key(tip)] + [tip]
+
+
+def _set_tips(entry, edits, tips):
+    """Record ``edits``, of which ``tips`` wrote the text, alike on every worker."""
+    def one_each(some):
+        return sorted({_edit_key(e): e for e in sorted(some, key=_edit_at)}.values(), key=_edit_at)
+    tips = one_each(tips)
+    wrote = {_edit_key(t) for t in tips}
+    entry["edits"] = [*(e for e in one_each(edits) if _edit_key(e) not in wrote), *tips][-MAX_EDITS:]
+    entry.pop("twins", None)
+    if len(tips) > 1:
+        entry["twins"] = tips[:-1][-MAX_FAMILY:]
+
+
+def _names(edits, edit):
+    """Whether ``edits`` may have ``edit``. Read off an older worker's history
+    it is only words and a revision."""
+    told = edit.split(".")
+    def writer(parts):
+        return parts[2] if len(parts) == 3 and not parts[2].startswith("~") else ""
+    return any(_edit_key(e) == _edit_key(edit) or (
+        e.split(".")[:2] == told[:2] and not (writer(told) and writer(e.split(".")))) for e in edits)
+
+
+def _has_edit(new, old, edit, *, guess=False):
+    """Whether ``new``'s text was made from ``edit``, which wrote ``old``'s.
+    An agent's never is from one of the owner's: it cannot rewrite them."""
+    if old.get("protected") and not new.get("protected"):
+        return False
+    edits = _edits(new, guess=guess)
+    return _names(edits, edit) if guess else _edit_key(edit) in map(_edit_key, edits)
+
+
+def _edited_from(new, old, *, guess=False):
+    """Whether ``new``'s text is a later edit of an edit ``old`` holds."""
+    return any(_has_edit(new, old, t, guess=guess) for t in _tips(old))
+
+
+def _builds_on(new, old):
+    """Whether what was written for ``old``'s text (its when-line, its
+    summary) is still about ``new``'s: the same text, or an edit of it. Words
+    brought back were not made from the ones they replaced (``brought_as`` is
+    the edit that did it), even ones that read the same."""
+    since = _edit_at(new["brought_as"]) if new.get("brought_as") else None
+    return any((since is None or _edit_at(t) >= since) if _has_edit(new, old, t) else new["text"] == old["text"]
+               for t in _tips(old))
+
+
+def _join_edits(target, other):
+    """Two copies with one text: it came from the edits behind either. Written
+    apart on the same authority, both edits stay: neither was made from the
+    other."""
+    tips, before = [], set()
+    for copy in (target, other):
+        ends = _tips(copy)
+        before |= set(map(_edit_key, _edits(copy))) - set(map(_edit_key, ends))
+        if bool(copy.get("protected")) == bool(target.get("protected")):
+            tips += ends
+    _set_tips(target, _edits(target) + _edits(other),
+              [t for t in tips if _edit_key(t) not in before] or _tips(target))
+    back = max((c for c in (target, other) if c.get("brought_as")), key=lambda c: _edit_at(c["brought_as"]), default=None)
+    if back is not None:
+        target.update({k: back[k] for k in ("brought_as", "brought_from") if k in back})
+
+
+def _without(entry, forgotten):
+    """``entry`` without the edits ``forgotten`` names, or None when they are
+    all that wrote it."""
+    tips = _tips(entry)
+    left = [t for t in tips if _version_id(entry, t) not in forgotten]
+    if len(left) == len(tips):
+        return entry
+    if not left:
+        return None
+    entry = dict(entry)
+    _set_tips(entry, _edits(entry), left)
+    return entry
+
+
+def _family_list(value):
+    return (isinstance(value, list) and 0 < len(value) <= MAX_FAMILY
+            and all(isinstance(v, str) and _GLOBAL_ID.fullmatch(v) for v in value))
+
+
+def _families(records):
+    """``name(global_id)``: one name for all versions of one memory, however
+    they met (``family``: edited apart, or saved apart for one slot).
+    ``records`` includes tombstones, so a forgotten version still joins the
+    ones around it."""
+    root = {}
+
+    def find(gid):
+        while root.setdefault(gid, gid) != gid:
+            gid = root[gid]
+        return gid
+
+    for e in records:
+        for other in e.get("family") or []:
+            one, two = sorted((find(global_id(e)), find(other)))
+            root[two] = one
+    return find
+
+
+def _version_id(entry, edit=None):
+    """The ID the version of ``entry`` that ``edit`` wrote (its own) gets when
+    it does not stand: the same on every worker, one per edit, and no longer
+    after many of them."""
+    edit = f"{global_id(entry)}:{_edit_key(edit or _edits(entry)[-1])}"
+    return f"{_base_id(entry['id'])}.{hashlib.sha256(edit.encode()).hexdigest()[:10]}"
+
+
+def _version_names(entry, edits=None):
+    """The global IDs of the versions that wrote ``entry``'s text, or that
+    ``edits`` wrote: the same whether it stands, or is archived under its
+    memory's ID or its own."""
+    if _PAST_ID.search(entry["id"]):
+        return [global_id(entry)]
+    return [global_id(dict(entry, id=_version_id(entry, t))) for t in edits or _tips(entry)]
+
+
+def _base_id(name):
+    return re.sub(r"(?:\.[0-9a-f]{10})+$", "", name)
+
+
+def listed_archive(doc):
+    """The archive as Recall and the Memory page show it: no past version the
+    owner brought back (what it became is listed), or that says nothing its
+    memory, or another past version of it, does not."""
+    named = _families(doc["entries"] + doc["archived"] + doc["tombstones"])
+    shown = {(named(global_id(e)), e["text"], when) for e in doc["entries"] for when in (written_when(e), None)}
+    listed = []
+    # Of records that say the same, every worker shows the same one.
+    for e in sorted(doc["archived"], key=lambda e: (written_when(e) is None, not e.get("protected"), global_id(e))):
+        if e.get("retired_reason") == NOT_STANDING:
+            if e.get("brought_back") and _edit_key(e["brought_back"]) == _edit_key(_edits(e)[-1]):
+                continue  # unless an older worker wrote something else there since
+            says = (named(global_id(e)), e["text"])
+            if (*says, written_when(e)) in shown:
+                continue
+            shown |= {(*says, written_when(e)), (*says, None)}
+        listed.append(e)
+    ids = {e["id"] for e in listed}
+    return [e for e in doc["archived"] if e["id"] in ids]
+
+
+_PAST_ID = re.compile(r"\.[0-9a-f]{10}$")
+
+
+def _past_version(entry):
+    """Whether ``entry`` is the archived record of a version that did not stand."""
+    return entry.get("retired_reason") == NOT_STANDING and bool(entry.get("retired_at"))
+
+
+#: Version IDs one deletion record names (13 bytes each).
+MAX_VERSIONS = 256
+
+
+def _gone_versions(record, field="versions"):
+    """The endings of the version IDs a deletion record (or, when its memory
+    is forgotten, a past version) takes with it."""
+    held = record.get(field)
+    return [v for v in held if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{10}", v)] if isinstance(held, list) else []
+
+
+def _outdated(tombstones, records):
+    """The version IDs of edits that are old news under their memory's own
+    ID: archived as a past version, or corrected into one that is, or into
+    one that was forgotten."""
+    out = {f"{_base_id(t['id'])}.{v}" for t in tombstones for v in _gone_versions(t, "before")}
+    for e in records:
+        if _PAST_ID.search(str(e.get("id"))):
+            out |= {e["id"], *(f"{_base_id(e['id'])}.{v}" for v in _gone_versions(e))}
+    return out
+
+
+def _not_standing(entry, edit):
+    """``edit``, which wrote ``entry``'s text and lost to another of the same
+    memory, as a record of its own in the archive: Recall and the Memory page
+    find it, and nothing brings it back but a save."""
+    past = {k: v for k, v in entry.items() if k not in (
+        "contested", "alternatives", "conflicted", "conflict_settled", "superseded_by",
+        "supersession_confirmed", "always", "always_at", "edits", "twins", "brought_back",
+        "brought_as")}
+    at = float(entry.get("updated_at") or _created(entry) or 0) or 1.0
+    past.update(id=_version_id(entry, edit), family=[global_id(entry)], clock={entry["origin"]: 1}, revision=1,
+                # Its own edits start here: what came before is only for undo.
+                history=[dict(h, revision=0) for h in entry.get("history") or []],
+                retired_at=at, retired_reason=NOT_STANDING)
+    past["edits"] = [_edit_id(past, past["text"], past.get("protected"), 1)]
+    past["lost_as"] = past["edits"][-1]
+    # Forgetting the memory takes what this one came from as well.
+    past["versions"] = sorted({_version_id(entry, e)[-10:] for e in _edits(entry)})
+    # Forgetting this one takes its words, each time they led up to it.
+    past["wrote"] = sorted({_version_id(entry, e)[-10:] for e in _edits(entry) if _wrote(entry, e, entry["text"])})
+    return past
+
+
+def _open_conflict(entry):
+    """A disagreement an older worker found and left for an answer: its clock
+    covers both versions, so it says nothing about which one is newer. The
+    flag stays, unseen by prompts, until the versions meet."""
+    return bool(entry.get("conflicted")) and not entry.get("conflict_settled")
+
+
+def _disputes(asked, other):
+    """Whether ``other`` is a side of the conflict ``asked`` left open: an
+    edit ``asked`` was not made from, in its words or on the owner's word."""
+    return _open_conflict(asked) and not _edited_from(asked, other, guess=True) and (
+        (asked["text"] != other["text"] and other["text"] in (asked.get("alternatives") or []))
+        or bool(other.get("protected") and not asked.get("protected")))
+
+
+def _still_out(one, other):
+    """The wordings an older worker's open conflict names that neither copy
+    holds. An earlier state with the same words is not the edit it means."""
+    out = set()
+    for asked, met in ((one, other), (other, one)):
+        if _open_conflict(asked):
+            out |= {t for t in asked.get("alternatives") or [] if t != asked["text"]
+                    and not (t == met["text"] and not _edited_from(asked, met, guess=True))}
+    return out
+
+
+def _keep_version(winner, loser, now):
+    """Put a wording an older worker recorded beside ``winner`` in its history."""
+    if loser.get("text") == winner.get("text"):
+        return
+    past = {"text": loser["text"], "at": now, "revision": loser.get("revision", 1)}
+    if loser.get("when"):
+        past["when"] = loser["when"]
+    if _is_rule_key(loser.get("key")):
+        past["key"] = loser["key"]
+    held = [h for h in winner.get("history") or [] if h.get("text") != loser["text"]]
+    winner["history"] = (held + [past])[-MAX_HISTORY:]
 
 
 def canonical_key(text):
@@ -898,7 +1219,7 @@ class FactStore:
                 # settled contention), shown now. Never for a replica: a repair
                 # can bump a revision this store has not stored yet.
                 self._repair_supersession_links(doc)
-                self._settle_slot_conflicts(doc)
+                self._settle_conflicts(doc)
             return doc
         changed = self._maintain(doc) or changed
         if changed:
@@ -1022,8 +1343,7 @@ class FactStore:
                         if (old.get("protected") and target.get("protected")
                                 and replacement_evidence(dict(old, superseded_by=None), target)):
                             confirmed = True
-                        if (confirmed != bool(old.get("supersession_confirmed"))
-                                or (confirmed and old.get("conflicted"))):
+                        if confirmed != bool(old.get("supersession_confirmed")):
                             plans.append((old, old["superseded_by"], confirmed))
                         break
                     # Confirmation describes this direct edge, never every
@@ -1034,15 +1354,9 @@ class FactStore:
             for old, pointer, confirmed in plans:
                 if pointer:
                     old.update(superseded_by=pointer, supersession_confirmed=confirmed)
-                    if confirmed:
-                        old.pop("conflicted", None)
                 else:
                     old.pop("superseded_by", None)
                     old.pop("supersession_confirmed", None)
-                    # A metadata-only race is not a conflict between values.
-                    if len(set(old.get("alternatives", []) + [old["text"]])) == 1:
-                        old.pop("conflicted", None)
-                        old.pop("alternatives", None)
                     room = old.get("protected") or _is_rule_key(old.get("key")) or sum(
                         _in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE
                     if (old.get("retired_reason") == "superseded" and room
@@ -1093,29 +1407,31 @@ class FactStore:
             doc["archived"] = [e for e in doc["archived"] if id(e) not in gone]
             self._note_loss(doc, "expired_archived", [e for e in ended if e["id"] not in arrived], now)
         self._repair_supersession_links(doc)
-        self._settle_slot_conflicts(doc)
-        # Past MAX_AGENT_LIVE agent facts the least used ones (deliveries
-        # plus Recalls in the last VALUE_WINDOW, then recency) move to the
-        # archive. Nothing is dropped for room; user-saved facts are never
-        # moved (a full owner tier refuses the next save instead), and nor
-        # are behaviour rules (_in_pool). The NEW_FACT_ROOM newest facts
-        # still inside NEW_FACT_GRACE go last: in a full store every new fact
-        # has no uses yet, so ranking by use alone archived each one at the
-        # next save, before a chat could use it. The room is a fixed share,
-        # so a burst of new facts never pushes out the ones in use.
-        live = doc["entries"]
-        pool = [e for e in live if _in_pool(e)]
-        if len(pool) > MAX_AGENT_LIVE:
-            value = self._db.recent_uses(now - VALUE_WINDOW)
+        self._settle_conflicts(doc)
+        # Past MAX_AGENT_LIVE agent facts, or MAX_EXPLICIT user-saved ones, the
+        # least used (deliveries plus Recalls in the last VALUE_WINDOW, then
+        # recency) move to the archive. Nothing is dropped for room. Learned
+        # behaviour rules are bounded elsewhere (_in_pool). The NEW_FACT_ROOM
+        # newest agent facts still inside NEW_FACT_GRACE go last: in a full store
+        # every new fact has no uses yet, so ranking by use alone archived each
+        # one at the next save, before a chat could use it. The room is a fixed
+        # share, so a burst of new facts never pushes out the ones in use.
+        value = None
+        for limit, room, belongs in ((MAX_AGENT_LIVE, NEW_FACT_ROOM, _in_pool),
+                                     (MAX_EXPLICIT, 0, lambda e: bool(e.get("protected")))):
+            pool = [e for e in doc["entries"] if belongs(e)]
+            if len(pool) <= limit:
+                continue
+            value = self._db.recent_uses(now - VALUE_WINDOW) if value is None else value
             fresh = sorted((e for e in pool if _created(e) > now - NEW_FACT_GRACE),
                            key=lambda e: (_created(e), str(e.get("id"))), reverse=True)
-            new = {id(e) for e in fresh[:min(NEW_FACT_ROOM, MAX_AGENT_LIVE // 4)]}
-            ranked = sorted(pool, key=lambda e: (e.get("id") == keep, id(e) in new,
+            new = {id(e) for e in fresh[:min(room, limit // 4)]}
+            ranked = sorted(pool, key=lambda e: (e.get("id") == keep, always_applies(e), id(e) in new,
                                                  value.get(e.get("id"), 0),
                                                  usefulness(e), str(e.get("id"))))
-            gone = {id(e) for e in ranked[:len(pool) - MAX_AGENT_LIVE]}
-            doc["entries"] = [e for e in live if id(e) not in gone]
-            doc["archived"] += [e for e in live if id(e) in gone]
+            gone = {id(e) for e in ranked[:len(pool) - limit]}
+            doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
+            doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
             self._repair_supersession_links(doc)
         # Tombstones are rows kept for a year, then removed.
         doc["tombstones"] = [t for t in doc["tombstones"] if isinstance(t, dict)
@@ -1140,79 +1456,58 @@ class FactStore:
             doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
 
-    @staticmethod
-    def _slot_contenders(doc):
-        """Live facts that contend for one slot: different facts (separate
-        IDs, saved on workers offline from each other) holding one (scope,
-        key, worker) with different texts. A copy capacity trimming moved to
-        the archive still contends (every merge brings it back to compete for
-        room); a retired one does not."""
-        slots = {}
+    def _settle_conflicts(self, doc):
+        """Settle every disagreement a sync left, without the owner. One
+        version of a memory stands, and one live fact holds a key in its scope
+        (each worker's copy of an environment fact is its own slot): of those
+        that differ, the first in :func:`standing_order`. The others are
+        archived, where Recall still finds them, as versions of it (``family``).
+        They carry no link that revives them: deleting the one that stands
+        must not bring an older one back.
+
+        A copy capacity trimming moved to the archive still contends (every
+        merge brings it back to compete for room); a retired one does not."""
         now = time.time()
-        for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]:
-            # An expired copy is on its way back to the archive (see
-            # _maintain), so it does not contend for its old slot.
-            expired = not e.get("protected") and e.get("expires_at", now + 1) <= now
-            if e.get("key") and not e.get("superseded_by") and not expired:
-                # Each worker's copy of an environment fact is its own slot.
-                slots.setdefault((e.get("scope", "global"), e["key"], e.get("worker") or ""), []).append(e)
+        named = _families(doc["entries"] + doc["archived"] + doc["tombstones"])
+        # An expired copy is on its way back to the archive (see _maintain),
+        # so it does not contend for its old slot.
+        live = [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
+                if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+
+        def places(e):
+            family = [("family", named(global_id(e)))]
+            return family + ([("key", e.get("scope", "global"), e["key"], e.get("worker") or "")]
+                             if e.get("key") else [])
 
         def wording(e):
             # Two copies of one behaviour rule that differ only in spacing,
             # letter case or a closing full stop (behavior.same_rule, what
             # the rule key already treats as one rule) are the same rule,
             # not a dispute: the learner's copy fold archives one of them.
-            if _is_rule_key(e["key"]):
+            if _is_rule_key(e.get("key")):
                 from fluid.codemode.behavior import rule_identity
                 return rule_identity(e["text"]) or e["text"]
             return e["text"]
 
-        return [e for group in slots.values() if len({wording(e) for e in group}) > 1 for e in group]
-
-    @classmethod
-    def _disputed(cls, doc, entry, scope=None, key=None):
-        """Whether a sync left ``entry``, or the (scope, key, worker) slot it
-        holds or would hold, in a dispute only the owner settles: copies of
-        one record with different values (``alternatives``, a rule's
-        ``contested`` wordings), or different records that still contend for
-        one slot (:meth:`_slot_contenders`, so an expired, superseded or
-        retired copy, or another worker's slot, does not count; a stale
-        ``conflicted`` flag alone is not a dispute). A merge keeps the higher
-        revision, so a revision check alone does not see the dispute;
-        automatic curation refuses on this instead."""
-        if entry is not None and (entry.get("alternatives") or _contested(entry)):
-            return True
-        contenders = cls._slot_contenders(doc)
-        if entry is not None and any(e is entry for e in contenders):
-            return True
-        slot = key or (entry or {}).get("key")
-        if not slot:
-            return False
-        where = scope or (entry or {}).get("scope", "global")
-        worker = (entry or {}).get("worker") or ""
-        return any(e is not entry and e.get("key") == slot and e.get("scope", "global") == where
-                   and (e.get("worker") or "") == worker for e in contenders)
-
-    @classmethod
-    def _settle_slot_conflicts(cls, doc):
-        """Mark a merge's slot-contention flag settled once the contention is
-        gone (a candidate was forgotten, retired, superseded or expired), so
-        the survivor returns to prompts (:func:`open_conflict`). The flag
-        itself stays until the owner answers: curation and archival keep
-        treating the fact as conflicted, exactly as before settling existed.
-        A conflict between copies of one record (its ``alternatives``, or a
-        rule's ``contested`` wordings) is not slot contention and never
-        settles, and neither does a flag on a fact with no key (it holds no
-        slot, so its flag cannot be slot contention). Derived on every pass,
-        so a replicated marker is recomputed. Contention is flagged only by a
-        merge (see :meth:`merge`)."""
-        contended = {id(e) for e in cls._slot_contenders(doc)}
-        for e in doc["entries"] + doc["archived"]:
-            if (e.get("conflicted") and e.get("key") and id(e) not in contended
-                    and not e.get("alternatives") and not _contested(e)):
-                e["conflict_settled"] = True
-            else:
-                e.pop("conflict_settled", None)
+        held = {}
+        for e in live:
+            for place in places(e):
+                held.setdefault(place, []).append(e)
+        disputed = {place for place, group in held.items()
+                    if len(group) > 1 and (place[0] == "family" or len({wording(e) for e in group}) > 1)}
+        if not disputed:
+            return
+        stands = {}
+        for e in sorted(live, key=standing_order, reverse=True):
+            mine = [place for place in places(e) if place in disputed]
+            first = next((stands[place] for place in mine if place in stands), None)
+            if first is None:
+                stands.update(dict.fromkeys(mine, e))
+                continue
+            _union_rule_fences(first, e)
+            if named(global_id(first)) != named(global_id(e)):
+                e["family"] = sorted({*(e.get("family") or []), global_id(first)})[-MAX_FAMILY:]
+            self._retire_entry(doc, e, NOT_STANDING)
 
     @staticmethod
     def _note_loss(doc, kind, gone, now):
@@ -1297,8 +1592,20 @@ class FactStore:
         """Facts that apply on this worker (see :func:`visible_on`). A read:
         no lock file, no maintenance write (expiry is projected)."""
         doc = self.snapshot(read_only=True)
-        return [self._entry(e) for e in doc["archived" if archived else "entries"]
+        return [self._entry(e) for e in (listed_archive(doc) if archived else doc["entries"])
                 if visible_on(e, doc["store_id"])]
+
+    @staticmethod
+    def _stands_for(doc, past):
+        """The live version of the memory ``past`` is an archived version of,
+        and whether it has none at all. One of another kind (a behaviour rule,
+        an answer about two memories) is not it: saving an ordinary memory
+        never writes one of those."""
+        def kind(e):
+            return (_is_rule_key(e.get("key")), str(e.get("key") or "").startswith("memory.coexist."))
+        named = _families(doc["entries"] + doc["archived"] + doc["tombstones"])
+        live = [e for e in doc["entries"] if named(global_id(e)) == named(global_id(past))]
+        return next((e for e in live if kind(e) == kind(past) and visible_on(e, doc["store_id"])), None), not live
 
     def save(self, text, memory_id=None, scope=None, provenance=None, *, protected=False,
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
@@ -1309,9 +1616,8 @@ class FactStore:
 
         ``automatic`` marks background learning (the learner, consolidation).
         Checked under the store lock, it may rewrite a fact only by
-        ``memory_id`` at ``expected_revision``, never one a sync left
-        disputed (:meth:`_disputed`); a save without an ID may repeat a value
-        already held but never replaces one.
+        ``memory_id`` at ``expected_revision``; a save without an ID may
+        repeat a value already held but never replaces one.
 
         ``protected`` is the explicit tier (the user asked). ``durable=True``
         is an agent's own save. Neither (the learner, harvests) keeps a
@@ -1332,8 +1638,7 @@ class FactStore:
         keeps the existing one unless a new one is given, and
         ``require_when`` (the Remember tool) refuses a new fact without one.
         ``always`` (None keeps the current flag) marks an ALWAYS memory; only
-        a protected save may set it, and the in-scope ALWAYS_CHARS budget
-        refuses one that would overflow it (:meth:`_check_always_budget`).
+        a protected save may set it.
         ``triggers`` (None keeps the current ones; ``{}`` clears them) are
         explicit just-in-time triggers (:func:`validate_triggers`).
         ``summary`` (None keeps the current one; ``""`` clears it) is an
@@ -1381,6 +1686,31 @@ class FactStore:
             if automatic and memory_id and expected_revision is None:
                 raise ValueError("Background learning rewrites a fact only at the revision "
                                  "it was shown; nothing was saved")
+            replaced_versions, past, family = [], None, None
+            if old is not None and _past_version(old):
+                if old.get("protected") and not protected:
+                    raise ValueError("This older version was saved at the user's request; an agent cannot "
+                                     "rewrite it or bring it back unless the user asked for that")
+                # A past version is a record of one edit and stays one. Bringing
+                # it back is a new edit, with its words, scope and slot and what
+                # was written for them, of the memory that stands (which is
+                # archived in its turn), or a new memory.
+                stands, alone = self._stands_for(doc, old)
+                if expected_revision is None and (old.get("protected") or protected):
+                    raise ValueError("Recall the existing fact and supply its revision before "
+                                     f"correcting it ([{old['id']} r{old.get('revision', 1)}])")
+                if expected_revision is not None and old.get("revision", 1) != expected_revision:
+                    raise ValueError("Memory changed since it was read; recall it before retrying")
+                past, family, as_listed = old, [global_id(old)] if alone else None, when is None
+                when = when if when is not None else written_when(old) or ""
+                summary = summary if summary is not None else old.get("summary") or ""
+                triggers = triggers if triggers is not None else old.get("triggers") or {}
+                scope = scope if scope is not None else old.get("scope", "global")
+                key = key or old.get("key")
+                old, memory_id, expected_revision = stands, None, None
+                if stands is not None:
+                    replaced_versions = [_not_standing(stands, t) for t in _tips(stands)]
+                    memory_id, expected_revision = stands["id"], stands.get("revision", 1)
             addressed = bool(memory_id)
             if not memory_id and key and expected_revision is not None:
                 # Restrict corrections to the authenticated project's/global
@@ -1389,7 +1719,8 @@ class FactStore:
                 # exists, rather than guessing a correction's target scope.
                 scopes = {scope} if scope is not None else {"global", correction_project}
                 scopes.discard(None)
-                candidates = [e for e in all_entries if e.get("key") == key
+                # A past version is corrected only by its ID, above.
+                candidates = [e for e in all_entries if e.get("key") == key and not _past_version(e)
                               and e.get("scope", "global") in scopes and visible_on(e, local)]
                 # A slot's confirmed predecessors keep their key in the
                 # archive; the current value is the one to correct.
@@ -1424,7 +1755,7 @@ class FactStore:
             # Only an answer that stays in its control namespace may ignore a
             # text fence. Rekeying it to an ordinary rule restores that fence.
             pair_answer = str(key or (old or {}).get("key") or "").startswith("memory.coexist.")
-            fence = _fence_fingerprint(text, key)
+            fence = _fence_fingerprint(text, key or (old or {}).get("key"))
             # The frozen pre-SQLite barrier still fences what was forgotten
             # before tombstone rows were kept for a year.
             suppressed = not pair_answer and barrier_contains(doc.get("forgotten", ""), "text:" + fence)
@@ -1434,24 +1765,50 @@ class FactStore:
             # cover each wording it did hold; the key fence would block an
             # unrelated rule.
             slot_fenced = bool(key) and not _is_rule_key(key)
+            # Correcting a memory that is here claims nothing that was
+            # forgotten: a worker that had not seen it forgot another one of
+            # its slot, or its own words in another spelling. An archived one
+            # only the owner brings back past that.
+            here = [e for e in (past, old) if e is not None and (protected or not e.get("retired_at"))
+                    and (scope or "global") == e.get("scope", "global")]
+            same_words = any(_fence_fingerprint(e["text"], e.get("key")) == fence for e in here)
+            if same_words:
+                suppressed = False
+            if any(key == e.get("key") for e in here):
+                slot_fenced = False
             if slot_fenced:
-                suppressed = suppressed or barrier_contains(doc.get("forgotten", ""), "key:" + (scope or "global") + ":" + key)
+                suppressed = suppressed or barrier_contains(doc.get("forgotten", ""),
+                                                            "key:" + (scope or "global") + ":" + key)
             if suppressed and not (protected and restore):
                 raise ValueError("This fact matches a deletion barrier; an explicit restore request is required")
             for t in doc["tombstones"]:
-                text_match = (not pair_answer and not str(t.get("key") or "").startswith("memory.coexist.")
+                text_match = (not pair_answer and not same_words and not str(t.get("key") or "").startswith("memory.coexist.")
                               and fence in t.get("fingerprints", []))
                 if text_match or (slot_fenced and t.get("key") == key and t.get("scope") == (scope or "global")):
                     if not (protected and restore):
                         raise ValueError("This fact was forgotten; an explicit restore request is required")
-            if old is None:
+            if past is not None and key:
+                # The slot it comes back to may be another memory's by now:
+                # the newer value takes it, but never a rule's or, for an
+                # agent, the owner's.
+                holder = next((e for e in doc["entries"] if e is not old and e.get("key") == key
+                               and e.get("scope", "global") == (scope or "global") and visible_on(e, local)), None)
+                if holder is not None and _is_rule_key(key):
+                    raise ValueError(f"another rule already holds {key}; edit or delete that one instead")
+                if holder is not None and automatic:
+                    raise ValueError(f"[{holder['id']}] already holds another value; background learning "
+                                     "replaces it only by its listed ID; nothing was saved")
+                if holder is not None and holder.get("protected") and not protected:
+                    raise ValueError(f"{key} is held by [{holder['id']}], saved at the user's request; an agent "
+                                     "cannot replace it unless the user asked for the change")
+            if old is None and past is None:
                 # Another worker's environment fact is never this save's
                 # target. A per-worker save matches this worker's copy, or a
                 # fact the user saved under that key, which it may not rewrite.
-                old = next((e for e in all_entries if e.get("scope", "global") == (scope or "global")
+                matches = [e for e in all_entries if e.get("scope", "global") == (scope or "global")
                             and ((e.get("worker") == local or (e.get("protected") and not e.get("worker")))
                                  if per_worker else visible_on(e, local))
-                            and ((key and e.get("key") == key) or (
+                            and ((key and e.get("key") == key and e.get("retired_reason") != NOT_STANDING) or (
                                 not str(key or "").startswith("memory.coexist.")
                                 and not str(e.get("key") or "").startswith("memory.coexist.")
                                 # A behaviour rule matches only by its key: the
@@ -1459,7 +1816,26 @@ class FactStore:
                                 # rule, and an ordinary fact with that text is
                                 # never turned into a rule (or back).
                                 and not (_is_rule_key(key) or _is_rule_key(e.get("key")))
-                                and fingerprint(e["text"]) == fp))), None)
+                                and fingerprint(e["text"]) == fp))]
+                old = next((e for e in matches if e.get("retired_reason") != NOT_STANDING), None)
+                if old is None and matches:
+                    # Its words are an older version of a memory: only a save
+                    # that names it puts it in the place of the one that stands.
+                    stands, _ = self._stands_for(doc, matches[0])
+                    if stands is not None:
+                        raise ValueError(
+                            f"[{matches[0]['id']} r{matches[0].get('revision', 1)}] says this, an older version of "
+                            f"[{stands['id']} r{stands.get('revision', 1)}]; pass its memory_id and expected_revision "
+                            "to bring it back")
+                    entry = self.save(
+                        text, matches[0]["id"], scope, provenance, protected=protected, durable=durable, key=key,
+                        expected_revision=matches[0].get("revision", 1), source_session=source_session,
+                        restore=restore, per_worker=per_worker, correction_project=correction_project,
+                        replaces=replaces, receipt=receipt, when=when, always=always, require_when=require_when,
+                        automatic=automatic, triggers=triggers, summary=summary, check=check, _document=doc)
+                    if _document is None:
+                        self._write(doc)
+                    return entry
             if check is not None:
                 # The fact as it will be saved, once the target is resolved and
                 # before any write: a correction keeps its when-line unless it
@@ -1498,7 +1874,7 @@ class FactStore:
             else:
                 targets = []
             if old and old.get("protected") and not protected:
-                if (durable and not old.get("conflicted") and old["text"] == text
+                if (durable and old["text"] == text
                         and not self._metadata_differs(old, when, always, triggers, summary)):
                     if targets:
                         self._supersede(doc, old, targets)
@@ -1511,12 +1887,6 @@ class FactStore:
                     raise ValueError("This fact was saved at the user's request; an agent cannot "
                                      "rewrite it unless the user asked for the change")
                 raise ValueError("Background learning cannot rewrite an explicitly saved fact")
-            if automatic and self._disputed(doc, old, scope, key):
-                # A merge records both sides of a sync conflict and keeps the
-                # higher revision, so the revision this pass listed may still
-                # match: only the owner's answer settles which value holds.
-                raise ValueError("Memory is disputed between workers until the owner resolves it; "
-                                 "nothing was saved")
             reusable_archive = archived_old and not old.get("superseded_by")
             if (automatic and old is not None and not addressed and not reusable_archive
                     and (old["text"] != text or rekey)):
@@ -1534,6 +1904,13 @@ class FactStore:
             # resolved above; an unkeyed new save has no slot to compare.
             if expected_revision is not None and old and old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before retrying")
+            if automatic and not addressed and key:
+                # Nor does repeating one value take the slot of another.
+                holder = next((e for e in doc["entries"] if e is not old and e.get("key") == key and e["text"] != text
+                               and e.get("scope", "global") == (scope or "global") and visible_on(e, local)), None)
+                if holder is not None:
+                    raise ValueError(f"[{holder['id']}] already holds another value; background learning "
+                                     "replaces it only by its listed ID; nothing was saved")
             # An owner correction of either endpoint resolves the displayed pair.
             resolves = bool(old and memory_id and protected and expected_revision is not None
                             and (old.get("superseded_by") or any(
@@ -1549,7 +1926,7 @@ class FactStore:
             # worker-tagged fact, even when its text/metadata did not change.
             same_authority = not old or not protected or (
                 not old.get("worker") and (not provenance or old.get("provenance") == provenance))
-            if (old and not rekey and not archived_old and not resolves and not old.get("conflicted") and old["text"] == text
+            if (old and past is None and not rekey and not archived_old and not resolves and old["text"] == text
                     and not targets and self._metadata_differs(old, when, always, triggers, summary)
                     and same_authority and old.get("protected", False) == protected
                     and (protected or bool(old.get("durable")) == is_durable)):
@@ -1563,7 +1940,7 @@ class FactStore:
                 if _document is None:
                     self._write(doc)
                 return self._entry(old)
-            if (old and not rekey and not resolves and not old.get("conflicted") and old["text"] == text
+            if (old and past is None and not rekey and not resolves and old["text"] == text
                     and same_authority and old.get("protected", False) == protected and bool(old.get("durable")) == is_durable):
                 if not (protected or durable):
                     if archived_old and not old.get("retired_at") and old.get("expires_at", now + 1) <= now:
@@ -1595,16 +1972,18 @@ class FactStore:
                 if archived_old:
                     doc["archived"] = [e for e in doc["archived"] if e is not old]
                     doc["entries"].append(old)
-                # A rule learned again is a new correction: without a fresh
-                # time the next merge would rank it by its old one and put
-                # it straight back (_bound_learned_rules).
+                # A rule learned again is a new correction, and so is a version
+                # brought back: without a fresh time either would be ranked by
+                # its old one and put straight back (_bound_learned_rules,
+                # _settle_conflicts).
                 relearned = archived_old and _is_rule_key(old.get("key")) and not old.get("protected")
-                if relearned:
-                    old["updated_at"] = now
                 if old.pop("retired_at", None) or relearned:
+                    old["updated_at"] = self._write_time(doc, now)
                     # Undoing a retirement is an edit replicas must see, or
                     # their retired copy would win the next merge.
                     old.pop("retired_reason", None)
+                    old.pop("twins", None)
+                    old["edits"] = [*_edits(old), _edit_id(old, text, protected, old.get("revision", 1) + 1, doc["store_id"])][-MAX_EDITS:]
                     clock = dict(old.get("clock") or {old["origin"]: old.get("revision", 1)})
                     clock[doc["store_id"]] = clock.get(doc["store_id"], 0) + 1
                     old.update(clock=clock, revision=old.get("revision", 1) + 1)
@@ -1624,17 +2003,30 @@ class FactStore:
                                      "folding in what still holds")
                 raise ValueError("Recall the existing fact and supply its revision before "
                                  f"correcting it ({ref}; {fix})")
-            if protected and not (old and old.get("protected")):
-                # A new user-saved fact (or one promoted from agent-saved)
-                # needs a free slot. Corrections of a user-saved fact do not.
-                if sum(1 for e in all_entries if e.get("protected")) >= MAX_EXPLICIT:
-                    raise ValueError(EXPLICIT_FULL_MESSAGE.format(cap=MAX_EXPLICIT))
             entry = dict(old) if old else {
                 "id": f"m{doc['next_id']}", "origin": doc["store_id"],
                 "created_at": now, "revision": 0, "uses": 0,
             }
             if not old:
                 doc["next_id"] += 1
+                if family:
+                    entry["family"] = family
+            for other in entry.pop("alternatives", None) or []:
+                # This save answers what an older worker left open.
+                if isinstance(other, str) and other:
+                    _keep_version(entry, {"text": other, "key": entry.get("key")}, now)
+            entry.pop("conflicted", None)
+            entry.pop("conflict_settled", None)
+            entry.pop("twins", None)
+            used = _outdated(doc["tombstones"], doc["archived"]) | {t["id"] for t in doc["tombstones"]} | {
+                f"{_base_id(t['id'])}.{v}" for t in doc["tombstones"] for v in _gone_versions(t)}
+            while _version_id(entry, _edit_id(entry, text, protected, entry["revision"] + 1, doc["store_id"])) in used:
+                entry["revision"] += 1  # the same words, said here before: another edit
+            edits = [*(_edits(old) if old else ()), _edit_id(entry, text, protected, entry["revision"] + 1, doc["store_id"])]
+            if past is not None:
+                entry.update(brought_as=edits[-1], brought_from=_version_names(past)[-1])
+            # A past version that had no slot takes none from the one it replaces.
+            key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
             if old and (old["text"] != text or rekey):
                 previous = {"text": old["text"], "at": now, "revision": old.get("revision", 1)}
@@ -1647,46 +2039,23 @@ class FactStore:
                     previous["key"] = old["key"]
                 history.append(previous)
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
-            slot = key or entry.get("key")
-            # Competing wordings a conflict-resolving save discards: they stay
-            # fenced with the survivor ahead of older history, so deleting it
-            # later stops them coming back. Each keeps the family that held it
-            # (recorded at merge), not this copy's family.
-            reserve = _contested(old) if old and old.get("conflicted") and _is_rule_key(old.get("key")) else []
-            if old and old.get("conflicted") and protected and slot:
-                aliases = [e for e in all_entries if e["id"] != old["id"] and e.get("key") == slot
-                           and e.get("scope", "global") == entry.get("scope", "global")]
-                if _is_rule_key(slot):
-                    discarded = [f for alias in aliases for f in _wording_fences(alias)]
-                    entry["fences"] = list(dict.fromkeys(discarded + list(entry.get("fences") or [])))
-                    for alias in aliases:
-                        reserve += _contested(alias) + [_fence_fingerprint(alias["text"], alias.get("key"))]
-                for alias in aliases:
-                    for actor, counter in (alias.get("clock") or {alias["origin"]: alias.get("revision", 1)}).items():
-                        clock[actor] = max(clock.get(actor, 0), counter)
-                    # An id-only tombstone: a replica cannot bring the losing
-                    # copy back, and its text and slot are not fenced.
-                    doc["tombstones"].append({
-                        "id": alias["id"], "origin": alias.get("origin", doc["store_id"]),
-                        "revision": alias.get("revision", 1) + 1, "key": None,
-                        "scope": alias.get("scope", "global"), "deleted_at": now, "fingerprints": [],
-                        "source_session": None})
-                alias_ids = {e["id"] for e in aliases}
-                doc["entries"] = [e for e in doc["entries"] if e["id"] not in alias_ids]
-                doc["archived"] = [e for e in doc["archived"] if e["id"] not in alias_ids]
+            # Wordings that lost to this one in a sync stay fenced ahead of
+            # older history, so deleting it later stops them coming back. Each
+            # keeps the family that held it (recorded at merge).
+            reserve = _contested(old) if old and _is_rule_key(old.get("key")) else []
             clock[doc["store_id"]] = clock.get(doc["store_id"], 0) + 1
             if len(clock) > 64:
                 raise ValueError("Memory has too many concurrent writers; no correction was saved")
-            entry.update(clock=clock, alternatives=[], text=text,
+            entry.update(clock=clock, text=text, edits=edits[-MAX_EDITS:],
                          updated_at=self._write_time(doc, now), revision=entry["revision"] + 1,
                          scope=scope or entry.get("scope", "global"),
                          provenance=provenance or entry.get("provenance", "session"),
-                         protected=protected, conflicted=False, key=key or entry.get("key"),
+                         protected=protected, key=key,
                          history=history[-MAX_HISTORY:], source_session=source_session or entry.get("source_session"),
-                         **_rule_fences(entry, key or entry.get("key"), text, history, reserve),
+                         **_rule_fences(entry, key, text, history, reserve),
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
-            entry.pop("contested", None)  # the conflict is resolved; its wordings are fenced
+            entry.pop("contested", None)  # fenced above
             # A rewrite is a new value: it lives again even if curation had
             # retired the old one.
             entry.pop("retired_at", None)
@@ -1698,6 +2067,14 @@ class FactStore:
                 entry["worker"] = local
             elif protected:
                 entry.pop("worker", None)  # what the user states is shared
+            if past is not None and key:
+                # Another memory says the same in this very slot: one of them
+                # stands, as with any two values of a slot.
+                same = [global_id(e) for e in doc["entries"] if e["id"] != entry["id"] and e.get("key") == key
+                        and e["text"] == text and e.get("scope", "global") == entry["scope"]
+                        and e.get("worker") == entry.get("worker")]
+                if same:
+                    entry["family"] = sorted({*(entry.get("family") or []), *same})[-MAX_FAMILY:]
             if is_durable:
                 entry.update(durable=True, saved_by="agent")
             if not protected:
@@ -1708,6 +2085,15 @@ class FactStore:
                     entry["saved_by"] = "user"
                 else:
                     entry.pop("saved_by", None)
+            if past is not None:
+                # It comes back as it is listed, stamps and all, plus what this
+                # save changes: not as the one it replaces had it.
+                for k in (k for f in WORDING_FIELDS for k in (f, f + "_at", f + "_basis")):
+                    entry.pop(k, None)
+                    if past.get(k) is not None:
+                        entry[k] = past[k]
+                if as_listed:
+                    when = None  # checked above with the line it is listed by, which this save does not change
             if when is not None and (when != entry.get("when") or entry.get("when_basis")):
                 # Supplying a line makes it explicit, even one worded like the
                 # backfill's (see written_when).
@@ -1720,14 +2106,15 @@ class FactStore:
                 _set_metadata(entry, "summary", summary, local)
             if not protected or not entry.get("always"):
                 entry.pop("always", None)  # only an owner-saved fact applies always
-            elif (not old or not old.get("always") or not old.get("protected")
-                  or old["text"] != text or old.get("scope", "global") != entry["scope"]):
-                self._check_always_budget(doc, entry, exclude={e["id"] for e in targets})
             present = any(e["id"] == entry["id"] for e in doc["entries"])
             doc["entries"] = [entry if e["id"] == entry["id"] else e for e in doc["entries"]]
             if not present:
                 doc["entries"].append(entry)
-            doc["archived"] = [e for e in doc["archived"] if e["id"] != entry["id"]]
+            if past is not None:
+                past["brought_back"] = _edits(past)[-1]  # no longer listed: see listed_archive
+            kept = {e["id"] for e in replaced_versions}
+            doc["archived"] = [e for e in doc["archived"]
+                               if e["id"] != entry["id"] and e["id"] not in kept] + replaced_versions
             if per_worker and entry.get("key"):
                 # The copy older versions shared between workers under this
                 # key goes to the archive, so it stops being shown everywhere.
@@ -1741,7 +2128,6 @@ class FactStore:
                 for previous in doc["entries"] + doc["archived"]:
                     if previous.get("superseded_by") == global_id(entry):
                         previous["supersession_confirmed"] = True
-                        previous.pop("conflicted", None)
                         self._bump_metadata(doc, previous)
             if targets:
                 self._supersede(doc, entry, targets)
@@ -1764,7 +2150,6 @@ class FactStore:
         allowed = {f.name for f in fields(MemoryEntry)}
         data = {k: v for k, v in entry.items() if k in allowed}
         data["when"] = written_when(entry)
-        data["conflicted"] = open_conflict(entry)
         return MemoryEntry(**data)
 
     @staticmethod
@@ -1785,6 +2170,7 @@ class FactStore:
         clock[doc["store_id"]] = clock.get(doc["store_id"], 0) + 1
         if len(clock) > 64:
             raise ValueError("Memory has too many concurrent writers; no supersession was saved")
+        _set_tips(entry, _edits(entry), _tips(entry))
         entry.update(clock=clock, revision=entry.get("revision", 1) + 1)
 
     def _apply_supersessions(self, doc, candidates=None):
@@ -1798,11 +2184,11 @@ class FactStore:
             e for e in doc["archived"] if e.get("superseded_by")],
                          key=lambda e: (e.get("updated_at", 0), e["id"]))
         for new in current:
-            if (not has_replacement_signal(new["text"]) or new.get("conflicted")
+            if (not has_replacement_signal(new["text"])
                     or (candidates is not None and new.get("superseded_by")) or screen_findings(new["text"])):
                 continue
             for old in list(doc["entries"]):
-                if (old.get("conflicted") or (old.get("protected") and not new.get("protected"))
+                if ((old.get("protected") and not new.get("protected"))
                         or not replacement_evidence(old, new)):
                     continue
                 old["superseded_by"] = global_id(new)
@@ -1840,6 +2226,9 @@ class FactStore:
                                  "Recall it and retry")
             if old["id"] == self_id:
                 raise ValueError("replaces cannot name the fact being saved")
+            if _past_version(old):
+                receipt["skipped"].append(f"[{old['id']}] is an older version and already archived")
+                continue
             if old.get("protected") and not protected:
                 raise ValueError(
                     f"[{old['id']}] was saved at the user's request; replace it only when the "
@@ -1870,12 +2259,8 @@ class FactStore:
         if new.get("superseded_by") in {global_id(t) for t in targets}:
             new.pop("superseded_by", None)  # the new save is current; no cycle
             new.pop("supersession_confirmed", None)
-        held = {id(e) for e in doc["entries"] + doc["archived"]}
         for old in targets:
-            if id(old) not in held:
-                continue  # folded into this save as a conflicted alias
             old.update(superseded_by=gid, supersession_confirmed=True)
-            old.pop("conflicted", None)  # the owner's answer resolves it
             self._retire_entry(doc, old, "superseded")
 
     @staticmethod
@@ -1896,15 +2281,13 @@ class FactStore:
     def _edit_metadata(self, doc, old, when, always, *, protected, expected_revision, exclude,
                        triggers=None, summary=None):
         """Apply a Remember save's new when-line/always flag to ``old`` in
-        place. An owner fact needs the revision Recall returned; the ALWAYS
-        budget is checked before anything changes. Stamps, never bumps."""
+        place. An owner fact needs the revision Recall returned. Stamps,
+        never bumps."""
         if protected and expected_revision is None:
             raise ValueError("Recall the existing fact and supply its revision before "
                              f"changing it ([{old['id']} r{old.get('revision', 1)}])")
         if expected_revision is not None and old.get("revision", 1) != expected_revision:
             raise ValueError("Memory changed since it was read; recall it before retrying")
-        if always and not bool(old.get("always")):
-            self._check_always_budget(doc, old, exclude=exclude)
         if when is not None and (when != old.get("when") or old.get("when_basis")):
             _set_metadata(old, "when", when, doc["store_id"])
         if always is not None and always != bool(old.get("always")):
@@ -1914,8 +2297,48 @@ class FactStore:
         if summary is not None and summary != (old.get("summary") or ""):
             _set_metadata(old, "summary", summary, doc["store_id"])
 
+    def _merge_written_for(self, target, local, incoming, prefer, *, builds_on):
+        """Settle two copies' metadata where one text won. A when-line, a
+        summary or triggers move only to a text that builds on theirs; whether
+        the memory applies always is the owner's choice about the memory."""
+        if builds_on:
+            self._merge_metadata(target, local, incoming, prefer)
+        elif target.get("protected"):
+            self._merge_metadata(target, local, incoming, prefer, fields=("always",))
+
+    def _merge_past_metadata(self, entries, copies):
+        """What was written for some words that are archived (their when-line,
+        say), by a worker that had not heard of it, belongs with them: with
+        that record and with any later version of it that says the same."""
+        alike = {}
+        for e in entries.values():
+            alike.setdefault(e["text"], []).append(e)
+        given = {}
+        for c in copies:
+            if c["text"] in alike:
+                given.setdefault(c["text"], []).append(c)
+        for text, same in alike.items():
+            if not any(_PAST_ID.search(e["id"]) or e.get("brought_from") for e in same):
+                continue
+            sources = [(set(_version_names(e)), e) for e in [*given.get(text, ()), *same]]
+            says = []
+            for e in same:
+                since = _edit_at(e["brought_as"]) if e.get("brought_as") else None
+                edits = [t for t in _edits(e) if since is None or _edit_at(t) >= since] or _tips(e)
+                wrote = () if e.get("brought_from") else _gone_versions(e, "wrote")
+                says.append((e, {*_version_names(e, edits), e.get("brought_from"),
+                                 *(f"{_base_id(global_id(e))}.{v}" for v in wrote)}))
+            changed = True
+            while changed:  # a version brought back from one brought back: newest stamps only move on
+                before = [[e.get(f + end) for f in WORDING_FIELDS for end in ("", "_at")] for e in same]
+                for e, versions in says:
+                    for names, source in sources:
+                        if source is not e and names & versions:
+                            self._merge_metadata(e, e, source, prefer=None, fields=WORDING_FIELDS)
+                changed = before != [[e.get(f + end) for f in WORDING_FIELDS for end in ("", "_at")] for e in same]
+
     @staticmethod
-    def _merge_metadata(target, local, incoming, prefer):
+    def _merge_metadata(target, local, incoming, prefer, fields=None):
         """Settle each METADATA_FIELDS field of one fact's two copies on the
         copy with the newer stamp, whichever side won the text clock.
 
@@ -1925,15 +2348,19 @@ class FactStore:
         new line. Equal ranks and stamps (both missing: older stores and
         replicas) keep ``prefer``'s value, the side whose clock dominates;
         with no such side the larger value wins, so every replica settles
-        the same way."""
+        the same way. An owner's copy takes nothing from an agent's, not
+        even where it says nothing: it would pass it on as the owner's."""
         def rank(entry, field):
             stamp = metadata_stamp(entry, field)
             explicit = field == "when" and stamp != _NO_STAMP and entry.get("when_basis") is None
             return (1 if explicit else 0, stamp)
 
-        for field in METADATA_FIELDS:
+        for field in fields or METADATA_FIELDS:
             a, b = rank(local, field), rank(incoming, field)
-            if a != b:
+            owners = [e for e in (local, incoming) if e.get("protected")]
+            if target.get("protected") and len(owners) == 1:
+                source = owners[0]
+            elif a != b:
                 source = local if a > b else incoming
             elif prefer is not None:
                 source = prefer
@@ -1948,39 +2375,6 @@ class FactStore:
                     target[k] = source[k]
                 else:
                     target.pop(k, None)
-
-    @staticmethod
-    def _check_always_budget(doc, entry, exclude):
-        """Refuse an ALWAYS memory that would overflow ALWAYS_CHARS.
-
-        The budget is per session view: global plus one project's facts. A
-        project fact counts against its own project; a global one against
-        the fullest project. The message lists the ALWAYS memories it shares
-        the budget with (id and when-line, never text) so the agent can ask
-        the owner which to drop.
-        """
-        local = doc["store_id"]
-        others = [e for e in doc["entries"]
-                  if always_applies(e) and e["id"] != entry["id"] and e["id"] not in exclude
-                  and visible_on(e, local)]
-        scope = entry.get("scope", "global")
-
-        def view(project):
-            return [e for e in others if e.get("scope", "global") in ("global", project)]
-        if scope == "global":
-            projects = {e.get("scope") for e in others} - {"global"}
-            shared = max((view(p) for p in projects), key=lambda v: sum(len(e["text"]) for e in v),
-                         default=view("global"))
-        else:
-            shared = view(scope)
-        total = sum(len(e["text"]) for e in shared) + len(entry["text"])
-        if total <= ALWAYS_CHARS:
-            return
-        listed = "; ".join(f"[{e['id']}] {when_line(e)}" for e in shared) or "none"
-        raise ValueError(
-            f"ALWAYS memories in this scope share {ALWAYS_CHARS} characters and this one would "
-            f"bring them to {total}; nothing was saved. Ask the owner which to drop or shorten "
-            f"(save it again with always=false), then retry. Current ALWAYS memories: {listed}")
 
     @staticmethod
     def _similar(doc, new, exclude, project):
@@ -1999,7 +2393,7 @@ class FactStore:
         local = doc["store_id"]
         hits = []
         for e in doc["entries"]:
-            if (e is new or e["id"] in exclude or e.get("superseded_by") or e.get("conflicted")
+            if (e is new or e["id"] in exclude or e.get("superseded_by")
                     or not visible_on(e, local)
                     or not (e.get("scope", "global") == scope
                             or (scope == "global" and project and e.get("scope") == project))):
@@ -2083,19 +2477,9 @@ class FactStore:
                             and old_id != new_id
                             and old.get("scope", "global") == new.get("scope", "global")
                             and old.get("worker") == new.get("worker"))
-                # A live dispute (different wordings contending, a rule's
-                # contested revisions) stops the fold, and so does a stored
-                # ``conflicted`` flag: a dispute keeps its flag until the owner
-                # answers, even after it settles into copies of one wording,
-                # and no merge may retire either side before then. (Case-only
-                # copies an older release flagged stay until the owner
-                # resolves them; a sync no longer flags them.)
-                disputed = (self._disputed(doc, old) or self._disputed(doc, new)
-                            or bool(old.get("conflicted") or new.get("conflicted")))
             else:
                 evidence = replacement_evidence(old, new, proposed=True)
-                disputed = bool(old.get("conflicted") or new.get("conflicted"))
-            if (disputed or new.get("superseded_by")
+            if (new.get("superseded_by")
                     or screen_findings(new["text"]) or not evidence):
                 return False
             old["superseded_by"] = global_id(new)
@@ -2118,6 +2502,35 @@ class FactStore:
                 self._write(doc)
             return changed
 
+    @staticmethod
+    def _tombstone(e, at, spared=None):
+        """The deletion record of ``e``: no text, only its fingerprints. With
+        ``spared`` (the fences of what still stands) ``e`` is one version
+        forgotten for itself: its own words are fenced and no others, since
+        what they replaced may be a version that was kept."""
+        fences = [_fence_fingerprint(e["text"], e.get("key"))]
+        if spared is None:
+            fences = [
+                # A rule's fences outlive its undo history.
+                *(f for f in e.get("fences") or [] if isinstance(f, str)),
+                *(_fence_fingerprint(h["text"], h.get("key") or e.get("key")) for h in e.get("history", [])),
+                *(_fence_fingerprint(t, e.get("key")) for t in e.get("alternatives") or [] if isinstance(t, str)),
+                *fences]
+        if str(e.get("key") or "").startswith("memory.coexist."):
+            fences = []
+        tombstone = {"id": e["id"], "origin": e["origin"], "revision": e.get("revision", 1) + 1,
+                     # One that did not stand held no slot to close.
+                     "key": None if e.get("retired_reason") == NOT_STANDING else e.get("key"),
+                     "scope": e.get("scope", "global"), "deleted_at": at,
+                     "fingerprints": [f for f in dict.fromkeys(fences) if f not in (spared or ())],
+                     "source_session": e.get("source_session")}
+        if e.get("family"):
+            tombstone["family"] = e["family"]
+        if e.get("superseded_by"):
+            # ID-only bridge: no forgotten text is retained here.
+            tombstone["superseded_by"] = e["superseded_by"]
+        return tombstone
+
     def forget(self, memory_id, *, explicit=False, expected_revision=None, purge=True):
         with file_transaction(self.lock):
             doc = self._prepare()
@@ -2128,25 +2541,54 @@ class FactStore:
                 return False
             if expected_revision is not None and old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before forgetting")
-            tombstone = {"id": old["id"], "origin": old.get("origin", doc["store_id"]),
-                         "revision": old.get("revision", 1) + 1, "key": old.get("key"),
-                         "scope": old.get("scope", "global"), "deleted_at": time.time(),
-                         "fingerprints": ([] if str(old.get("key") or "").startswith("memory.coexist.") else
-                                          list(dict.fromkeys(
-                                              # A rule's fences outlive its undo history.
-                                              [f for f in old.get("fences") or [] if isinstance(f, str)]
-                                              + [_fence_fingerprint(h["text"], h.get("key") or old.get("key"))
-                                                 for h in old.get("history", [])]
-                                              + [_fence_fingerprint(old["text"], old.get("key"))]))),
-                         "source_session": old.get("source_session")}
-            if old.get("superseded_by"):
-                # ID-only bridge: no forgotten text is retained here.
-                tombstone["superseded_by"] = old["superseded_by"]
-            # The tombstone row is the deletion record: kept and replicated
-            # for TOMBSTONE_RETENTION, with no count cap.
-            doc["tombstones"] = [t for t in doc["tombstones"] if t.get("id") != tombstone["id"]] + [tombstone]
+            # Forgetting the version that stands forgets the memory: the ones
+            # that did not stand go with it. Only those this worker holds: one
+            # it never saw was not what the owner forgot, and stays archived.
+            records = doc["entries"] + doc["archived"]
+            named = _families(records + doc["tombstones"])
+            versions = [e for e in records if named(global_id(e)) == named(global_id(old))]
+            stands = next((e for e in versions if not e.get("retired_at")), None)
+            standing = stands is old or (stands is None and old.get("retired_reason") != NOT_STANDING)
+            # Forgetting one that did not takes its words, each time they were
+            # written and did not stand.
+            gone = [old] + [e for e in versions if e is not old and (explicit or not e.get("protected")) and (
+                standing or (e.get("retired_reason") == NOT_STANDING and e["text"] == old["text"]))]
+            # The wording that still stands is not what was forgotten.
+            spared = {_fence_fingerprint(stands["text"], stands.get("key"))} if stands else set()
+            kept = {e["id"] for e in records if e not in gone}
+            now = time.time()
+            for e in gone:
+                # The tombstone row is the deletion record: kept and replicated
+                # for TOMBSTONE_RETENTION, with no count cap.
+                record = self._tombstone(e, now, None if standing else spared)
+                if e.get("retired_reason") == NOT_STANDING and not _PAST_ID.search(e["id"]):
+                    # A value that lost its slot keeps its own ID. What was
+                    # forgotten is the edits that wrote it: a later one, made
+                    # on a worker this one has not heard from, is not. Its
+                    # memory stays known as one of the family.
+                    record.update(id=_version_id(e), family=[global_id(e), *(e.get("family") or [])][:MAX_FAMILY])
+                if standing:
+                    # The memory itself: another worker may have archived the
+                    # edits it came from.
+                    record["versions"] = sorted({*_gone_versions(e), *(_version_id(e, t)[-10:] for t in _edits(e))})[
+                        :MAX_VERSIONS]
+                else:
+                    # Each time these words were written, replaced since or
+                    # not: another worker may still hold that edit, or have
+                    # archived it. Never one that is kept.
+                    base = _base_id(e["id"])
+                    wrote = {f"{base}.{t}" for t in _gone_versions(e, "wrote")} | {
+                        _version_id(v, t) for v in versions if v["id"] == base for t in _edits(v)
+                        if _wrote(v, t, e["text"]) and (v in gone or t not in _tips(v))}
+                    record["versions"] = sorted(t[-10:] for t in wrote - kept)[:MAX_VERSIONS]
+                    # What these words were corrected from is not forgotten,
+                    # but an early copy must not stand for want of this record.
+                    record["before"] = (_gone_versions(e) if e["id"] != base else
+                                        sorted({_version_id(e, t)[-10:] for t in _edits(e)}))[:MAX_VERSIONS]
+                doc["tombstones"] = [t for t in doc["tombstones"] if t.get("id") != record["id"]] + [record]
+            dropped = {e["id"] for e in gone}
             for bucket in ("entries", "archived"):
-                doc[bucket] = [e for e in doc[bucket] if e["id"] != memory_id]
+                doc[bucket] = [e for e in doc[bucket] if e["id"] not in dropped]
             if explicit and purge:
                 # Journal evidence older than this is purged and never shown
                 # to the learner again. Only a user Forget earns that; a
@@ -2167,11 +2609,7 @@ class FactStore:
         and a later save of the same fact can bring it back. The clock bump
         makes the retirement win over a replica's older live copy, and
         ``retired_at`` keeps a merge from moving it back into the live list.
-        A fact the user asked to keep is never retired. ``automatic`` also
-        refuses a fact a sync left disputed (:meth:`_disputed`), or one still
-        carrying a merge's ``conflicted`` flag even after the contention
-        settled: archiving one side would hide the dispute the owner has to
-        settle.
+        A fact the user asked to keep is never retired.
         """
         with file_transaction(self.lock):
             doc = self._prepare()
@@ -2180,9 +2618,6 @@ class FactStore:
                 return False
             if expected_revision is not None and old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before retiring it")
-            if automatic and (old.get("conflicted") or self._disputed(doc, old)):
-                raise ValueError("Memory is disputed between workers until the owner resolves it; "
-                                 "nothing was retired")
             self._retire_entry(doc, old, reason)
             self._maintain(doc)
             self._write(doc)
@@ -2193,6 +2628,11 @@ class FactStore:
         clock[doc["store_id"]] = clock.get(doc["store_id"], 0) + 1
         if len(clock) > 64:
             raise ValueError("Memory has too many concurrent writers; nothing was retired")
+        if reason == NOT_STANDING:
+            # An older worker that brings it back keeps this and names no
+            # edit, which tells it from a copy that never heard it lost.
+            old["lost_as"] = _edits(old)[-1]
+        _set_tips(old, _edits(old), _tips(old))
         old.update(clock=clock, revision=old.get("revision", 1) + 1,
                    retired_at=time.time(), retired_reason=str(reason)[:40])
         doc["entries"] = [e for e in doc["entries"] if e is not old]
@@ -2321,7 +2761,25 @@ class FactStore:
                 if not old or t.get("revision", 0) > old.get("revision", 0):
                     # Never retain supplied plaintext in deletion metadata.
                     tombstones[t["id"]] = {k: t.get(k) for k in ("id", "origin", "revision", "key", "scope", "deleted_at", "fingerprints", "source_session", "superseded_by")}
+                # An older worker passes a deletion on without its versions:
+                # what any copy says of them holds.
+                copies = [c for c in (old, t) if c]
+                family = {v for c in copies if _family_list(c.get("family")) for v in c["family"]}
+                if family:
+                    tombstones[t["id"]]["family"] = sorted(family)[:MAX_FAMILY]
+                for field in ("versions", "before"):
+                    named = {v for c in copies for v in _gone_versions(c, field)}
+                    if named:
+                        tombstones[t["id"]][field] = sorted(named)[:MAX_VERSIONS]
             entries = {e["id"]: e for e in doc["entries"] + doc["archived"]}
+            # A past version the owner forgot is that very edit: it does not
+            # compete either where it still stands under the memory's own ID.
+            past_gone = {t for t in tombstones if _PAST_ID.search(t)} | {
+                f"{_base_id(i)}.{v}" for i, t in tombstones.items() for v in _gone_versions(t)}
+            old_news = past_gone | _outdated(tombstones.values(), [
+                *entries.values(), *(dict(e, id=ident(e)) for e in snapshot.get("entries", []))])
+            made = set()  # past versions found here, which no worker had archived
+            copies = [dict(e) for e in entries.values() if not _PAST_ID.search(e["id"])]
             for raw in snapshot.get("entries", []):
                 entry = dict(raw, id=ident(raw))
                 entry["text"] = validate_text(entry.get("text"))
@@ -2335,6 +2793,33 @@ class FactStore:
                         isinstance(entry["superseded_by"], str)
                         and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}:[A-Za-z0-9_.-]{1,160}", entry["superseded_by"])):
                     raise ValueError("Invalid memory supersession link")
+                # Unreadable lineage is dropped, not a refusal: the history and
+                # the clock still say most of it.
+                if "family" in entry and not _family_list(entry["family"]):
+                    entry.pop("family")
+                edits = entry.get("edits")
+                if edits is not None and not (isinstance(edits, list) and len(edits) <= MAX_EDITS and all(
+                        isinstance(v, str) and _EDIT.fullmatch(v) for v in edits)):
+                    entry.pop("edits")
+                twins = entry.get("twins")
+                if twins is not None and not (isinstance(twins, list) and len(twins) <= MAX_FAMILY and all(
+                        isinstance(v, str) and _EDIT.fullmatch(v) for v in twins)):
+                    entry.pop("twins")
+                if entry.get("brought_from") is not None and not (
+                        isinstance(entry["brought_from"], str) and _GLOBAL_ID.fullmatch(entry["brought_from"])):
+                    entry.pop("brought_from")
+                for field in ("lost_as", "brought_back", "brought_as"):
+                    if entry.get(field) is not None and not (
+                            isinstance(entry[field], str) and _EDIT.fullmatch(entry[field])):
+                        entry.pop(field)
+                others = entry.get("alternatives")
+                if others is not None and not (isinstance(others, list) and len(others) <= MAX_FAMILY and all(
+                        isinstance(v, str) for v in others)):
+                    entry.pop("alternatives")
+                if entry.pop("conflict_settled", None):
+                    entry.pop("conflicted", None)
+                if not entry.get("conflicted"):
+                    entry.pop("alternatives", None)
                 if type(entry.get("supersession_confirmed", False)) is not bool:
                     raise ValueError("Invalid memory supersession confirmation")
                 if entry.get("worker") is not None and not (
@@ -2394,6 +2879,9 @@ class FactStore:
                     # An unusable stamp is the oldest one, not a refusal.
                     if field + "_at" in entry and metadata_stamp(entry, field) == _NO_STAMP:
                         entry.pop(field + "_at")
+                made.discard(entry["id"])
+                if not _PAST_ID.search(entry["id"]):
+                    copies.append(dict(entry))
                 old = entries.get(entry["id"])
                 incoming_clock = entry.get("clock") or {entry["origin"]: entry.get("revision", 1)}
                 if not isinstance(incoming_clock, dict) or len(incoming_clock) > 64 or any(type(v) is not int or v < 0 for v in incoming_clock.values()):
@@ -2406,31 +2894,68 @@ class FactStore:
                 actors = set(local_clock) | set(incoming_clock)
                 newer = all(incoming_clock.get(k, 0) >= local_clock.get(k, 0) for k in actors)
                 older = all(local_clock.get(k, 0) >= incoming_clock.get(k, 0) for k in actors)
-                if newer and not older:
+                apart = (newer and _disputes(entry, old)) or (older and _disputes(old, entry))
+
+                if not _PAST_ID.search(entry["id"]):
+                    left = [_without(e, old_news) for e in (old, entry)]
+                    if (left[0] is None) != (left[1] is None):
+                        # One says only what was corrected or forgotten since,
+                        # whatever its clock says: the other stands, and is
+                        # as new as both.
+                        current, other = (left[0], entry) if left[0] else (left[1], old)
+                        self._merge_written_for(current, old, entry, prefer=current, builds_on=_builds_on(current, other)
+                                                and _without(other, past_gone) is not None)
+                        _join_clocks(current, old, entry)
+                        entries[entry["id"]] = current
+                        continue
+
+                def met(winner, old=old, entry=entry):
+                    """The versions of an older worker's open conflict were
+                    compared: say so once, unless another is still out."""
+                    if not (_open_conflict(old) or _open_conflict(entry)):
+                        return
+                    out = _still_out(old, entry)
+                    if out:
+                        winner.update(conflicted=True, alternatives=sorted(out | {winner["text"]})[:MAX_FAMILY])
+                        return
+                    winner.pop("conflicted", None)
+                    winner.pop("alternatives", None)
+                    self._bump_metadata(doc, winner)
+
+                def archive(winner, loser):
+                    """Keep what ``winner`` was not made from."""
+                    for edit in _tips(loser) if winner["text"] != loser["text"] else ():
+                        if not _has_edit(winner, loser, edit):
+                            past = _not_standing(loser, edit)
+                            if past["id"] not in entries:
+                                entries[past["id"]] = past
+                                made.add(past["id"])
+
+                if newer and not older and not apart:
                     entries[entry["id"]] = entry
                     _carry_contested(entry, old)
                     # The newer value keeps a metadata edit only the local
                     # copy has (a backfill when-line, say).
-                    self._merge_metadata(entry, old, entry, prefer=entry)
-                elif (not newer and not older) or (newer and older and entry["text"] != old["text"]):
-                    # Metadata settles per field whatever happens to the value.
-                    self._merge_metadata(old, old, entry, prefer=None)
+                    self._merge_written_for(entry, old, entry, prefer=entry, builds_on=_builds_on(entry, old))
+                elif (not newer and not older) or apart or (newer and older and entry["text"] != old["text"]):
                     # Independent deterministic reconciliation is the same
                     # claim, not a concurrent edit to the fact's value.
                     claim = ("text", "scope", "key", "worker", "provenance", "protected", "durable", "superseded_by", "retired_reason")
                     same_claim = (all(old.get(k) == entry.get(k) for k in claim)
                                   and bool(old.get("retired_at")) == bool(entry.get("retired_at")))
-                    _union_rule_fences(old, entry)
                     if same_claim:
-                        old["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
-                        old["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
+                        self._merge_metadata(old, old, entry, prefer=None)
+                        _union_rule_fences(old, entry)
+                        _join_clocks(old, old, entry)
+                        # What decides between versions must be equal everywhere.
+                        _join_edits(old, entry)
+                        old["updated_at"] = max(float(e.get("updated_at") or 0) for e in (old, entry))
+                        met(old)
                         old["supersession_confirmed"] = bool(old.get("supersession_confirmed") or entry.get("supersession_confirmed"))
-                        old["conflicted"] = bool(old.get("conflicted") or entry.get("conflicted")) and not old["supersession_confirmed"]
-                        old["alternatives"] = sorted(set(old.get("alternatives", []) + entry.get("alternatives", [])))[:2]
                         continue
                     # A repair withdrawing unsupported metadata cannot defeat
                     # a concurrent explicit owner confirmation of the same fact.
-                    # A genuinely different text/scope/owner remains a conflict.
+                    # A genuinely different text/scope/owner is settled below.
                     value_claim = claim[:-2]
                     confirmed_copies = [e for e in (old, entry)
                                         if e.get("supersession_confirmed") and e.get("superseded_by")]
@@ -2438,11 +2963,10 @@ class FactStore:
                             and all(old.get(k) == entry.get(k) for k in value_claim)):
                         winner = dict(confirmed_copies[0])
                         _union_rule_fences(winner, old)
+                        _union_rule_fences(winner, entry)
                         self._merge_metadata(winner, old, entry, prefer=winner)
-                        winner["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
-                        winner["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
-                        winner.pop("conflicted", None)
-                        winner.pop("alternatives", None)
+                        _join_clocks(winner, old, entry)
+                        met(winner)
                         entries[entry["id"]] = winner
                         continue
                     # The owner's Keep or edit on one worker wins over an
@@ -2457,27 +2981,70 @@ class FactStore:
                     if len(kept_copies) == 1 and len(archived_copies) == 1:
                         winner = dict(kept_copies[0])
                         _union_rule_fences(winner, old)
-                        self._merge_metadata(winner, old, entry, prefer=winner)
-                        winner["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
-                        winner["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
-                        for k in ("conflicted", "alternatives", "superseded_by", "supersession_confirmed"):
+                        _union_rule_fences(winner, entry)
+                        self._merge_written_for(winner, old, entry, prefer=winner,
+                                                builds_on=_builds_on(winner, archived_copies[0]))
+                        _join_clocks(winner, old, entry)
+                        met(winner)
+                        for k in ("superseded_by", "supersession_confirmed"):
                             winner.pop(k, None)
+                        archive(winner, archived_copies[0])
                         entries[entry["id"]] = winner
                         continue
-                    old["conflicted"] = True
-                    old["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
-                    old["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
-                    old["alternatives"] = sorted(set(old.get("alternatives", []) + [old["text"], entry["text"]]))[:2]
+                    # Two edits of one fact that did not know of each other.
+                    first, second = sorted((old, entry), key=standing_order, reverse=True)
+                    if (second.get("retired_reason") == NOT_STANDING and not first.get("retired_at")
+                            and {_edit_key(t) for t in _tips(first)} <= {_edit_key(t) for t in _tips(second)}
+                            - {_edit_key(first.get("lost_as") or "")}):
+                        # One edit, which lost elsewhere since: only bringing it
+                        # back, an edit of its own, makes it stand again.
+                        first, second = second, first
+                    elif all(_has_edit(second, first, t) for t in _tips(first)) and not _edited_from(first, second):
+                        # Made from the other, every time that was written,
+                        # which changed in something else since: no clock
+                        # decides that.
+                        first, second = second, first
+                    winner = dict(first)
+                    _union_rule_fences(winner, second)
+                    if first["text"] == second["text"]:
+                        _join_edits(winner, second)
+                    kin = _builds_on(first, second)
+                    self._merge_written_for(winner, old, entry, prefer=winner, builds_on=kin)
+                    archive(first, second)
+                    _join_clocks(winner, old, entry)
+                    met(winner)
+                    entries[entry["id"]] = winner
                 else:
                     # The local copy's clock dominates or equals the replica's
                     # (a metadata-only edit leaves the clock as it is), so the
                     # value stays; a newer when-line/always stamp still lands.
-                    self._merge_metadata(old, old, entry, prefer=None if newer else old)
+                    self._merge_written_for(old, old, entry, prefer=None if newer else old,
+                                            builds_on=_builds_on(old, entry))
                     _carry_contested(old, entry)
-            for key in tombstones:
+                    if newer:  # joined apart: the same copy but for what a join derives
+                        _join_clocks(old, old, entry)
+                        old["updated_at"] = max(float(e.get("updated_at") or 0) for e in (old, entry))
+                        if entry.get("brought_back"):
+                            old["brought_back"] = entry["brought_back"]
+                        for field in ("versions", "wrote"):
+                            known = {*_gone_versions(old, field), *_gone_versions(entry, field)}
+                            if known:
+                                old[field] = sorted(known)[:MAX_VERSIONS]
+                        if old["text"] == entry["text"] and any(
+                                old.get(k) != entry.get(k) for k in ("edits", "twins")):
+                            _join_edits(old, entry)
+            # An early copy says nothing new: what it says was corrected into a
+            # version that is archived, or was forgotten, or is archived itself.
+            # It does not stand, nor is it archived for the first time.
+            entries = {i: e for i, e in entries.items() if i not in made or i not in old_news}
+            old_news = past_gone | _outdated(tombstones.values(), entries.values())
+            entries = {i: left for i, e in entries.items()
+                       if (left := e if _PAST_ID.search(i) else _without(e, old_news))}
+            for key in (*tombstones, *past_gone):
                 # Delete wins over every replay. Restoring creates a new ID;
                 # a stale worker cannot resurrect the forgotten record.
                 entries.pop(key, None)
+            self._merge_past_metadata(entries, [c for c in copies if _without(c, past_gone)])
             kept = []
             now = time.time()
             fenced = _live_fences(doc.get("fenced"), now)
@@ -2508,8 +3075,7 @@ class FactStore:
             self._repair_supersession_links(doc)
             # A copy that capacity trimming would archive still contends:
             # which value holds a slot is a conflict, not a question of room.
-            for e in self._slot_contenders(doc):
-                e["conflicted"] = True
+            # _maintain settles it.
             self._maintain(doc, arrived={e["id"] for e in kept} - held)
             # Last: expiry and a restored predecessor change which rules are live.
             self._bound_learned_rules(doc)

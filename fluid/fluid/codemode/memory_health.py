@@ -79,7 +79,6 @@ NEAR_DUPLICATE_SIMILARITY = 0.8
 NEAR_DUPLICATE_MIN_WORDS = 4
 NEAR_DUPLICATE_GROUPS = 5
 # Capacity.
-FULL_SHARE = 0.9
 # Snapshot: bounded by design, Recall finds the rest. Leaving facts out is
 # reported, not counted as needing attention (#1814); a snapshot that shows
 # nothing although facts are in scope is.
@@ -230,17 +229,15 @@ def _exact_duplicate_groups(entries: list[dict]) -> list[list[dict]]:
     neither is a duplicate of the other."""
     groups: dict[tuple, list[dict]] = {}
     for e in entries:
-        if not e.get("conflicted"):
-            groups.setdefault((e.get("scope", "global"), e["text"],
-                               e.get("key") or None, e.get("worker") or None), []).append(e)
+        groups.setdefault((e.get("scope", "global"), e["text"],
+                           e.get("key") or None, e.get("worker") or None), []).append(e)
     return [g for g in groups.values() if len(g) > 1]
 
 
 def _near_duplicate_groups(entries: list[dict]) -> list[list[str]]:
     """Clusters of different facts in one scope that share most content
     words. Reported only: whether they mean the same thing is a judgment."""
-    items = [(e["id"], e.get("scope", "global"), _words(e["text"])) for e in entries
-             if not e.get("conflicted")]
+    items = [(e["id"], e.get("scope", "global"), _words(e["text"])) for e in entries]
     items = [i for i in items if len(i[2]) >= NEAR_DUPLICATE_MIN_WORDS]
     parent = {i[0]: i[0] for i in items}
 
@@ -298,7 +295,7 @@ def repair(store, *, now: float | None = None) -> list[dict]:
     if merged:
         done.append({"kind": "duplicates", "count": len(merged), "at": now, "ids": merged})
     doc = store._facts.snapshot()
-    live = [e for e in _local(doc) if not e.get("conflicted")]
+    live = _local(doc)
     # Only a fact whose text a snapshot shows is in use without a Recall; an
     # index-only line (its when-line) is not, so an unconfirmed harvest
     # nobody recalled is archived even while the index lists it.
@@ -341,7 +338,7 @@ def check(store, *, now: float | None = None, learning_enabled: bool = True,
     previous = previous or {}
     doc = store._facts.snapshot(read_only=True)
     live = _local(doc)
-    plans = _snapshot_plans(store, [e for e in live if not e.get("conflicted")])
+    plans = _snapshot_plans(store, live)
     # The journal loss counters mean something else under each learner (the
     # continuous one read every line, reflection reads conversation only):
     # readings taken under the other one are not compared with today's. A
@@ -810,7 +807,7 @@ def _capacity_signal(store, live, archived, archive_loss=None, *, now=None) -> d
               if isinstance(t, (int, float)) and 0 <= now - t < SAVE_WINDOW]
     primary = ""
     if failed:
-        primary = "Recent memory saves failed; check available storage and the saved-fact limits."
+        primary = "Recent memory saves failed; check available storage."
         detail["refusal_event"] = f"storage:{record.get('storage', 0)}:{max(failed)}"
     if storage.get("state") == "migration_failed":
         # The import into SQLite failed: memories.json still serves every
@@ -820,15 +817,6 @@ def _capacity_signal(store, live, archived, archive_loss=None, *, now=None) -> d
             "saved facts are still used, but new ones are not saved. "
             f"({storage.get('reason')})")
         detail["refusal_event"] = "storage-migration"
-    if user_saved >= facts.MAX_EXPLICIT:
-        primary += (" " if primary else "") + (
-            f"Memory is full: {user_saved} user-saved facts; new ones are refused until one is forgotten or merged.")
-        rejected_at = float(record.get("last_rejected_at") or 0)
-        if 0 <= now - rejected_at < SAVE_WINDOW:
-            detail["refusal_event"] = f"full:{record.get('rejected', 0)}:{rejected_at}"
-    elif user_saved >= FULL_SHARE * facts.MAX_EXPLICIT:
-        primary += (" " if primary else "") + (
-            f"User-saved facts are at {user_saved} of {facts.MAX_EXPLICIT}; at the limit new ones are refused.")
     if primary:
         return _signal("capacity", True, " ".join(p for p in (primary, loss_reason) if p), alert=True, **detail)
     if detail.get("archive_loss_recent"):

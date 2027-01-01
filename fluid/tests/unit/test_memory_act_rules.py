@@ -140,7 +140,7 @@ def test_replication_merges_summary_per_field(tmp_path, monkeypatch):
     a._facts.merge(b._facts.export())
     b._facts.merge(a._facts.export())
     [left], [right] = a.memories(), b.memories()
-    assert not left.conflicted and left.summary == right.summary == "Only deploy once CI is green."
+    assert left.summary == right.summary == "Only deploy once CI is green."
     assert left.revision == right.revision == 1
 
 

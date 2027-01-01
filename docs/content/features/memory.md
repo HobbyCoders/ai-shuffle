@@ -8,7 +8,7 @@ order: 13
 
 Agents can save short facts to remember between chats, such as how you like updates written or how a project is deployed. You can read and manage all of them in **Settings → Memory**.
 
-Each memory shows who saved it (you, an agent, or learned automatically), which project it belongs to, and when it was last used. Search finds words in the memory or in its **When this applies** line. The filter switches between **Active**, **Archived**, **Needs review** and **All**.
+Each memory shows who saved it (you, an agent, or learned automatically), which project it belongs to, and when it was last used. Search finds words in the memory or in its **When this applies** line. The filter switches between **Active**, **Archived** and **All**.
 
 ## Changing a memory
 
@@ -22,8 +22,9 @@ Agents don't save where a piece of work stands, such as "continuing the fix in P
 
 - Saving a memory an agent wrote makes it yours, and it's kept until you change it.
 - A memory an agent saved that no chat has used for 90 days (it wasn't added to a chat or looked up) moves to **Archived**. Agents can still find it by searching, and archived ones are deleted a year later. Memories you saved never expire.
-- Saving an archived memory makes it active again.
-- A memory marked **Needs review** conflicts with another one, or a newer one replaced it. Saving your version settles it.
+- Saving an archived memory makes it active again. If it is an older version, the one it replaces is archived.
+- You never have to settle a disagreement. When two of your workers saved different versions while apart, one stands on all of them: what you said or saved comes before what an agent wrote, then the newest. The other version is archived, where agents can still find it.
+- A memory is never refused for lack of room. When there are too many, the least used are archived.
 
 If the memory changed somewhere else while you were editing, your text stays on screen and you can choose **Load latest** to replace it with the saved version.
 
@@ -61,4 +62,4 @@ Until the next memory update, a worker can go back to the earlier learner, which
 
 ## Deleting a memory
 
-**Delete** is permanent and removes the memory on all your workers. It also stops agents from saving that same fact again. Past chats are not erased, so anything said in them stays there.
+**Delete** is permanent and removes the memory on all your workers. Older versions of it in this worker's archive go too. It also stops agents from saving that same fact again. Past chats are not erased, so anything said in them stays there.

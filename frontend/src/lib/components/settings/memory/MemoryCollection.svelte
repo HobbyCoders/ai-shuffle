@@ -7,7 +7,7 @@
 	 * another row or page opens, and a tab close asks first.
 	 */
 	import { onDestroy, onMount } from 'svelte';
-	import { Brain, Pin, TriangleAlert } from 'lucide-svelte';
+	import { Brain, Pin } from 'lucide-svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
 	import CollectionPage from '../shell/CollectionPage.svelte';
@@ -62,7 +62,6 @@
 	const EMPTY_FILTER: Record<MemoryFilter, string> = {
 		active: 'No active memories.',
 		archived: 'No archived memories.',
-		review: 'Nothing needs review.',
 		all: 'No memories yet.'
 	};
 
@@ -130,10 +129,8 @@
 				{#each model.shown as m (m.id)}
 					<ListItem id={m.id} name={m.text} category={CATEGORY} summary={summary(m)}>
 						{#snippet lead()}
-							<span class="mark" class:warn={m.needs_review}>
-								{#if m.needs_review}
-									<TriangleAlert aria-hidden="true" /><span class="st-vh">Needs review.</span>
-								{:else if m.always}
+							<span class="mark">
+								{#if m.always}
 									<span class="glyph" title="Applies to every chat"><Pin aria-hidden="true" /></span><span class="st-vh">Applies to every chat.</span>
 								{/if}
 							</span>
@@ -219,9 +216,6 @@
 	}
 	.mem-list :global(.st-it > .lead) {
 		min-height: 20px;
-	}
-	.mark.warn {
-		color: var(--st-warning);
 	}
 	.glyph {
 		display: inline-flex;

@@ -126,7 +126,7 @@ Each item contains:
 - `source`: `user`, `tool`, `session`, or `manual`.
 - `scope`: `global` or the stored project key; `scope_label` is `All projects`,
   the resolved project name, or `Other project` (never a path or opaque key).
-- `always`, `needs_review`, `this_worker_only`, and integer `uses`.
+- `always`, `this_worker_only`, and integer `uses`.
 - `created_at`, `updated_at`, `last_recalled_at`, `expires_at`: epoch seconds,
   with missing/zero times normalized to null. Owner-saved facts have no expiry.
 

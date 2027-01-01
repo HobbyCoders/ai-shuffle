@@ -36,10 +36,11 @@ def test_sweep_does_not_announce_attention_without_a_loss(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_sweep_checks_health_and_announces_once(monkeypatch):
-    from fluid.codemode import facts
     monkeypatch.setattr(settings, "fluid_continual", True)
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 1)  # the one user-saved fact fills it
-    _owner_store_needing_attention()
+    store = _owner_store_needing_attention()
+    doc = store._facts.snapshot()
+    doc["losses"] = {"explicit_dropped": 1, "last_explicit_dropped_at": time.time()}
+    store._save_memories(doc)
     now = time.time()
     announce = fluid_memory.sweep_memories(now=now)
     assert len(announce) == 1
@@ -51,7 +52,7 @@ async def test_sweep_checks_health_and_announces_once(monkeypatch):
     emit.assert_awaited_once()
     args, kwargs = emit.await_args
     assert args == ("admin",) and kwargs["category"] == "memory_health"
-    assert kwargs["message"].startswith("Memory is full") and "Settings, Memory" in kwargs["message"]
+    assert "dropped for space" in kwargs["message"] and "Settings, Memory" in kwargs["message"]
     assert "Learning has not run" not in kwargs["message"], "only alerts are named"
     # Not due again within the hour; when due, the same stretch stays quiet.
     assert fluid_memory.sweep_memories(now=now + 60) == []

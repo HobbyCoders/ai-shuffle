@@ -7,7 +7,6 @@ maintenance that removes them) and read the loss record it writes.
 """
 import time
 
-import pytest
 from fluid.codemode import facts, memory_health
 from fluid.codemode.skills import SkillStore
 
@@ -367,29 +366,6 @@ def test_expiry_counter_does_not_invent_growth_against_legacy_overflow_sample(tm
         {"archive_loss_samples": [[now - 30, 2]]})
     assert detail["archive_dropped_in_window"] is None
     assert not detail["archive_loss_recent"] and detail["archive_loss_time_unknown"]
-
-
-def test_full_owner_capacity_precedes_loss_and_new_refusal_notifies_in_old_stretch(tmp_path, monkeypatch):
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 2)
-    store = SkillStore(tmp_path)
-    store.save_memory("First explicit owner rule", protected=True)
-    store.save_memory("Second explicit owner rule", protected=True)
-    fill(store, monkeypatch)
-    now = time.time()
-    first = memory_health.run(store, now=now)
-    memory_health.mark_notified(store, now=now)
-    monkeypatch.setattr(facts.time, "time", lambda: now + 60)
-    with pytest.raises(ValueError):
-        store.save_memory("Third explicit owner rule", protected=True)
-    second = memory_health.run(store, now=now + 60)
-    s = capacity(second)
-    assert s["reason"].startswith("Memory is full: 2 user-saved facts")
-    assert "recorded 2 permanent deletions" in s["reason"]
-    assert "nothing to change" not in s["reason"]
-    assert first["alert_since"] != second["alert_since"]
-    assert second["notify"]  # no 24h suppression behind the old loss/full alert
-    memory_health.mark_notified(store, now=now + 60)
-    assert not memory_health.run(store, now=now + 120)["notify"]
 
 
 def test_archive_cleanup_excludes_live_and_archived_owner_kept_facts(tmp_path, monkeypatch):

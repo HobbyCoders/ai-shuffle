@@ -28,7 +28,7 @@ const memory = (over: Partial<MemoryItem> = {}): MemoryItem => ({
 	id: 'm1',
 	revision: 3,
 	metadata_version: 'meta+1',
-	text: 'Shayne prefers short status updates',
+	text: 'Alex prefers short status updates',
 	when: 'when reporting progress',
 	status: 'active',
 	tier: 'user',
@@ -36,7 +36,6 @@ const memory = (over: Partial<MemoryItem> = {}): MemoryItem => ({
 	scope: 'global',
 	scope_label: 'All projects',
 	always: false,
-	needs_review: false,
 	this_worker_only: false,
 	created_at: 1_700_000_000,
 	updated_at: 1_700_000_000,
@@ -49,7 +48,7 @@ const memory = (over: Partial<MemoryItem> = {}): MemoryItem => ({
 const rows = [
 	memory(),
 	memory({ id: 'm2', text: 'Old deploy notes', when: null, status: 'archived', tier: 'agent', scope_label: 'Website' }),
-	memory({ id: 'm3', text: 'Two answers disagree here', when: 'when two facts clash', needs_review: true, tier: 'learned' })
+	memory({ id: 'm3', text: 'Two answers disagree here', when: 'when two facts clash', tier: 'learned' })
 ];
 const limits = { text_chars: 2000, when_chars: 140 };
 
@@ -79,10 +78,9 @@ afterEach(() => cleanup());
 describe('memory rules', () => {
 	const view = { filter: 'active', scope: '', query: '' } as const;
 
-	it('filters by status, review state, place and text', () => {
+	it('filters by status, place and text', () => {
 		expect(filterMemories(rows, view).map((m) => m.id)).toEqual(['m1', 'm3']);
 		expect(filterMemories(rows, { ...view, filter: 'archived' }).map((m) => m.id)).toEqual(['m2']);
-		expect(filterMemories(rows, { ...view, filter: 'review' }).map((m) => m.id)).toEqual(['m3']);
 		expect(filterMemories(rows, { ...view, filter: 'all', scope: 'Website' }).map((m) => m.id)).toEqual(['m2']);
 		expect(filterMemories(rows, { ...view, query: 'PROGRESS' }).map((m) => m.id)).toEqual(['m1']);
 	});
@@ -182,6 +180,59 @@ describe('Settings > Memory page', () => {
 		http.get.mockResolvedValue({ items: [memory({ revision: 4, text: 'The newer text' })], limits });
 		await fireEvent.click(screen.getByRole('button', { name: 'Load latest' }));
 		await waitFor(() => expect(textBox().value).toBe('The newer text'));
+	});
+
+	it('follows a past version to the memory it is saved as, listing each once', async () => {
+		const past = memory({ id: 'm1.abcdef0123', text: 'Alex likes long updates', status: 'archived' });
+		http.get.mockResolvedValue({ items: [memory(), past], limits });
+		await show(past.id);
+		await screen.findByRole('textbox', { name: 'What to remember' });
+		await fireEvent.input(textBox(), { target: { value: 'Alex likes detailed updates' } });
+		const now = memory({ text: 'Alex likes detailed updates', revision: 4 });
+		const replaced = memory({ id: 'm1.0123abcdef', status: 'archived' });
+		http.put.mockResolvedValue(now);
+		http.get.mockResolvedValue({ items: [now, past, replaced], limits });
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(settingsNav.selectedItem('memory')).toBe('m1'));
+		await waitFor(() => expect(textBox().value).toBe('Alex likes detailed updates'));
+		expect(saveButton().disabled).toBe(true);
+		expect(http.get.mock.calls.filter(([url]) => url === '/memories')).toHaveLength(2);
+
+		const model = new MemoryModel();
+		model.items = [memory(), past];
+		model.ensure(past.id)!.text = 'Alex likes detailed updates';
+		http.get.mockRejectedValue(new Error('offline'));
+		expect(await model.save(past.id)).toBe('m1');
+		expect(model.items.map((m) => m.id)).toEqual(['m1']);
+	});
+
+	it('keeps what was typed while a past version was being saved', async () => {
+		const past = memory({ id: 'm1.abcdef0123', text: 'Long updates', status: 'archived' });
+		const model = new MemoryModel();
+		model.items = [memory(), past];
+		const now = memory({ text: 'Detailed updates', revision: 4 });
+		const typeDuringSave = () =>
+			http.put.mockImplementation(async () => {
+				model.forms[past.id].text = 'Detailed updates, with links';
+				return now;
+			});
+		http.get.mockResolvedValue({ items: [now], limits });
+
+		model.ensure(past.id)!.text = 'Detailed updates';
+		typeDuringSave();
+		expect(await model.save(past.id)).toBe('m1');
+		expect(model.forms.m1.text).toBe('Detailed updates, with links');
+		expect(model.dirty('m1')).toBe(true);
+		expect(model.forms[past.id]).toBeUndefined();
+
+		// The memory already has a draft of its own: neither replaces the other.
+		model.items = [now, past];
+		model.forms.m1.text = 'Another draft';
+		model.ensure(past.id)!.text = 'Detailed updates';
+		expect(await model.save(past.id)).toBe(past.id);
+		expect(model.forms.m1.text).toBe('Another draft');
+		expect(model.forms[past.id].text).toBe('Detailed updates, with links');
+		expect(model.remote[past.id]).toBe('deleted');
 	});
 
 	it('deletes only after confirming, with the version it was opened from', async () => {

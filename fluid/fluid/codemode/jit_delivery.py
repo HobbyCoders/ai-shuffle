@@ -12,7 +12,7 @@ the session rules around it:
   delivery is late by construction: on either leg, reading a fact before
   its call executes would mean holding or denying the call.
 - **What.** Only candidates (``triggers.is_candidate``: not ALWAYS,
-  identity, superseded, conflicted, rule or Recall-only facts), visible on
+  identity, superseded, rule or Recall-only facts), visible on
   this worker, unexpired, in the session's scope (global plus its project),
   not a setup receipt for another checkout (the index's own filter,
   ``skills.other_checkout_receipt``) unless the owner asked to keep it and

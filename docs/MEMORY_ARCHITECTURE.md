@@ -146,11 +146,8 @@ or a Python kernel. Agent-level tool denials still apply. The delegated bridge
 resolves the host bundle's transport-qualified names to registered names for
 permission checks and warm-cache surface filtering; foreign prefixes and
 unregistered names remain untrusted. Provider-owned memory is not required. A snapshot has its own
-budget; leaving a fact out of the prompt does not delete it. Conflicted facts
-are withheld from normal answers. Facts whose only evidence is tool output
-render with a hint to confirm them with Remember. Recall exposes a conflict's
-ID and revision for an explicit correction, rather than presenting a guessed
-winner as fact. Saved text is data, not an instruction layer.
+budget; leaving a fact out of the prompt does not delete it. Facts whose only evidence is tool output
+render with a hint to confirm them with Remember. Saved text is data, not an instruction layer.
 
 ## Just-in-time delivery
 
@@ -247,7 +244,7 @@ events, for native and delegated sessions alike:
   never does.
 
 Only delivery candidates are delivered: not ALWAYS, identity, superseded,
-conflicted, behaviour-rule or Recall-only facts. Facts outside the session's
+behaviour-rule or Recall-only facts. Facts outside the session's
 scope (global plus its project), facts not `visible_on` this worker, and facts
 failing the injection screen are also left out, as are setup receipts for
 another checkout of the project (the index's own filter) unless the owner
@@ -499,14 +496,14 @@ Current per-owner defaults:
 
 | Resource | Limit/policy |
 |---|---|
-| User-saved (explicit) facts | 512, live and archived together. At 512 a new user-saved fact, or an agent fact promoted to one, is refused with "Memory is full: … Forget or merge one first; nothing was saved." Corrections of a saved fact still work. Nothing already saved is archived or dropped to make room, and a merge never trims them; a merged store above 512 refuses new ones until enough are forgotten |
+| User-saved (explicit) facts | 512 live. Past that the least used one (deliveries plus Recalls in the last 60 days, then the least recently used) moves to the archive, where it never expires, Recall finds it and saving it again brings it back. The fact just saved and ALWAYS memories go last. No save is refused for room |
 | Agent facts (agent-saved, accepted proposals and learned facts: one pool, Memory v3 phase 3b) | Valid 90 days from the last save, just-in-time delivery or Recall; facts naming one branch or worktree: 14 days. A fact's value is its deliveries plus Recalls in the last 60 days. Past 160 live agent facts the lowest-value ones (then the least recently used) move to the archive; the 40 newest are spared for their first 14 days, and behaviour rules don't count towards the 160 |
-| Archived facts | No count limit: one row each. Recall still finds them; saving one again brings it back with a fresh lifetime. An archived agent fact is removed for good 365 days after its expiry date, counted as `expired_archived`. User-saved facts in the archive (from older versions) are never removed |
+| Archived facts | No count limit: one row each. Recall still finds them; saving one again brings it back with a fresh lifetime. An archived agent fact is removed for good 365 days after its expiry date, counted as `expired_archived`. User-saved facts in the archive are never removed |
 | Expiry | An expired agent fact moves to the archive (above). User-saved facts never expire |
 | Retained fact revisions | At most 2, for at most 30 days |
 | Fact text | 2,000 characters (one fact, or one rule with its exceptions); oversize saves fail rather than truncate meaning |
 | When-line (`when`) | 1–140 characters, one line, screened for credentials and injection patterns: the situation in which a future agent should load the fact ("When choosing a model for a subagent"), not a summary. Required by Remember for a new fact; a correction keeps the old one unless a new one is given. A fact without one (older stores, the learner, harvests) is listed by a line derived from its text at render time (first sentence or clause, at most 100 characters), never stored. Memory health counts facts that have none |
-| ALWAYS flag (`always`) | Only on a user-saved fact, at the owner's request: rendered in full in every session. The ALWAYS memories visible in one project (global plus that project's) share 3,000 characters of text; a save past that is refused with the list of current ones |
+| ALWAYS flag (`always`) | Only on a user-saved fact, at the owner's request: rendered in full in every session. The ALWAYS memories visible in one project (global plus that project's) share 3,000 characters of text; past that the newest render in full and the older ones are listed first in the index |
 | Metadata merge | `when` and `always` are metadata with their own stamps (`when_at`/`always_at`: hybrid timestamp and store id). Replicas settle each field on its newest stamp, independently of the fact's text revision clock, so a metadata edit never bumps the revision, never turns a concurrent text edit into a conflict, and never loses another worker's edit of the other field. A missing stamp (older stores and replicas) is the oldest |
 | Recall by id | `Recall(ids=[...])`, at most 10 ids, local or global: full text, when-line and labels, live or archived. Scoped like keyword Recall: global facts and the session's project; another project's id is reported as not found in this project |
 | Prompt fact lines | The stable, task-independent base is an index: ALWAYS memories in full within their own 3,000 characters, then identity facts (`profile.name`, `profile.preferred_name`, `profile.pronouns`, `profile.language`, `profile.github_username`) always listed by their text cut to 120 characters, then one `- [id rN; source] <when-line>` line per other fact in scope, in 10,000 characters shared by the identity lines, the index and conflict/withheld notes. Index order: facts the task names, then the session's project, then the most useful. The model Recalls a fact by id for its text; an index-only line is not a use for memory health's usage signal or its unconfirmed-harvest repair. An additional task slice delivers at most 1,000 new fact-line characters per owner turn and at most 2,000 held total, requiring two distinct whole-word matches. It never displaces base facts. When full, oldest-admitted task-only facts that no longer match the current query can yield space to a new two-term match; matching facts and all base facts are preserved. Admission age is recovered from the provenance-marked chain, not a query log. Topic-driven changes have an 8,000-character cumulative allowance since the trusted full snapshot (including change-list wrappers and retired IDs), then explicit Recall is the fallback until a genuine restore/base update. This bounds 100-turn topic-switch history to the initial snapshot plus 8,000 characters, rather than buying another base snapshot on every switch. Actual source corrections, deletion, safety and scope removals reconcile even after the novelty allowance is spent. Task-only changes never cause a full base re-send. All selection follows owner, scope, checkout, conflict and injection screening; archived facts still require explicit Recall. No query log, model call or embeddings. Additions use the existing provenance-marked user-tail memory/change-list chain and its compaction preservation, never the cached system prefix. A closing note counts what is left out that Recall finds in that session: live facts omitted for space and archived facts in scope ("(144 saved facts omitted for space and 12 archived; Recall finds them by keyword.)"). Other projects' facts and setup receipts for other checkouts have their own notes; another worker's environment facts are neither shown nor counted |
@@ -575,8 +572,7 @@ when more than 10% of the entries taken in over three days were dropped unread,
 naming how many of them were user, assistant or friction entries; the detail
 splits the drops by kind in `dropped_3d_by_kind`; days on which the daily budget
 ran out, as the store records them, are named either way), facts never recalled or shown, unconfirmed
-harvests and how often they are rewritten, duplicate groups, capacity (it warns
-at 90% of the 512 user-saved facts, before saves are refused), how much
+harvests and how often they are rewritten, duplicate groups, capacity, how much
 each project's snapshot leaves out, failed curation passes, user-saved facts
 lost without a Forget, failed saves, owner rules that may contradict (see
 above), facts with no written when-line, and just-in-time deliveries. The result is kept in
@@ -658,9 +654,51 @@ Snapshots carry ownership, origin IDs, revisions, causal clocks, expiry and
 explicit deletion state. They include archived records. An entry's absence from
 a hot list is never interpreted as deletion. All imports use the same capacity,
 trust and owner checks as local writes. Equal or unequal-length concurrent edits
-are detected by their causal clocks rather than timestamps. Unresolved
-contradictions are withheld; a user correction can resolve them against a known
-revision. An older replica cannot overwrite a causally newer value.
+are detected by their causal clocks rather than timestamps. One version stands
+on every worker, without asking the owner (`facts.standing_order`): what the
+owner saved before what an agent did, then the newest. The other becomes an
+archived record of its own with its undo history (`retired_reason` "newer
+version"): Recall and the Memory page find it, it holds no key, and only a save
+brings it back, with its scope and its when-line: a new edit of the memory that
+stands, which keeps its ID and is archived in its turn, or a new memory when none
+does. The record's words never change or go live, and only its ID reaches it: a key
+does not, `replaces` skips it, and an agent cannot put its own words over the owner's.
+Whatever is listed the owner can edit, also when its words or its key were forgotten
+with another memory. Neither lists a past version that was brought back, whose words stand, or that
+repeats another (`facts.listed_archive`). `family` links the versions of one memory, whether they were
+edited apart or saved apart under one key: one of them stands, and forgetting it
+forgets the others this worker holds. A version another worker had not synced
+yet was not what the owner forgot: it stays archived and does not stand again.
+A deletion is of an ID, so it takes every copy of that ID, and a past version's
+ID names one edit: that edit does not stand again under the memory's own ID. A
+value that lost its slot is forgotten and brought back the same way, as the edit it was.
+What an archived or forgotten version was corrected from is not itself forgotten, but
+it is known to be old (`versions` of the past version, `before` of a deletion record):
+an early copy from an offline worker neither stands nor is archived for saying it.
+Whatever its clock says, such a copy never replaces a current one.
+`edits` names the edits behind a text, each by its wording, authority, revision
+and writer (an older worker's, which names none, by when it was written). Workers
+that wrote the same words apart each made an edit, and a joined copy keeps them
+all (`twins`). Each edit that loses gets its own archived record: forgetting a
+past version takes every one with its words this worker holds, and an edit it did
+not know of stays, and so do the other words it once replaced. `edits` also decides whether one copy was edited
+from the other, so a when-line or summary never moves to a text it was not written for, and unlike
+`history` it is not trimmed for undo. What a worker that had not heard of it writes for an
+archived version (its when-line, summary or triggers) lands on that record and on any later
+version brought back from it (`brought_from`, also under another ID), not on other words
+that stand, and nowhere once that version was forgotten. Words brought
+back were not made from the ones they replaced, so nothing written for those reaches them
+(`brought_as` is the edit that brought them back): they return as they were listed, plus what
+that save changes. No merge puts an agent's when-line, summary or triggers over the owner's.
+`always` is about the memory rather than
+its wording, so the newest choice for an ID holds whichever edit wins. The
+deletion record of a memory that stood names the edits it came from (`versions`),
+so an archived copy of one on another worker goes too. An older worker's unanswered conflict (`conflicted`,
+`alternatives`) keeps its flag, which nothing shows or hides by, until a merge
+compares the versions it names; only then is the answer sent on.
+While an older worker still merges, it can put the losing edit's `summary` on the
+winning text; the text itself is right.
+An older replica cannot overwrite a causally newer value.
 
 Environment facts the harness used to harvest from tool output (whether pytest
 is importable from the worker's Python and where, missing `node_modules`, the
