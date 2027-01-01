@@ -906,9 +906,24 @@ clone borrowing from a repository inside (`git clone --shared`) is not detected.
 
 Both the normal clean-up and the sweep first rename the folder to `*.removed` and
 delete the receipt last, so a folder cut off at any point is finished by a later
-sweep. That name, when empty, needs no receipt. Folders without one are otherwise
-never touched. Both refuse a folder with a mount on or below it, or when the
-mounts cannot be read. Directories lacking the owner's rwx bits get them back.
+sweep. That name, when empty, needs no receipt. Both refuse a folder with a mount
+on or below it, or when the mounts cannot be read. Directories lacking the owner's
+rwx bits get them back.
+
+In a Docker install the container's `/tmp` belongs to the worker alone, so there the
+same sweep also removes every other top-level folder, file and link, whatever its
+name, once nothing in it changed for 24 hours. It goes by ctime, because unpacked
+and copied files keep old modification times. An entry stays if it, or anything in
+it, belongs to another user, if a live process uses it, or if the rules above for
+outside repositories and mounts keep it. Use means: cwd, open or mapped file, bound
+Unix socket, or a path in the command line or environment. What a second app
+instance in the container could have written since it started stays too, because its
+open files cannot be read. A process that keeps a path only in its memory, and
+touches it less than once a day, is not detected. Put anything that must last
+elsewhere. This part does not run for previews, dev instances and tests, when
+`TMPDIR` names another folder, or when `/tmp` is itself a mount (it may be shared).
+On desktop installs folders without a receipt are never touched.
+
 Set `AI_SHUFFLE_SCRATCH_REAPER=0` to disable this maintenance task.
 
 Sweeps bound processes (10,000), descriptors (100,000) and elapsed time (two

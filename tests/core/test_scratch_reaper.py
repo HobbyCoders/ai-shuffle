@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -25,6 +26,7 @@ def visible_processes(tmp_path, monkeypatch):
     proc = tmp_path / "proc"
     proc.mkdir()
     (proc / str(os.getpid())).symlink_to(Path("/proc") / str(os.getpid()), target_is_directory=True)
+    (proc / "net").symlink_to("/proc/net")
     original = reaper.sweep
     monkeypatch.setattr(reaper, "sweep", lambda *a, **kw: original(*a, **{"proc": proc, **kw}))
 
@@ -1096,3 +1098,226 @@ def test_command_line_with_the_old_name_still_protects_a_begun_deletion(tmp_path
     finally:
         child.communicate(b"\n", timeout=10)
     assert reaper.sweep(tmp_path, ttl=1) == 1
+
+
+# Entries without a receipt, where the temp directory is the worker's alone. Their
+# ctime cannot be set, so these tests move the clock instead.
+DAY = 86400
+
+
+def sweep_all(root, *, later=2 * DAY, **kw):
+    return reaper.sweep(root, everything=True, now=time.time() + later, **kw)
+
+
+def test_own_temp_directory_loses_everything_quiet(tmp_path):
+    root = tmp_path / "temp"
+    (root / "work/deep").mkdir(parents=True)
+    (root / "work/deep/file").write_text("x")
+    (root / "locked").mkdir(mode=0o000)
+    (root / "run.log").write_text("x")
+    os.mkfifo(root / "pipe")
+    (tmp_path / "outside").mkdir()
+    (root / "link").symlink_to(tmp_path / "outside")
+    (root / f"{PREFIXES[4]}unmarked").mkdir()
+    assert reaper.sweep(root, now=time.time() + 2 * DAY) == 0  # not a Docker install's /tmp
+    assert len(list(root.iterdir())) == 6
+    assert sweep_all(root) == 6
+    assert not list(root.iterdir())
+    assert (tmp_path / "outside").is_dir()
+
+
+@pytest.mark.parametrize("kind", ["folder", "nested", "file"])
+def test_new_entries_with_old_modification_times_survive(tmp_path, kind):
+    # What tar, cp -a and wget leave.
+    path = tmp_path / "temp/unpacked"
+    path.parent.mkdir()
+    if kind == "file":
+        path.touch()
+    else:
+        (path / "sub" if kind == "nested" else path).mkdir(parents=True)
+    age(path)
+    os.utime(path, (1, 1))
+    assert sweep_all(path.parent, later=DAY - 60) == 0
+    assert path.exists()
+    assert sweep_all(path.parent, later=DAY + 60) == 1
+
+
+@pytest.mark.parametrize("use", ["map", "socket", "environment", "argument", "relative argument", "relative option"])
+def test_entries_a_live_process_uses_survive(tmp_path, use):
+    # A short root: a socket path has at most 107 bytes.
+    with tempfile.TemporaryDirectory(prefix="reap-") as root:
+        path = Path(root) / "quiet"
+        path.mkdir()
+        (path / "data").write_bytes(b"x" * 4096)
+        code, arguments, cwd, env = "", [], "/", dict(os.environ)
+        if use == "map":
+            # Python's own mmap keeps a descriptor; a mapped library has none.
+            code = ("import ctypes, os\nlibc = ctypes.CDLL(None)\nlibc.mmap.restype = ctypes.c_void_p\n"
+                    f"fd = os.open({str(path / 'data')!r}, os.O_RDONLY)\n"
+                    "assert libc.mmap(None, ctypes.c_size_t(4096), 1, 2, fd, ctypes.c_long(0)) != ctypes.c_void_p(-1).value\n"
+                    "os.close(fd)\n")
+        elif use == "socket":
+            code = f"import socket; s = socket.socket(socket.AF_UNIX); s.bind({str(path / 's')!r})\n"
+        elif use == "environment":
+            env["PGDATA"] = str(path / "pg")
+        else:
+            arguments = {"argument": [str(path)], "relative argument": ["quiet/server.js"],
+                         "relative option": ["--config=quiet/data"]}[use]
+            cwd = "/" if use == "argument" else root
+        # The path must not reach the command line by way of the code.
+        script = tmp_path / "child.py"
+        script.write_text(code + "print('ready', flush=True); input()\n")
+        child = subprocess.Popen([sys.executable, str(script), *arguments], cwd=cwd, env=env, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        link = tmp_path / "proc" / str(child.pid)
+        try:
+            assert child.stdout.readline() == "ready\n"
+            link.symlink_to(Path("/proc") / str(child.pid))
+            assert sweep_all(root) == 0
+            assert path.is_dir()
+        finally:
+            child.communicate("\n", timeout=10)
+        assert sweep_all(root) == 1
+
+
+def test_hardened_app_sweeps_and_keeps_what_it_uses_itself(tmp_path):
+    """The real caller is not dumpable: its own files must not stop it or be lost."""
+    root = tmp_path / "temp"
+    for name in ("open", "named", "junk"):
+        (root / name).mkdir(parents=True)
+        (root / name / "file").touch()
+    code = (
+        "import ctypes, sys, time\nfrom pathlib import Path\n"
+        "from app.core import scratch_reaper as reaper\n"
+        "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0\n"
+        "root = Path.cwd() / 'temp'\nheld = (root / 'open/file').open()\n"
+        "proc = Path.cwd() / 'proc'\nimport os\n(proc / str(os.getpid())).symlink_to(f'/proc/{os.getpid()}')\n"
+        f"print(reaper.sweep(root, proc=proc, everything=True, now=time.time() + {2 * DAY}))\n")
+    (tmp_path / "proc" / str(os.getpid())).unlink()
+    repo = Path(reaper.__file__).parents[2]
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+                            env={**os.environ, "PYTHONPATH": f"{repo}{os.pathsep}{repo / 'fluid'}",
+                                 "SOME_HOME": str(root / "named")})
+    assert result.stdout == "1\n", result.stderr
+    assert sorted(path.name for path in root.iterdir()) == ["named", "open"]
+
+
+@pytest.mark.parametrize("kind, harmless", [("app", False), ("finished app", True), ("other user", True)])
+def test_another_opaque_app_keeps_only_what_is_newer(tmp_path, opaque_python_process, monkeypatch, kind, harmless):
+    proc, target = opaque_python_process
+    (target / "cmdline").write_bytes(b"python\0-m\0app.main\0")
+    if kind == "finished app":
+        with (target / "status").open("a") as status:
+            status.write("State:\tZ (zombie)\nThreads:\t1\n")
+    elif kind == "other user":  # PostgreSQL with agent isolation on
+        uid = os.getuid() + 1
+        (target / "status").write_text(f"Name:\tpostgres\nUid:\t{uid} {uid} {uid} {uid}\n")
+    (proc / "net").symlink_to("/proc/net")
+    original = Path.read_bytes
+
+    def read_bytes(path):
+        if path == target / "environ":
+            raise PermissionError("uninspectable")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    booted = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    root = tmp_path / "temp"
+    (root / "entry").mkdir(parents=True)
+
+    def started(offset):
+        ticks = int((time.time() + offset - booted) * os.sysconf("SC_CLK_TCK"))
+        (target / "stat").write_text(f"123 (python) S {' '.join(['0'] * 18)} {ticks} 0")
+
+    started(-3600)
+    assert sweep_all(root, proc=proc) == harmless
+    started(+3600)
+    assert sweep_all(root, proc=proc) == (not harmless)
+
+
+def test_unmarked_entries_keep_outside_repositories_and_other_owners(tmp_path, monkeypatch, caplog):
+    root = tmp_path / "temp"
+    root.mkdir()
+    repo = repository(tmp_path / "repo")
+    for name in ("one", "two"):
+        git(repo, "worktree", "add", "-q", "--detach", str(root / name))
+    assert sweep_all(root) == 0
+    assert (root / "one/.git").is_file() and (root / "two/.git").is_file()
+    # Agents leave thousands: one line per reason, not per folder.
+    assert sum("was not removed" in message for message in caplog.messages) == 1
+    (root / "file").touch()
+    uid = os.getuid()
+    monkeypatch.setattr(reaper.os, "getuid", lambda: uid + 1)
+    assert sweep_all(root) == 0
+    assert (root / "file").exists()
+
+
+def test_receipt_of_a_live_owner_outranks_the_day(tmp_path):
+    root = tmp_path / "temp"
+    root.mkdir()
+    with temp_scratch.scratch_directory(PREFIXES[2], root=root) as directory:
+        assert sweep_all(root) == 0
+        assert Path(directory).is_dir()
+
+
+def test_interrupted_unmarked_deletion_is_finished(tmp_path, monkeypatch):
+    root = tmp_path / "temp"
+    repository(root / "clone")
+    remove = temp_scratch.remove_scratch
+
+    def cut_off(path, **kwargs):
+        (path / ".git/config").unlink()
+        raise OSError(errno.EIO, "stopped here")
+
+    monkeypatch.setattr(reaper, "remove_scratch", cut_off)
+    assert sweep_all(root) == 0
+    monkeypatch.setattr(reaper, "remove_scratch", remove)
+    # Half a repository would stay for good under its own name.
+    (rest,) = root.iterdir()
+    assert rest.name == "clone.ai-shuffle.removed"
+    shutil.copytree(rest / ".git", root / "user.removed")
+    assert sweep_all(root) == 1
+    assert [path.name for path in root.iterdir()] == ["user.removed"]
+
+
+@pytest.mark.parametrize("case, owned", [
+    ("installed", True), ("preview", False), ("desktop", False), ("mounted", False), ("other folder", False)])
+def test_only_a_docker_installs_own_app_owns_the_temp_directory(tmp_path, monkeypatch, case, owned):
+    from app.core import owner_auth
+
+    proc = tmp_path / "supervised"
+    parent = proc / str(os.getppid())
+    parent.mkdir(parents=True)
+    (parent / "status").write_text("Name:\tpython\n")
+    (parent / "cmdline").write_bytes(
+        b"python\0-m\0app.preview\0run\0" if case == "preview"
+        else b"/usr/bin/python3\0-I\0-B\0-u\0/app/docker/container_runtime.py\0run\0")
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text("1 0 0:1 / / rw - overlay overlay rw\n1 1 0:2 / /proc rw - proc proc rw\n"
+                      + ("2 1 0:3 /tmp /tmp rw - tmpfs tmpfs rw\n" if case == "mounted" else ""))
+    monkeypatch.setattr(temp_scratch, "MOUNTS", mounts)
+    monkeypatch.setattr(owner_auth, "container_marker_present", lambda: case != "desktop")
+    root = tmp_path if case == "other folder" else Path("/tmp")
+    assert reaper._owns_temp(root, proc) is owned
+
+
+def test_one_summary_line_per_round(monkeypatch, caplog):
+    passes = iter([(3, True), (4, True), (0, False), (0, False)])
+
+    def sweep(*, backlog):
+        try:
+            removed, backlog.more = next(passes)
+        except StopIteration:
+            raise asyncio.CancelledError from None
+        return removed
+
+    async def pause(seconds):
+        pass
+
+    monkeypatch.setattr(reaper, "sweep", sweep)
+    monkeypatch.setattr(reaper.asyncio, "sleep", pause)
+    caplog.set_level("INFO", logger=reaper.__name__)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(reaper.maintain_scratch())
+    assert [message for message in caplog.messages if "Removed" in message] == [
+        "Removed 7 stale entries from the temp directory"]
