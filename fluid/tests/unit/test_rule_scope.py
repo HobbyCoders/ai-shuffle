@@ -129,7 +129,8 @@ def test_only_words_that_say_every_project_make_a_lesson_count_everywhere(tmp_pa
 @pytest.mark.parametrize("exception", [
     "the website is the only exception to this rule:", "the website is not covered by this rule:", "not the website:",
     "don't do this on the website:", "the website isn't part of this.", "never on the website.", "skip the website.",
-    "no pnpm on the website.", "the website is exempt.", "this repo is different.", "the website stays as it is though."])
+    "no pnpm on the website.", "pnpm on the website is a hard no.", "on the website it's a no, as I said.", "pnpm on the website; no.",
+    "the website can keep npm. For the rest:", "the website is exempt.", "this repo is different.", "the website stays as it is though."])
 def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception, gap):
     plain, opened = "use pnpm in every project.", "in every project, use pnpm."
     apart = f"use pnpm.{gap}do that in every project."
@@ -152,6 +153,7 @@ def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception
     ("Lead with the answer in every project.", "Lead with the answer in every project.", True),
     ("In every project, don't push to main.", "don't push to main", True),
     ("No, never push to main. I want that in every project.", "never push to main", True),
+    ("No, don't use pnpm on the website, run tests before committing. Do that in every project.", "don't use pnpm on the website", False),
     ("No, never push to main. I want that in every project.", "never push to main. I want that in every project.", True),
     # More than that sentence, or less than the instruction: it may be about the rest.
     ("Use pnpm for the dashboard. In every project, run the tests.", "Use pnpm for the dashboard. In every project, run the tests.", False),

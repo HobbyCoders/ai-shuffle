@@ -211,14 +211,16 @@ _NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|th
 # What takes the words back.
 _NOT = re.compile(r"\b(?:no|not|nor|none|cannot|never|stop|skip|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
-_ORDER = re.compile(r"\W*(?:(?:no(?! (?:need|reason|point)\b)|ok|please|and|so|also)\b\W*)*(?P<never>(?:never|stop|do not|don['’]?t)\b)?")
-# The "no" of a correction: "no, ...", "no you ...". Not "no pnpm on the website".
-_REPLY = re.compile(r"\W*no(?=[,.!;:]|$| (?:you|i|we|it|that|the)\b)")
+_ORDER = re.compile(r"\W*(?:(?:ok|please|and|so|also)\b\W*)*(?P<never>(?:no(?! (?:need|reason|point)\b)|never|stop|do not|don['’]?t)\b)?")
+# The "no" that opens a message: "no, ...", "no you ...". Not "no pnpm on the
+# website"; any later "no" is one of _NOT.
+_REPLY = re.compile(r"^\W*no(?=[,.!;:]|$| (?:you|i|we|it|that|the)\b)", re.I)
 # An exception or this project named anywhere in the message, before or after.
-_EXCEPT = re.compile(r"\b(?:except|exceptions?|exclud\w+|exempt\w*|however|(?:al)?though|unless|apart from|aside from|other than|besides|but|only|here"
+_EXCEPT = re.compile(r"\b(?:except|exceptions?|exclud\w+|exempt\w*|however|(?:al)?though|unless|apart from"
+                     r"|aside from|other than|besides|but|only|here|the (?:rest|others?)|otherwise|else"
                      r"|this (?:one|project|repo|repository|app|site|codebase))\b")
 # Words that add nothing to the lesson: "no, ... and do that in every project".
-_BARE = frozenset("a also always and applies apply as do from goes i it mean no now ok please rule same so that this "
+_BARE = frozenset("a also always and applies apply as do from goes i it mean now ok please rule same so that this "
                   "use want yes".split())
 
 
@@ -245,11 +247,11 @@ def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     user saying it once more, while a wrong yes changes every project."""
     from fluid.codemode.journal import strip_reminders
 
-    said, lesson = _normal(words), _normal(quote).rstrip(" ,.;:!")
+    said, lesson = _normal(words), _REPLY.sub("", _normal(quote)).strip(" ,.;:!")
     for entry in entries:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
-        text = strip_reminders(str(entry.get("text", "")))
+        text = _REPLY.sub("", strip_reminders(str(entry.get("text", ""))))
         *earlier, last = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n", text)))]
         scope = _EVERY_PROJECT.search(last)
         if (scope and (said in scope[0] or scope[0] in said)
@@ -271,11 +273,11 @@ def _widens(scope: re.Match, earlier: list[str], sentence: str, lesson: str) -> 
         # "Do that in every project": the sentence before is the instruction.
         *earlier, previous = earlier
         both = _NOT_JUST_THIS.sub("", f"{previous} {sentence}")
-        if lesson not in both or _limited(lesson):
+        if lesson not in both or _limited(previous):
             return False
         earlier.append(both.replace(lesson, "", 1))
     # A "not" in any other sentence may be what the lesson leaves out.
-    if sentence.endswith("?") or any(_NOT.search(_REPLY.sub("", other)) for other in earlier):
+    if sentence.endswith("?") or any(map(_NOT.search, earlier)):
         return False
     if not closes:
         return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence and not _limited(after)
