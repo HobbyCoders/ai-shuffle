@@ -216,8 +216,8 @@ def _rule_item(entry, project_names, now) -> dict[str, Any]:
         # What an undo brings back; None means undo deletes the rule.
         "previous_text": None if kept or not history else _previous_text(history[-1], family, scope),
         "scope_label": ("All projects" if scope == "global" else
-                        project_names.get(scope[8:], "Other project") if scope.startswith("project:")
-                        else "Other project"),
+                        project_names.get(scope[8:], "One project") if scope.startswith("project:")
+                        else "One project"),
         "created_at": entry.get("created_at") or None,
         "updated_at": entry.get("updated_at") or None,
         "expires_at": None if kept else entry.get("expires_at") or None,

@@ -91,6 +91,13 @@ beforeEach(() => {
 });
 
 describe('rules', () => {
+	it('names the project of a rule that counts in one only', async () => {
+		overview.rules = [rule({ text: 'Everywhere rule.' }), rule({ id: 'r2', text: 'Website rule.', scope_label: 'Website' })];
+		await show();
+		expect(await screen.findByText(/^Website · All models · Learned/)).toBeTruthy();
+		expect(screen.getAllByText(/^All models · Learned/)).toHaveLength(1);
+	});
+
 	it('undoes a rule the learner just added', async () => {
 		http.post.mockResolvedValueOnce({ deleted: 'r1' });
 		await show('r1');
