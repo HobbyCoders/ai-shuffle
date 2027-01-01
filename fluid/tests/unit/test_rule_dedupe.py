@@ -160,7 +160,7 @@ def test_rules_that_differ_by_any_word_are_not_the_same(a, b):
 
 # ─── the learner's writes ───────────────────────────────────────────────────
 
-ENTRIES = [{"kind": "user", "session": "s1",
+ENTRIES = [{"kind": "user", "by": "owner", "session": "s1",
             "text": "Review only that diff, and when a task finishes just stop with a short ack."}]
 
 

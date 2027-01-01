@@ -54,6 +54,7 @@ def _valid_client_message_id(value: Any) -> bool:
 # imports only app.db.turns).
 from app.core import turn_manager  # noqa: E402
 from app.db import turns as turns_db  # noqa: E402
+from app.core.owner_words import owner_words_payload  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +133,16 @@ def _encode_frame(data: Dict[str, Any]) -> str:
 _V2_QUEUE_SOURCES = ("user", "queue")
 
 
+def _queue_owner_words(payload: Any) -> Dict[str, str]:
+    """The typed part of a message the app wrote, so a client that takes it
+    back as a draft does not send all of it as the user's words."""
+    if not isinstance(payload, dict):
+        return {}
+    # A card answer from before its words were kept on the row states none.
+    words = payload.get(turns_db.OWNER_WORDS_KEY, "" if "question_request_id" in payload else None)
+    return {turns_db.OWNER_WORDS_KEY: words} if isinstance(words, str) else {}
+
+
 def _queue_upload_paths(payload: Any) -> Dict[str, Any]:
     """A queued send's recorded attachment paths, for its chips (#1313)."""
     paths = payload.get("upload_paths") if isinstance(payload, dict) else None
@@ -174,6 +185,7 @@ def _v2_queue_view(session_id: str) -> List[Dict[str, Any]]:
             "session_id": session_id,
             "content": turn.get("prompt") or "",
             **_queue_upload_paths(payload),
+            **_queue_owner_words(payload),
             **({"recorded": True} if isinstance(payload, dict)
                and payload.get("user_message_already_recorded") else {}),
             "profile_id": turn.get("profile_id"),
@@ -198,6 +210,7 @@ def _v2_queue_view(session_id: str) -> List[Dict[str, Any]]:
             "session_id": session_id,
             "content": held.get("prompt") or "",
             **_queue_upload_paths(held.get("payload")),
+            **_queue_owner_words(held.get("payload")),
             "profile_id": held.get("profile_id"),
             "project_id": held.get("project_id"),
             "position": pos,
@@ -2003,7 +2016,7 @@ class ChatWebSocketHandler:
                     f"{session_id} (turn will still run): {persist_exc}"
                 )
 
-        payload: Dict[str, Any] = {}
+        payload: Dict[str, Any] = owner_words_payload(data.get("owner_words"))
         if compact_first:
             payload["compact_first"] = True
             payload["deferred_user_record"] = True
@@ -3080,7 +3093,7 @@ class ChatWebSocketHandler:
         # Transport context, at parity with handle_query: without it a drained
         # queue turn runs with user_id/api_user_id None, so session_runtime skips
         # the attention bump and the AskUserQuestion fanout.
-        payload: Dict[str, Any] = {}
+        payload: Dict[str, Any] = owner_words_payload(data.get("owner_words"))
         if self.api_user_id:
             payload["api_user_id"] = self.api_user_id
         if getattr(self, "user_id", None):

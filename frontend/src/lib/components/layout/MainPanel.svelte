@@ -342,10 +342,10 @@
 	onDestroy(() => computerUse.selectSession(null));
 	// Review line comments go only to the chat that owns the Changes panel.
 	const askAgentReason = $derived(askAgentUnavailableReason(activeSessionId, $activeSession.sessionId));
-	function sendReviewComment(prompt: string): Promise<boolean> {
+	function sendReviewComment(prompt: string, comment: string): Promise<boolean> {
 		// Re-check at send time: the tab or live session may have changed since render.
 		if (askAgentUnavailableReason(activeSessionId, get(activeSession).sessionId)) return Promise.resolve(false);
-		return activeSession.sendMessage(prompt);
+		return activeSession.sendMessage(prompt, { ownerWords: comment });
 	}
 	const activeSessionRow = $derived($sessions.find((s) => s.id === activeSessionId));
 	// A subagent's own chat (Task/Swarm child) is read and message only: no Git
@@ -899,7 +899,7 @@
 			// reconnect wait: the chat, its live session or its stream may have
 			// changed since the button was drawn.
 			reason: () => resolveAgentReasonFor(sessionId),
-			send: (text, options) => activeSession.sendMessage(text, options),
+			send: (text, options) => activeSession.sendMessage(text, { ...options, ownerWords: '' }),
 			operations: gitOperations,
 			onSent: () => openHeaderDropdown.update((cur) => (cur && cur.startsWith('git-') ? null : cur))
 		}, prompt);

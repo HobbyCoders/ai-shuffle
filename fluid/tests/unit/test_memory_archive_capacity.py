@@ -45,6 +45,124 @@ def test_the_archive_has_no_size_limit(tmp_path, monkeypatch):
     assert "losses" not in store._facts.snapshot()
 
 
+def test_a_full_store_keeps_new_facts_and_learned_rules(tmp_path, monkeypatch):
+    """Ranked by use alone, a full store archived every new fact at the next
+    save and every learned rule first: neither had been counted as used."""
+    from fluid.codemode import behavior
+
+    monkeypatch.setattr(facts, "MAX_AGENT_LIVE", 8)  # so two new facts are spared
+    real = time.time
+    store = SkillStore(tmp_path)
+    monkeypatch.setattr(facts.time, "time", lambda: real() - 30 * memory_health.DAY)
+    used = [store.save_memory(f"Used backend receipt number {i}", durable=True) for i in range(8)]
+    rule = "When naming a branch: use the ticket number."
+    store.save_memory(rule, provenance="user", durable=True, key=behavior.rule_key("all", rule),
+                      when="When working with the owner")
+    monkeypatch.setattr(facts.time, "time", real)
+    monkeypatch.setattr(store._facts._db, "recent_uses", lambda since: {m.id: 5 for m in used})
+    for i in range(4):
+        store.save_memory(f"Fresh frontend finding number {i}", durable=True)
+
+    live = {m.text for m in store.memories()}
+    assert rule in live
+    assert {t for t in live if t.startswith("Fresh")} == {
+        "Fresh frontend finding number 2", "Fresh frontend finding number 3"}
+    # A burst of new facts takes its fixed share and no more.
+    assert sum(t.startswith("Used") for t in live) == 6
+
+
+def test_an_older_workers_archived_rules_do_not_all_come_back(tmp_path):
+    """Older builds moved learned rules to the archive for room without
+    retiring them, and a merge makes those live again."""
+    from fluid.codemode import behavior
+
+    old, here = SkillStore(tmp_path / "old"), SkillStore(tmp_path / "here")
+    extra = 6
+    for i in range(behavior.MAX_LEARNED_RULES + extra):
+        rule = f"When doing task {i}: use tool {i}."
+        old.save_memory(rule, provenance="user", durable=True, key=behavior.rule_key("all", rule),
+                        when="When working with the owner")
+    own = "When shipping: tag the build."
+    kept = old.save_memory(own, provenance="user", durable=True, protected=True,
+                           key=behavior.rule_key("all", own), when="When working with the owner")
+    packet = old._facts.export()
+    oldest = min((e for e in packet["entries"] if not e.get("protected")), key=lambda e: e["updated_at"])
+    for _ in range(2):  # a replay changes nothing
+        here._facts.merge(packet)
+        live = [m for m in here.memories() if behavior.is_rule_key(m.key)]
+        learned = {m.text for m in live if not m.protected}
+        assert len(learned) == behavior.MAX_LEARNED_RULES
+        assert oldest["text"] not in learned and kept.text in {m.text for m in live}
+
+
+def _learn(store, i):
+    from fluid.codemode import behavior
+
+    rule = f"When doing task {i}: use tool {i}."
+    return store.save_memory(rule, provenance="user", durable=True, key=behavior.rule_key("all", rule),
+                             when="When working with the owner")
+
+
+def _live_rules(store):
+    from fluid.codemode import behavior
+
+    return {m.text for m in store.memories() if behavior.is_rule_key(m.key) and not m.protected}
+
+
+def test_a_rule_learned_again_stays_after_the_next_merge(tmp_path):
+    from fluid.codemode import behavior
+
+    old, here = SkillStore(tmp_path / "old"), SkillStore(tmp_path / "here")
+    for i in range(behavior.MAX_LEARNED_RULES + 2):
+        _learn(old, i)
+    here._facts.merge(old._facts.export())
+    first = "When doing task 0: use tool 0."
+    assert first not in _live_rules(here)
+    _learn(here, 0)
+    for _ in range(2):
+        here._facts.merge(old._facts.export())
+        old._facts.merge(here._facts.export())
+        assert first in _live_rules(here) and first in _live_rules(old)
+    assert _live_rules(here) == _live_rules(old)
+    assert len(_live_rules(here)) == behavior.MAX_LEARNED_RULES
+
+
+def test_an_expired_rule_takes_no_place_from_a_live_one(tmp_path, monkeypatch):
+    from fluid.codemode import behavior
+
+    old, here = SkillStore(tmp_path / "old"), SkillStore(tmp_path / "here")
+    for i in range(behavior.MAX_LEARNED_RULES + 3):
+        _learn(old, i)
+    packet = old._facts.export()
+    newest = sorted(packet["entries"], key=lambda e: e["updated_at"])[-3:]
+    for entry in newest:
+        entry["expires_at"] = time.time() - 60
+    here._facts.merge(packet)
+    live = _live_rules(here)
+    assert len(live) == behavior.MAX_LEARNED_RULES
+    assert not live & {e["text"] for e in newest}
+
+
+def test_a_predecessor_restored_by_a_merge_stays_inside_the_limit(tmp_path):
+    """A deletion made on one worker brings back what the deleted rule had
+    replaced; rules learned elsewhere meanwhile must not push past the limit."""
+    from fluid.codemode import behavior
+
+    one, two = SkillStore(tmp_path / "one"), SkillStore(tmp_path / "two")
+    before = _learn(one, 0)
+    after = "When doing task 0: use the newer tool."
+    keeper = one.save_memory(after, provenance="user", durable=True, key=behavior.rule_key("all", after),
+                             when="When working with the owner", replaces=[before.id])
+    for i in range(1, behavior.MAX_LEARNED_RULES):
+        _learn(one, i)
+    two._facts.merge(one._facts.export())
+    _learn(two, 99)
+    one.delete_memory(keeper.id)
+    two._facts.merge(one._facts.export())
+    assert len(_live_rules(two)) <= behavior.MAX_LEARNED_RULES
+    assert after not in _live_rules(two)
+
+
 def test_loss_counters_are_local_not_imported_from_replicas(tmp_path, monkeypatch):
     source = SkillStore(tmp_path / "source")
     fill(source, monkeypatch)

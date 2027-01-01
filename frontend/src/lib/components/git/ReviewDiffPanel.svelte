@@ -28,7 +28,7 @@
 		/** Tells the host which scope is showing (stage/discard only fit 'working'). */
 		onScopeChange?: (scope: ReviewScope) => void;
 		/** Sends a line comment to the current chat; enables diff line selection. */
-		onAskAgent?: (prompt: string) => Promise<boolean>;
+		onAskAgent?: (prompt: string, comment: string) => Promise<boolean>;
 		/** Shown instead of line comments when there is no chat to send to. */
 		askAgentUnavailable?: string;
 	}

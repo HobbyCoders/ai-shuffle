@@ -48,6 +48,11 @@ class UserTurn(Op):
     # Explicit host provenance, never inferred from prompt text.
     host_time_note: bool = False
     accepted_at: float | None = None
+    # What the user themself wrote in this message, for the memory learner.
+    # None: a ``source="user"`` turn is all theirs (a bare engine has no other
+    # author). A host where agents, wakes and the app also start turns passes
+    # the exact words, "" when the user wrote none of them.
+    user_words: str | None = None
 
 
 @dataclass(kw_only=True)
@@ -107,6 +112,7 @@ class Steer(Op):
     origin: str = "user"  # "user" | "system"
     accepted_at: float | None = None
     automatic: bool = False  # recorded on the delivery (``SteerDelivery.automatic``)
+    user_words: str | None = None  # as on UserTurn; None: a user steer is all theirs
 
 
 @dataclass(kw_only=True)

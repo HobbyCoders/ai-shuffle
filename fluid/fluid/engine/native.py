@@ -2535,6 +2535,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 self._pending_steers[:0] = taken  # not delivered: still waiting
                 raise
             self._note_steer_authority(taken)
+            self._journal_steers(taken)
             return await self._emit(SteerDelivered(
                 session_id=sid, node_id=node.node_id, turn_id=turn_id,
                 steers=[_steer_receipt(*_steer_parts(op)) for op in taken],
@@ -2560,6 +2561,16 @@ class NativeLoop(BackgroundLifecycleMixin):
             if _is_user_steer(op):
                 self.ctx.extra["bash_file_guard_user_text"] = _steer_parts(op)[1]
 
+    def _learner_recorder(self) -> Any:
+        """Where conversation events are journaled: the code-mode session, else
+        the tool journal; None when this session does not journal."""
+        return self._codemode if self._codemode is not None else self._journal
+
+    def _journal_steers(self, taken: Sequence[Steer | AgentMessage | str]) -> None:
+        from fluid.codemode.journal import journal_steers
+
+        journal_steers(self._learner_recorder(), taken, self.model)
+
     def _take_steers(self) -> tuple[str, list[SteerDelivery]]:
         """Every waiting interjection, for the tool result about to be
         published: the marked text to append, and what it delivers. Synchronous,
@@ -2570,6 +2581,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         if any(_is_user_steer(op) for op in taken):
             self._batch_steered = True
         self._note_steer_authority(taken)
+        self._journal_steers(taken)
         deliveries = [
             SteerDelivery(
                 id=steer_id, text=text, sender=sender, origin=origin,
@@ -3514,11 +3526,12 @@ class NativeLoop(BackgroundLifecycleMixin):
         await self._append_node(sid, user_node)
         await self._mark_questions_delivered(question_ids)
         await self._mark_background_woken(op, sid, user_node.node_id, turn_id)
-        if self._codemode is not None:
+        recorder = self._learner_recorder()
+        if recorder is not None:
             # Episodic half of the continual journal: the intent behind the turn.
-            self._codemode.record_event("user", _plain_text(content), self.model)
-        elif self._journal is not None:
-            self._journal.record_event("user", _plain_text(content), self.model)
+            from fluid.codemode.journal import journal_prompt
+
+            journal_prompt(recorder, op, _plain_text(content), self.model)
         await self._start_and_loop(sid, turn_id, user_node)
 
     async def holds_pinned_block(

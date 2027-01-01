@@ -5,6 +5,7 @@
  * Plain .ts file — no $state/$derived/$effect runes (rune-free so it can be imported before component init).
  */
 
+import { noteAppWritten, typedPart } from './app-written';
 import { get } from 'svelte/store';
 import { isLocalRunner, workerInstalls } from '../worker-presence';
 import type { ActiveSessionState } from '../active-session';
@@ -247,7 +248,7 @@ export interface MessageSenderDeps {
  *  order. `made` names the chat the create made the moment its id is known,
  *  before any wait, so a send made in that chat after a leave and reopen
  *  goes after this create's first query. */
-export type Creation = { holdUntil: (after: CreationEnd) => void; made: (chat: string) => void; awayRefused?: () => void };
+export type Creation = { holdUntil: (after: CreationEnd) => void; made: (chat: string) => void; awayRefused?: () => void; ownerWords?: string };
 /** The wrapper's end-of-turn callback for one send (see sendMessage). */
 type LetNextGo = ((after?: CreationEnd) => void) & { made?: (chat: string) => void };
 
@@ -259,6 +260,10 @@ interface SendMessageOptions {
 	pendingUploadPaths?: string[];
 	pendingUploadReferences?: import('$lib/api/rewind').UploadReference[];
 	compactFirst?: boolean;
+	/** For a message the app wrote (a marked element, a diff comment, a card):
+	 *  the part the user typed, '' for none. The memory learner takes only that
+	 *  as their words. Left out, the whole prompt is theirs. */
+	ownerWords?: string;
 	/** The composer's check that the user is still where they sent from
 	 *  (send-destination.ts). Read once the send knows its target; false
 	 *  sends nothing, sets no error, and the caller keeps the draft (#1077). */
@@ -281,6 +286,16 @@ interface SendMessageOptions {
 	/** A new chat's send with Away, whose page was left, made no chat: the caller
 	 *  keeps Away with its words. The send then returns false. */
 	onAwayRefused?: () => void;
+}
+
+/** What the user wrote in this message, as the caller knows it or as what the
+ *  app put into their draft shows. A message the app wrote is remembered: it can
+ *  come back as a draft (unsend, rewind) and be sent again as if typed. */
+function ownWords(prompt: string, options?: SendMessageOptions): string | undefined {
+	const stated = options?.ownerWords ?? options?.creation?.ownerWords;
+	if (stated === undefined) return typedPart(prompt);
+	noteAppWritten(prompt, stated);
+	return stated;
 }
 
 /** A create the worker answered and did not take. A lost answer proves nothing. */
@@ -306,7 +321,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 	 *  socket starts it in the background, and that chat's feed shows it. False:
 	 *  it did not go out, and its words are the caller's to give back. A refusal
 	 *  gives them back to that chat, as for any send in it. */
-	async function sendDetachedQuery(owner: number, sessionId: string, prompt: string, profile: string, project: string, overrides: unknown, uploadPaths?: string[]): Promise<boolean> {
+	async function sendDetachedQuery(owner: number, sessionId: string, prompt: string, profile: string, project: string, overrides: unknown, uploadPaths?: string[], ownerWords?: string): Promise<boolean> {
 		if (!wsConn.isConnected()) {
 			wsConn.connect();
 			await waitForConnectionVoid();
@@ -323,6 +338,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			profile,
 			project,
 			overrides,
+			owner_words: ownerWords,
 			upload_paths: uploadPaths?.length ? uploadPaths : undefined,
 		});
 		if (!sent) {
@@ -697,7 +713,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				// leaving during the create says nothing about the message.
 				const bootClaim = claimBootSend();
 				let accepted = false;
-				const creation: Creation = { holdUntil: (after) => letNextGo?.(after), made: (chat) => letNextGo?.made?.(chat), awayRefused: options?.onAwayRefused };
+				const creation: Creation = { holdUntil: (after) => letNextGo?.(after), made: (chat) => letNextGo?.made?.(chat), awayRefused: options?.onAwayRefused, ownerWords: ownWords(prompt, options) };
 				let createEnded!: () => void;
 				let createOver = false;
 				letNextGo?.({ ended: () => createOver, done: new Promise<void>(resolve => { createEnded = resolve; }) });
@@ -932,6 +948,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					type: 'query',
 					client_message_id: clientMessageId,
 					prompt,
+					owner_words: ownWords(prompt, options),
 					session_id: _state.sessionId,
 					profile: queryProfileId,
 					project: _state.project || undefined,
@@ -1228,7 +1245,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 				if (creationGen !== internal.worktreeCreationGeneration) {
 					console.debug('[Worktree] User navigated away during createWorktree, sending query in background');
-					return prompt && await sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths)
+					return prompt && await sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths, creation?.ownerWords)
 						? response.session_id : null;
 				}
 
@@ -1243,7 +1260,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 				if (prompt && creationGen !== internal.worktreeCreationGeneration) {
 					console.debug('[Worktree] User navigated away during WS connect wait');
-					return await sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths)
+					return await sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths, creation?.ownerWords)
 						? response.session_id : null;
 				}
 
@@ -1443,6 +1460,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					profile_id: queryProfileId,
 					create_new_branch: true,
 					prompt,
+					owner_words: creation?.ownerWords,
 					client_message_id: clientMessageId,
 					overrides: Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined,
 					// Remote-only compose reaches here with files only when another
@@ -1497,7 +1515,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					// Fallback only needed if backend didn't start the query
 					// (e.g. spawn failed). In that case fire WS query if we can.
 					return !!response.query_started
-						|| sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
+						|| sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined, undefined, creation?.ownerWords);
 				}
 
 				// Atomic state commit: sessionId + streaming flags land in the
@@ -1572,7 +1590,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				}
 
 				if (creationGen !== internal.worktreeCreationGeneration) {
-					return sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
+					return sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined, undefined, creation?.ownerWords);
 				}
 
 				// Open the new chat's feed before its first turn goes out, as the

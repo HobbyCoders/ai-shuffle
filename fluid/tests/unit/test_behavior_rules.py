@@ -62,7 +62,7 @@ def test_rule_keys_carry_the_family_and_permission_grants_are_refused():
 # ─── the <rule> channel ─────────────────────────────────────────────────────
 
 def _correction(store: SkillStore) -> None:
-    store.journal_append({"kind": "user", "session": "s1",
+    store.journal_append({"kind": "user", "by": "owner", "session": "s1",
                           "text": "Stop opening draft PRs, I told you real PRs only."})
     store.journal_append(edit_cell(1))
     store.journal_append({"kind": "assistant", "session": "s1", "text": "Opened PR."})
@@ -97,8 +97,8 @@ async def test_a_rule_whose_quote_the_user_never_wrote_is_refused(tmp_path):
 
 
 def test_a_quote_carries_the_family_of_the_model_it_was_said_to():
-    entries = [{"kind": "user", "text": "Stop opening draft PRs.", "model": "claude-opus-5-5"},
-               {"kind": "user", "text": "Lead with the result please."},
+    entries = [{"kind": "user", "by": "owner", "text": "Stop opening draft PRs.", "model": "claude-opus-5-5"},
+               {"kind": "user", "by": "owner", "text": "Lead with the result please."},
                {"kind": "assistant", "text": "draft PRs are fine", "model": "gpt-6.2-sol"}]
     assert behavior.quote_families("draft PRs", entries, default="gpt") == {"claude"}
     assert behavior.quote_families("lead with the RESULT", entries, default="gpt") == {"gpt"}
@@ -107,7 +107,7 @@ def test_a_quote_carries_the_family_of_the_model_it_was_said_to():
 
 async def test_a_rule_for_a_family_the_user_was_not_talking_to_is_refused(tmp_path):
     store = SkillStore(tmp_path)
-    store.journal_append({"kind": "user", "session": "s1", "model": "claude-opus-5-5",
+    store.journal_append({"kind": "user", "by": "owner", "session": "s1", "model": "claude-opus-5-5",
                           "text": "Stop opening draft PRs, I told you real PRs only."})
     store.journal_append(edit_cell(1))
     store.journal_append({"kind": "assistant", "session": "s1", "text": "Opened PR."})

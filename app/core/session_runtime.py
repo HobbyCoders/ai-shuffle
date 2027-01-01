@@ -1754,6 +1754,11 @@ class SessionRuntime:
         turn_overrides["turn_person_entered"] = person_entered
         turn_overrides["turn_answered_automatically"] = await asyncio.to_thread(
             turn_answered_automatically, self.turn)
+        # The owner's own words in it, for the memory learner ("" for a wake,
+        # a brief or a peer's message). Host-set like the values above.
+        from app.core.owner_words import turn_owner_words
+
+        turn_overrides["turn_user_words"] = await asyncio.to_thread(turn_owner_words, self.turn)
         from app.core.time_awareness import owner_message_receipt
 
         owner_receipt = owner_message_receipt(self.turn)
@@ -2384,10 +2389,13 @@ class SessionRuntime:
                     steer_id = (command_id if isinstance(command_id, str)
                                 and command_id.startswith("client-") else row_id)
                     self._steer_ids[row_id] = steer_id
+                    from app.core.owner_words import owner_words
                     from app.core.time_awareness import owner_message_receipt
 
+                    words = await asyncio.to_thread(owner_words, row)
                     await adapter.steer(_with_voice_note(prompt, row.get("payload")), id=steer_id,
                                         accepted_at=owner_message_receipt(row)["owner_message_at"],
+                                        **({"user_words": words} if words else {}),
                                         **_steer_automatic(row))
                     if (row.get("payload") or {}).get("forwarded_voice"):
                         self.forwarded_voice = True

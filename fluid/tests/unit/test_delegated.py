@@ -1796,6 +1796,23 @@ async def test_delegated_turns_feed_the_continual_journal() -> None:
     assert journal.closed
 
 
+async def test_a_turn_the_user_did_not_write_is_not_journaled_as_theirs() -> None:
+    store = MemoryStore()
+    sid = (await store.create_session()).session_id
+    journal = _Journal()
+    loop = DelegatedLoop(store=store, model="claude-fake", claude_cmd=_cmd(), session_id=sid,
+                         env={"FAKE_CLAUDE_SCENARIO": "a"}, journal=journal)
+    try:
+        for op in (UserTurn(content="brief from an agent", user_words=""),
+                   UserTurn(content="<note/> rename it", user_words="rename it")):
+            await loop.submit(op)
+            await loop.wait_turn()
+    finally:
+        await loop.aclose()
+    started = [e for e in journal.events if e[0] == "event" and e[1] != "assistant"]
+    assert started == [("event", "prompt", "brief from an agent"), ("event", "user", "rename it")]
+
+
 # ─── CLI-side compaction (compact_boundary frames) ───────────────────────────
 
 

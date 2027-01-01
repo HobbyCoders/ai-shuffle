@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request
 
 import hashlib
 from pydantic import BaseModel, Field
+from app.core.owner_words import owner_words_payload
 from app.core.ttl_cache import TTLCache
 
 from app.db import database, mobile_tool_identity
@@ -560,7 +561,7 @@ async def _create_remote_branch_session(
     query_started = False
     if prompt:
         try:
-            payload: dict = {}
+            payload: dict = owner_words_payload(body.owner_words)
             if api_user_id:
                 payload["api_user_id"] = api_user_id
             if upload_blob_ids:
@@ -827,6 +828,7 @@ async def _create_v2_branch_session(
                 # The opening prompt, person-entered when the owner sent it.
                 person_entered=entry,
                 payload={
+                    **owner_words_payload(body.owner_words),
                     **({"api_user_id": api_user_id} if api_user_id else {}),
                     **({"upload_paths": list(migrated_paths.values())} if migrated_paths else {}),
                 } or None,

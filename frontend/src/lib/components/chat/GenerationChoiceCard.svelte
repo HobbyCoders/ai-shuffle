@@ -328,7 +328,7 @@
 			const view = saveOutcome(result || null, kind);
 			if (view) outcome = { index, verb: savedVerb(kept), view };
 			if (variant === 'chat') {
-				const sent = await activeSession.sendMessage(pickMessage(tool, kind, option, chosen, priceView(quoteAt(index).price, kind), kept), turn ? { turn } : undefined);
+				const sent = await activeSession.sendMessage(pickMessage(tool, kind, option, chosen, priceView(quoteAt(index).price, kind), kept), { ownerWords: '', ...(turn ? { turn } : {}) });
 				if (!canAct(sourceSessionId)) return;
 				if (sent === false) throw new Error('Your pick was saved, but the reply could not be sent. Reply in the chat instead.');
 			}

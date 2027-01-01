@@ -281,6 +281,12 @@ export function tweakLines(change: Pick<DesignChange, 'detail' | 'tweaks'>): str
 	return lines;
 }
 
+/** What the user typed in `changes`: the rest of the message is the app's and
+ *  the page's text. */
+export function designNotes(changes: readonly Pick<DesignChange, 'note'>[]): string {
+	return changes.map((c) => c.note.trim()).filter(Boolean).join('\n');
+}
+
 /** True when a change says nothing yet: no note and nothing tried. */
 export function isEmptyChange(change: Pick<DesignChange, 'note' | 'tweaks'>): boolean {
 	return !change.note.trim() && Object.keys(change.tweaks).length === 0;

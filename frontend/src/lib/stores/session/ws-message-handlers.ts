@@ -12,6 +12,7 @@
  * - Session history loads via the feed's from_seq=0 replay, not WS.
  */
 
+import { noteAppWritten } from './app-written';
 import { forgetProseQuestion, noteLocalRowStamp, observeLastUserMessage } from './prose-questions';
 import type { PermissionRequest as PermissionRequestType, UserQuestionRequest } from '$lib/api/client';
 import type { ActiveSessionState, StreamingSessionInfo } from '../active-session';
@@ -534,12 +535,14 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				}
 				queueHydration.snapshot(state.sessionId, 'available');
 				const messages = (syncData?.queued_messages ?? []) as Array<{
-					id: string; content: string; created_at: string; client_message_id?: string; command_id?: string; upload_paths?: string[]; recorded?: boolean;
+					id: string; content: string; created_at: string; client_message_id?: string; command_id?: string; upload_paths?: string[]; recorded?: boolean; owner_words?: string;
 				}>;
 				const rows = messages.map(m => {
 					const clientMessageId = m.client_message_id ?? m.command_id;
 					// The row's recorded attachments, or (from an older worker) this
 					// page's own record of what its send carried.
+					// Sent from another device, it can still be unsent and edited here.
+					if (typeof m.owner_words === 'string') noteAppWritten(m.content, m.owner_words);
 					const uploadPaths = Array.isArray(m.upload_paths) && m.upload_paths.length
 						? m.upload_paths : pendingQueue.sendUploadPaths(clientMessageId);
 					return {

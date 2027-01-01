@@ -896,11 +896,13 @@ class CodeModeSession:
             except Exception:
                 pass
 
-    def record_event(self, kind: str, text: str, model: str | None = None) -> None:
+    def record_event(self, kind: str, text: str, model: str | None = None,
+                     *, mid_turn: bool = False) -> None:
         """Journal a conversation event — the episodic half of the journal.
 
-        ``kind`` is ``"user"`` (the prompt that started a turn) or
-        ``"assistant"`` (the turn's final text). Synthesis reads these for the
+        ``kind`` is ``"user"`` (what the user wrote), ``"prompt"`` (what
+        started a turn that the user did not write) or ``"assistant"`` (the
+        turn's final text). Synthesis reads these for the
         intent and feedback surrounding the executed cells: *why* a workflow
         ran and whether the user accepted it. No-op without a store; never
         raises (called from the engine's turn path).
@@ -910,7 +912,7 @@ class CodeModeSession:
         # not an echo of facts that are already saved.
         if self._skills is None:
             return
-        entry = conversation_entry(kind, text, _JOURNAL_EVENT_CAP, model)
+        entry = conversation_entry(kind, text, _JOURNAL_EVENT_CAP, model, mid_turn=mid_turn)
         if entry is None:
             return
         try:

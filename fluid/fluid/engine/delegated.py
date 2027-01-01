@@ -3657,7 +3657,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
                 model=self.model, provider=self.provider, source=op.source, automatic=op.automatic,
             ))
-            self._journal_turn_start(content)
+            self._journal_turn_start(op, content)
             self._turn_compact_requested = _is_compact_command(content)
             self._turn_emergency_compaction = (
                 self._turn_compact_requested and bool(getattr(op, "emergency_compaction", False))
@@ -4213,16 +4213,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     # ─── continual journal ───────────────────────────────────────────────
 
-    def _journal_turn_start(self, content: list[Any]) -> None:
+    def _journal_turn_start(self, op: UserTurn, content: list[Any]) -> None:
         if self._journal is None:
             return
+        from fluid.codemode.journal import journal_prompt
+
         try:
             self._journal.begin_turn()
             text = " ".join(
                 getattr(block, "text", "") for block in content
                 if isinstance(block, Text)
             ).strip()
-            self._journal.record_event("user", text, self.model)
+            journal_prompt(self._journal, op, text, self.model)
         except Exception:  # noqa: BLE001 — learning never breaks a turn
             logger.debug("journal turn start failed", exc_info=True)
 
@@ -4870,6 +4872,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         stream-json, so this receipt is the only record that places it in
         the transcript.
         """
+        from fluid.codemode.journal import journal_steers
+
+        journal_steers(self._journal, peers, self.model)
         deliveries = [
             SteerDelivery(id=op.id, text=op.text, accepted_at=op.accepted_at, automatic=op.automatic)
             if isinstance(op, Steer)
