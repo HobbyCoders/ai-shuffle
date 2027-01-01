@@ -387,33 +387,41 @@ def _owns_temp(root, proc):
 
 
 def _temp_uses(root, proc, cutoff, deadline):
-    """What live processes need in ``root`` beyond cwd and open files, and the
-    cutoff for entries without a receipt; None if the deadline came first."""
+    """What live processes need in ``root`` beyond cwd and open files, the names of
+    sockets that may be anywhere in it, and the cutoff for entries without a
+    receipt; None if the deadline came first."""
     def read(path):
         return os.fsdecode(path.read_bytes())
 
     # A bound socket's path is here only, also for the app's own and for opaque
-    # processes. Nothing tells whose cwd a relative one started from.
-    uses = {os.path.normpath(os.path.join(root, line.split(maxsplit=7)[-1]))
-            for line in read(proc / "net" / "unix").splitlines()}
+    # processes. Nothing tells from which folder a relative one started.
+    bound = [fields[7] for line in read(proc / "net" / "unix").splitlines()[1:]
+             if len(fields := line.split(maxsplit=7)) == 8]
+    uses = {os.path.normpath(name) for name in bound}
+    sockets = {os.path.basename(name) for name in bound if name[0] not in "/@"}
     booted = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
     for pid in filter(str.isdigit, os.listdir(proc)):
         if time.monotonic() >= deadline:
             return None
         base = proc / pid
-        try:
-            words = read(base / "cmdline").split("\0")
-            # The app is closed to others and may not read this one file of its own.
-            words += (map("=".join, os.environ.items()) if int(pid) == os.getpid()
-                      else read(base / "environ").split("\0"))
-            uses.update(words)
-            uses.update(read(base / "maps").splitlines())
-            cwd = os.readlink(base / "cwd")
-            uses.update(os.path.normpath(os.path.join(cwd, part))
-                        for word in words for part in (word, word.partition("=")[2], *re.split("[=:]", word)))
-        except (FileNotFoundError, ProcessLookupError):
-            continue  # exited during observation
-        except PermissionError:
+        cwd, unread = "", False
+        for source in ("cwd", "cmdline", "environ", "maps"):
+            try:
+                if source == "cwd":
+                    cwd = os.readlink(base / source)
+                elif source == "maps":
+                    uses.update(read(base / source).splitlines())
+                else:
+                    # The app is closed to others and may not read this one file of its own.
+                    words = (["=".join(item) for item in os.environ.items()]
+                             if source == "environ" and int(pid) == os.getpid()
+                             else read(base / source).split("\0"))
+                    uses.update(words)
+                    uses.update(os.path.normpath(os.path.join(cwd, part)) for word in words
+                                for part in (word, word.partition("=")[2], *re.split("[=:]", word)))
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                unread = True  # what the other reads give still counts
+        if unread:
             try:
                 status = dict(line.split(":", 1) for line in read(base / "status").splitlines() if ":" in line)
             except (FileNotFoundError, ProcessLookupError):
@@ -428,7 +436,7 @@ def _temp_uses(root, proc, cutoff, deadline):
             started = process_identity(int(pid), proc)
             if started is not None:
                 cutoff = min(cutoff, booted + int(started) / os.sysconf("SC_CLK_TCK"))
-    return {use for use in uses if f"{root}/" in use}, cutoff
+    return {use for use in uses if f"{root}/" in use}, sockets, cutoff
 
 
 class _Kept(Exception):
@@ -440,7 +448,8 @@ class Backlog:
 
     def __init__(self):
         self.names = []  # folders not dealt with yet; the last one is next
-        self.tree = None  # the folder being checked: its identity, the paths not seen yet, the folders seen
+        self.tree = None  # the folder being checked: its identity, the paths not seen yet, the ctimes seen
+        self.sockets = frozenset()  # names of live sockets that may be in any folder
         self.cut = None  # the git store whose check the last deadline cut off
         self.more = False  # the last pass ran out of time, not out of work
         self.reported = set()
@@ -534,13 +543,17 @@ def _check_git_store(path, root, deadline):
         raise _Kept("it holds a git store whose working folder is unknown")
 
 
+def _live_socket(path, info, backlog):
+    return stat.S_ISSOCK(info.st_mode) and os.path.basename(path) in backlog.sockets
+
+
 def _check_tree(root, backlog, cutoff, device, deadline, unmarked):
     """See every entry before any is deleted; False if the deadline came first.
 
     Without a receipt nothing tells when a file came, and unpacking, copying and
     linking give new ones old mtimes: then ctime counts, which cannot be set.
     """
-    _, pending, folders = backlog.tree
+    _, pending, seen = backlog.tree
     while pending:
         if time.monotonic() >= deadline:
             return False
@@ -549,12 +562,16 @@ def _check_tree(root, backlog, cutoff, device, deadline, unmarked):
         if (info.st_dev != device or (info.st_ctime if unmarked else last_written(info)) > cutoff
                 or unmarked and info.st_uid != os.getuid()):
             raise _Kept
-        if stat.S_ISDIR(info.st_mode):
-            if info.st_mode & 0o500 != 0o500:
-                os.close(open_directory(path, device))
+        folder = stat.S_ISDIR(info.st_mode)
+        if folder and info.st_mode & 0o500 != 0o500:
+            os.close(open_directory(path, device))
+            info = os.lstat(path)  # giving access renewed the ctime
+        if unmarked:
+            if _live_socket(path, info, backlog):
+                raise _Kept
+            seen[path] = info.st_ctime_ns
+        if folder:
             names = os.listdir(path)
-            if unmarked:
-                folders.append(path)
             if "HEAD" in names and "objects" in names:
                 try:
                     _check_git_store(path, root, deadline)
@@ -567,9 +584,9 @@ def _check_tree(root, backlog, cutoff, device, deadline, unmarked):
             pending.extend(os.path.join(path, name) for name in names)
         elif os.path.basename(path) in {".git", "gitdir", "commondir"}:
             _check_git_file(path, info, root)
-    # Something may have been put into a folder that an earlier pass saw. This last
-    # look takes no break, or it would leave the same gap; it only needs the folders.
-    if any(os.lstat(path).st_ctime > cutoff for path in folders):
+    # Anything may have changed since an earlier pass saw it. This last look takes no
+    # break, or it would leave the same gap.
+    if any(os.lstat(path).st_ctime_ns != ctime for path, ctime in seen.items()):
         raise _Kept
     return True
 
@@ -617,7 +634,7 @@ def _reap_unmarked(path, uses, cutoff, deadline, backlog):
     if info.st_uid != os.getuid() or any(str(path).removesuffix(UNMARKED_REMOVED) in use for use in uses):
         return False
     if not stat.S_ISDIR(info.st_mode):
-        if info.st_ctime > cutoff:
+        if info.st_ctime > cutoff or _live_socket(path, info, backlog):
             return False
         path.unlink()
         return True
@@ -629,7 +646,7 @@ def _delete(path, info, begun, cutoff, deadline, backlog, *, unmarked=False):
         refuse_mounts(path)
         identity = (info.st_dev, info.st_ino)
         if backlog.tree is None or backlog.tree[0] != identity:
-            backlog.tree = (identity, [str(path)], [])
+            backlog.tree = (identity, [str(path)], {})
         if not _check_tree(path, backlog, cutoff, info.st_dev, deadline, unmarked):
             return None
         # Recheck identity immediately before the deletion, which follows no link.
@@ -666,7 +683,7 @@ def sweep(root=None, *, ttl=21600, proc=Path("/proc"), now=None, backlog=None, e
             if found is None:
                 _disabled("process scan deadline reached")
                 return 0
-            uses, unmarked_cutoff = found
+            uses, backlog.sockets, unmarked_cutoff = found
             uses.update(use for use in references if f"{root}/" in use)
         if not backlog.names:
             backlog.names = [name for name in os.listdir(root) if everything or name.startswith(PREFIXES)]

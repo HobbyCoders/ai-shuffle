@@ -917,12 +917,14 @@ copied and hard-linked files keep old modification times. An entry stays if it, 
 anything in it, belongs to another user, if a live process uses it, or if the rules
 above for outside repositories and mounts keep it. Use means: cwd, open or mapped
 file, bound Unix socket, or a path in the command line or environment, also a relative
-one. When a process of our user or root cannot be inspected, such as a second app
-instance, everything changed since it started stays too. A process that keeps a path
-only in its memory, and touches it less than once a day, is not detected. Put anything
-that must last elsewhere. This part does not run for previews, dev instances and
-tests, when `TMPDIR` names another folder, or when `/tmp` is itself a mount (it may be
-shared). On desktop installs folders without a receipt are never touched.
+one. A socket bound under a relative name keeps every entry with a socket file of that
+name. Relative paths of another user's process are not resolved. When a process of our
+user or root cannot be inspected, such as a second app instance, everything changed
+since it started stays too. A process that keeps a path only in its memory, and
+touches it less than once a day, is not detected. Put anything that must last
+elsewhere. This part does not run for previews, dev instances and tests, when `TMPDIR`
+names another folder, or when `/tmp` is itself a mount (it may be shared). On desktop
+installs folders without a receipt are never touched.
 
 Set `AI_SHUFFLE_SCRATCH_REAPER=0` to disable this maintenance task.
 

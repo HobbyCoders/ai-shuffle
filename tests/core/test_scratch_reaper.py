@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -1161,36 +1162,52 @@ def test_file_rewritten_in_place_with_an_old_modification_time_keeps_its_folder(
     assert reaper.sweep(path.parent, everything=True, now=now + 60) == 1
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_folder_filled_between_two_passes_stays(tmp_path, monkeypatch, changed):
-    root, source = tmp_path / "temp", tmp_path / "source"
-    checked = root / "work/checked"
-    checked.mkdir(parents=True)
-    (checked / "file").touch()
-    source.touch()
-    os.utime(source, (1, 1))
+@pytest.mark.parametrize("locked", ["work", "work/sub"])
+def test_folder_without_permissions_goes_in_the_same_round(tmp_path, locked):
+    # Giving access back renews its ctime; that is not somebody's use of it.
+    root = tmp_path / "temp"
+    (root / "work/sub").mkdir(parents=True)
+    (root / "work/sub/file").touch()
+    (root / locked).chmod(0)
     time.sleep(0.05)
     now = time.time() + DAY
     time.sleep(0.05)
-    clock, listdir, backlog = [1000.0], os.listdir, reaper.Backlog()
+    assert reaper.sweep(root, everything=True, now=now) == 1
+    assert not list(root.iterdir())
 
-    def slow(path):
-        if Path(path) == checked:
+
+@pytest.mark.parametrize("changed", [None, "new", "checked file"])
+def test_folder_changed_between_two_passes_stays(tmp_path, monkeypatch, changed):
+    root, source = tmp_path / "temp", tmp_path / "source"
+    work = root / "work"
+    work.mkdir(parents=True)
+    files = {work / "a", work / "b"}
+    for file in (*files, source):
+        file.touch()
+        os.utime(file, (1, 1))
+    time.sleep(0.05)
+    now = time.time() + DAY
+    time.sleep(0.05)
+    clock, lstat, backlog, checked = [1000.0], os.lstat, reaper.Backlog(), []
+
+    def slow(path, **kw):
+        if Path(path) in files and not checked:
+            checked.append(Path(path))
             clock[0] += 3
-        return listdir(path)
+        return lstat(path, **kw)
 
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(os, "listdir", slow)
+    monkeypatch.setattr(os, "lstat", slow)
     assert reaper.sweep(root, everything=True, now=now, backlog=backlog) == 0
-    assert backlog.more and backlog.tree[1] == [str(checked / "file")]
+    assert backlog.more and backlog.tree[1] == [str(file) for file in files - set(checked)]
     if changed:
-        shutil.copy2(source, checked / "new")
+        shutil.copy2(source, work / "new" if changed == "new" else checked[0])
     assert reaper.sweep(root, everything=True, now=now, backlog=backlog) == (not changed)
-    assert not backlog.more and (checked / "file").exists() == (checked / "new").exists() == changed
+    assert not backlog.more and work.exists() == bool(changed)
 
 
 @pytest.mark.parametrize("use", ["map", "socket", "environment", "argument", "relative argument", "relative option",
-                                 "relative socket", "relative environment", "relative list"])
+                                 "relative socket", "moved socket", "relative environment", "relative list"])
 def test_entries_a_live_process_uses_survive(tmp_path, use):
     # A short root: a socket path has at most 107 bytes.
     with tempfile.TemporaryDirectory(prefix="reap-") as root:
@@ -1204,10 +1221,13 @@ def test_entries_a_live_process_uses_survive(tmp_path, use):
                     f"fd = os.open({str(path / 'data')!r}, os.O_RDONLY)\n"
                     "assert libc.mmap(None, ctypes.c_size_t(4096), 1, 2, fd, ctypes.c_long(0)) != ctypes.c_void_p(-1).value\n"
                     "os.close(fd)\n")
-        elif use in ("socket", "relative socket"):
-            cwd = "/" if use == "socket" else root
-            name = str(path / "s") if use == "socket" else "quiet/s"
-            code = f"import socket; s = socket.socket(socket.AF_UNIX); s.bind({name!r})\n"
+        elif use.endswith("socket"):
+            # The system keeps the name as it was given, and not from which folder.
+            cwd = "/" if use == "socket" else tmp_path
+            name = str(path / "s") if use == "socket" else os.path.relpath(path / "s", tmp_path)
+            code = f"import os, socket; s = socket.socket(socket.AF_UNIX); s.bind({name!r})\n"
+            if use == "moved socket":
+                code += "os.chdir('/')\n"
         elif use == "environment":
             env["PGDATA"] = str(path / "pg")
         elif use in ("relative environment", "relative list"):
@@ -1231,6 +1251,50 @@ def test_entries_a_live_process_uses_survive(tmp_path, use):
         finally:
             child.communicate("\n", timeout=10)
         assert sweep_all(root) == 1
+
+
+def test_live_socket_with_a_relative_name_stays_itself(tmp_path, monkeypatch):
+    root = tmp_path / "temp"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    with socket.socket(socket.AF_UNIX) as live, socket.socket(socket.AF_UNIX) as dead:
+        live.bind("live")
+        dead.bind("dead")
+        dead.close()
+        monkeypatch.chdir("/")
+        assert sweep_all(root) == 1
+        assert [path.name for path in root.iterdir()] == ["live"]
+    assert sweep_all(root) == 1
+
+
+@pytest.mark.parametrize("error", [PermissionError, ProcessLookupError])
+@pytest.mark.parametrize("refused, lost", [
+    ("cwd", "relative"), ("cmdline", "argument relative"), ("environ", "environment"), ("maps", "map")])
+def test_one_refused_read_does_not_lose_the_others(tmp_path, opaque_python_process, monkeypatch, refused, lost, error):
+    proc, target = opaque_python_process
+    (proc / "net").symlink_to("/proc/net")
+    root, uid = tmp_path / "temp", os.getuid() + 1
+    names = {"argument", "relative", "environment", "map"}
+    for name in names:
+        (root / name).mkdir(parents=True)
+    (target / "status").write_text(f"Name:\tpython\nUid:\t{uid} {uid} {uid} {uid}\n")
+    (target / "cmdline").write_text(f"python\0-m\0http.server\0--directory\0{root}/argument\0relative/page\0")
+    (target / "environ").write_text(f"DATA={root}/environment\0")
+    (target / "maps").write_text(f"7f00-7f01 r--p 00000000 00:01 1    {root}/map/library.so\n")
+    (target / "cwd").symlink_to(root)
+    read_bytes, readlink = Path.read_bytes, os.readlink
+
+    def guard(original):
+        def read(path, *args, **kw):
+            if Path(path) == target / refused:
+                raise error("refused")
+            return original(path, *args, **kw)
+        return read
+
+    monkeypatch.setattr(Path, "read_bytes", guard(read_bytes))
+    monkeypatch.setattr(os, "readlink", guard(readlink))
+    sweep_all(root, proc=proc)
+    assert {path.name for path in root.iterdir()} == names - set(lost.split())
 
 
 def test_hardened_app_sweeps_and_keeps_what_it_uses_itself(tmp_path):
