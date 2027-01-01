@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+from collections import deque
 
 import httpx
 
@@ -139,8 +140,7 @@ class PeerTerminal(StreamTerminal):
         except PermissionError as exc:
             raise TerminalError("too_many_terminals", str(exc), 429) from None
         self.pending_size = None
-        self._pending_input = bytearray()
-        self._send_lock = asyncio.Lock()
+        self._input = deque()  # In order: typed bytes, or a paste as (text, future of its mode).
         self._sender = None
         self._peer_closed = False
         self._client = httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(
@@ -162,9 +162,11 @@ class PeerTerminal(StreamTerminal):
         self.task.add_done_callback(lambda _: terminal_relay.forget(self.lease))
 
     async def paste(self, text):
-        async with self._send_lock:  # After what was typed before it, before what is typed next.
-            await self._send_pending()
-            return (await self.call("paste", text=text))["mode"]
+        self._require_open()
+        mode = asyncio.get_running_loop().create_future()
+        self._input.append((text, mode))
+        self._send_soon()
+        return await mode
 
     async def call(self, op, **body):
         try:
@@ -206,6 +208,7 @@ class PeerTerminal(StreamTerminal):
         self._peer_closed = True
         if self._sender:
             self._sender.cancel()
+        self._drop_input(TerminalError("terminal_exited", "This terminal has exited.", 409))
         logger.info("peer terminal closed worker=%s terminal=%s", self.target["worker_id"], self.id)
         try:
             # Revocation only reduces access, so it remains valid if the owner
@@ -223,12 +226,17 @@ class PeerTerminal(StreamTerminal):
         finally:
             await self._close_peer()
 
-    async def write(self, data):
-        if self.state == service.STATE_EXITED:
+    def _require_open(self):
+        if self._peer_closed or self.state == service.STATE_EXITED:
             raise TerminalError("terminal_exited", "This terminal has exited.", 409)
-        if len(self._pending_input) + len(data) > INPUT_MAX_PENDING_BYTES:
+
+    async def write(self, data):
+        self._require_open()
+        if sum(len(item) for item in self._input if isinstance(item, bytearray)) + len(data) > INPUT_MAX_PENDING_BYTES:
             raise TerminalError("terminal_unresponsive", "The terminal isn't reading input right now. Try again in a moment.", 409)
-        self._pending_input += data
+        if not self._input or not isinstance(self._input[-1], bytearray):
+            self._input.append(bytearray())
+        self._input[-1] += data
         self._send_soon()
 
     def _send_soon(self):
@@ -236,28 +244,45 @@ class PeerTerminal(StreamTerminal):
             self._sender = asyncio.create_task(self._send())
 
     async def _send(self):
-        async with self._send_lock:
-            try:
-                await self._send_pending()
-            except TerminalError as exc:
-                for viewer in list(self.viewers):
-                    viewer.push_state({"type": "error", "code": exc.code, "message": exc.message})
-
-    async def _send_pending(self):
         """Send the waiting size and input, one call at a time so order holds."""
-        try:
-            while self.pending_size or self._pending_input:
+        while self.pending_size or self._input:
+            typed = False
+            try:
                 if self.pending_size:
                     (cols, rows), self.pending_size = self.pending_size, None
                     await self.call("resize", cols=cols, rows=rows)
-                if self._pending_input:
-                    data = base64.b64encode(self._pending_input).decode("ascii")
-                    self._pending_input.clear()
-                    await self.call("write", data=data)
-        except TerminalError:
-            # The rest of a command whose start may be lost must not run.
-            self._pending_input.clear()
+                if self._input:
+                    item = self._input.popleft()
+                    typed = isinstance(item, bytearray)
+                    if typed:
+                        await self.call("write", data=base64.b64encode(item).decode("ascii"))
+                    else:
+                        await self._send_paste(*item)
+            except TerminalError as exc:
+                # The rest of a command whose start may be lost must not run.
+                if self._drop_input(exc) or typed:
+                    for viewer in list(self.viewers):
+                        viewer.push_state({"type": "error", "code": exc.code, "message": exc.message})
+
+    async def _send_paste(self, text, mode):
+        try:
+            result = (await self.call("paste", text=text))["mode"]
+        except BaseException as exc:
+            if not mode.done():
+                mode.set_exception(exc if isinstance(exc, TerminalError) else
+                                   TerminalError("terminal_exited", "This terminal has exited.", 409))
             raise
+        if not mode.done():  # Its caller may have gone away.
+            mode.set_result(result)
+
+    def _drop_input(self, error):
+        """Discard everything waiting and tell its pastes. True if typed input was lost."""
+        dropped = list(self._input)
+        self._input.clear()
+        for item in dropped:
+            if not isinstance(item, bytearray) and not item[1].done():
+                item[1].set_exception(error)
+        return any(isinstance(item, bytearray) for item in dropped)
 
     def resize(self, cols, rows):
         self.cols = service._clamp(cols, service.COLS_RANGE, self.cols)

@@ -729,10 +729,12 @@ trusted HTTPS context. Plain HTTP and currently unsupported sealed-LAN control
 routes are refused rather than used as fallback.
 
 Input never waits for the network: keys typed while a write is on its way travel
-together in the next one, in order, with at most 256 KiB waiting. A write that
-fails is reported on the socket (`peer_unavailable`) and drops what waited behind
-it, so the tail of a command whose start was lost cannot run. A resize is sent at
-once, and a paste goes after the input typed before it. Each peer shell keeps one
+together in the next one, with at most 256 KiB waiting. Typed input and pastes
+share one queue, so a paste goes after the keys typed before it and before the
+keys typed after it. A write or paste that fails, or that the receiver refuses,
+drops everything waiting behind it, so the tail of a command whose start was lost
+cannot run: a paste reports that to its caller, typed input on the socket. Closing
+the shell drops what waits. A resize does not wait for the output poll. Each peer shell keeps one
 HTTP client open for its relay calls; a connection per call cost about three
 times the round trip of a key over the tunnel.
 

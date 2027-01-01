@@ -101,8 +101,8 @@ async def test_failed_input_is_reported_and_what_waited_behind_it_is_dropped(she
     # The tail of a command whose start was lost must never reach the shell.
     assert shell.relay.typed() == [b"rm -rf build"]
     shell.relay.fail.clear()
-    await shell.terminal.write(b"printf 'BACK_%s' OK\r")
-    await until(lambda: b"BACK_OK" in shell.terminal.scrollback.snapshot())
+    await shell.terminal.write(b"x")
+    await until(lambda: shell.relay.typed() == [b"rm -rf build", b"x"])
 
 
 async def test_input_is_refused_once_too_much_waits(shell):
@@ -115,17 +115,90 @@ async def test_input_is_refused_once_too_much_waits(shell):
     assert refused.value.code == "terminal_unresponsive"
 
 
-async def test_paste_follows_input_typed_before_it(shell):
+def sent(shell):
+    return [body.get("text") or base64.b64decode(body["data"]) for body in shell.relay.calls
+            if body["op"] in {"write", "paste"}]
+
+
+async def start_paste(shell, text):
+    task = asyncio.create_task(shell.terminal.paste(text))
+    await asyncio.sleep(0)  # Until it waits in the queue.
+    return task
+
+
+async def test_a_paste_keeps_its_place_between_keys(shell):
     shell.relay.hold("write")
     await shell.terminal.write(b"echo ")
-    paste = asyncio.create_task(shell.source.paste(shell.terminal.id, "pasted"))
     await until(lambda: shell.relay.ops("write"))
-    await asyncio.sleep(.05)
-    assert not shell.relay.ops("paste")
+    paste = await start_paste(shell, "pasted")
+    await shell.terminal.write(b" ")
+    await shell.terminal.write(b"x")
     shell.relay.release("write")
     assert await asyncio.wait_for(paste, 10) in {"bracketed", "plain"}
-    sent = [body["op"] for body in shell.relay.calls if body["op"] in {"write", "paste"}]
-    assert sent == ["write", "paste"]
+    await until(lambda: len(sent(shell)) == 3)
+    assert sent(shell) == [b"echo ", "pasted", b" x"]
+
+
+@pytest.mark.parametrize("op", ["write", "paste"])
+async def test_nothing_runs_behind_failed_input(shell, op):
+    viewer, _ = shell.terminal.attach()
+    shell.relay.hold(op)
+    first = None
+    if op == "write":
+        await shell.terminal.write(b"rm ")
+    else:
+        first = await start_paste(shell, "build")
+    await until(lambda: shell.relay.ops(op))
+    behind = await start_paste(shell, "/old")
+    await shell.terminal.write(b"\r")
+    shell.relay.fail.add(op)
+    shell.relay.release(op)
+    for paste in filter(None, (first, behind)):
+        with pytest.raises(service.TerminalError) as failed:
+            await asyncio.wait_for(paste, 5)
+        assert failed.value.code == "peer_unavailable"
+    assert [error["code"] for error in errors(viewer)] == ["peer_unavailable"]  # The lost key.
+    shell.relay.fail.clear()
+    await shell.terminal.write(b"x")
+    await until(lambda: sent(shell)[-1] == b"x")
+    assert len(sent(shell)) == 2
+
+
+@pytest.mark.parametrize("op", ["write", "paste"])
+async def test_closing_drops_waiting_input(shell, op):
+    shell.relay.hold(op)
+    shell.relay.hold("revoke")
+    pastes = []
+    if op == "write":
+        await shell.terminal.write(b"a")
+    else:
+        pastes.append(await start_paste(shell, "a"))
+    await until(lambda: shell.relay.ops(op))
+    pastes.append(await start_paste(shell, "b"))
+    await shell.terminal.write(b"\r")
+    closing = asyncio.create_task(shell.source.close(shell.terminal.id, by="owner"))
+    await until(lambda: shell.relay.ops("revoke"))
+    for paste in pastes:
+        with pytest.raises(service.TerminalError) as closed:
+            await asyncio.wait_for(paste, 5)
+        assert closed.value.code == "terminal_exited"
+    with pytest.raises(service.TerminalError):
+        await shell.terminal.write(b"late")
+    with pytest.raises(service.TerminalError):
+        await shell.terminal.paste("late")
+    shell.relay.release("revoke")
+    await asyncio.wait_for(closing, 5)
+    assert len(sent(shell)) == 1
+
+
+async def test_a_resize_survives_failed_input(shell):
+    shell.relay.hold("write")
+    await shell.terminal.write(b"a")
+    await until(lambda: shell.relay.ops("write"))
+    shell.terminal.resize(93, 35)
+    shell.relay.fail.add("write")
+    shell.relay.release("write")
+    await until(lambda: (shell.remote.cols, shell.remote.rows) == (93, 35))
 
 
 async def test_resize_does_not_wait_for_the_output_poll(shell):
