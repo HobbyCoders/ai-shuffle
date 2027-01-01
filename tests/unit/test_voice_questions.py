@@ -93,6 +93,20 @@ def test_call_overlay_includes_short_answers_even_with_custom_voice_instructions
     assert "not with AskUser" in voice_prompts.DELEGATION_INSTRUCTIONS
 
 
+def test_prompts_describe_how_the_app_really_delivers_requests_and_notes():
+    """The prompts name things other code decides; a change there must reach them."""
+    from app.core.voice_progress import NOTE_PREFIX, SPOKEN_NOTE_PREFIX
+
+    # The guidance follows the request, so the request is above it, never below.
+    sent = session_runtime._with_voice_note("user: fix it", {
+        "voice_delegation": True, "voice_instructions": voice_prompts.DELEGATION_INSTRUCTIONS})
+    assert sent.index("user: fix it") < sent.index("The request is above this note")
+    # The labels the voice tells spoken notes from background by; a transport may put its own lead before them.
+    for prefix, label in ((SPOKEN_NOTE_PREFIX, "Work update to tell now"), (NOTE_PREFIX, "Work update (data")):
+        assert label in prefix
+        assert f'"{label}"' in voice_prompts.LIVE_INSTRUCTIONS
+
+
 def test_realtime_only_redirects_an_attached_conversation(monkeypatch):
     bridge = SimpleNamespace(active=True, connected=True, _conversation_surface=True)
     monkeypatch.setitem(voice_bridge.registry._bridges, "sideband", bridge)
