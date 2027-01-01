@@ -163,23 +163,25 @@ describe('a streamed reply', () => {
 		expect(markup(view)).toBe(opened('Other'));
 	});
 
+	// 0.3s alone; a whole shard on a busy runner took 19s and, twice, over 20s.
+	const GRAMMAR_LOAD_MS = 60_000;
 	it('highlights settled code once its grammar loads, in a list too', async () => {
 		const content = 'Look:\n\n```rust\nlet a = 1;\n```\n\n1. In a list:\n\n    ```rust\n    let b = 2;\n    ```\n\nNext\n\nLast words here.';
 		const view = show({ content: content.slice(0, -10), streaming: true });
 		const lit = () => prose(view).querySelectorAll('.codeblock code span').length;
 		expect(lit()).toBe(0);
-		await vi.waitFor(() => expect(isHighlightReady('rust')).toBe(true), { timeout: 20_000 });
+		await vi.waitFor(() => expect(isHighlightReady('rust')).toBe(true), { timeout: GRAMMAR_LOAD_MS });
 		await tick();
 		expect(lit()).toBeGreaterThan(0);
 		await view.rerender({ content, streaming: false });
 		await tick();
 		expect(markup(view)).toBe(opened(content));
 		expect([...prose(view).querySelectorAll('.codeblock code')].every((code) => code.querySelector('span'))).toBe(true);
-	}, 30_000);
+	}, 90_000);
 
 	// Each test takes a language no other uses: a grammar loads once per file.
 	const loaded = async (lang: string) => {
-		await vi.waitFor(() => expect(isHighlightReady(lang)).toBe(true), { timeout: 20_000 });
+		await vi.waitFor(() => expect(isHighlightReady(lang)).toBe(true), { timeout: GRAMMAR_LOAD_MS });
 		await tick();
 	};
 
@@ -199,7 +201,7 @@ describe('a streamed reply', () => {
 		view.unmount();
 		expect(markup(show({ content, streaming: false }))).toBe(html);
 		expect(parse).not.toHaveBeenCalled();
-	}, 30_000);
+	}, 90_000);
 
 	it.each([
 		['go', true, '1. Run:\n\n    ```go\n    x := 1\n    ```\n'],
@@ -214,7 +216,7 @@ describe('a streamed reply', () => {
 		const html = markup(view);
 		view.unmount();
 		expect(markup(show({ content, streaming: false }))).toBe(html);
-	}, 30_000);
+	}, 90_000);
 
 	const pictures = ['/api/generated-images/a1.png', '/api/generated-images/b1.png'];
 	/** Streamed, with the gallery taking the pictures at the end of the reply and some time after it. */
