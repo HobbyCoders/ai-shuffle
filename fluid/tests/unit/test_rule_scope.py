@@ -1,41 +1,39 @@
 """Where a learned lesson counts: the project it was learned in, unless the
-owner's own words say everywhere or a second project teaches it again."""
+owner's own words say everywhere."""
 from __future__ import annotations
 
 import pytest
 from fluid.codemode import SkillStore, Synthesizer, behavior
+from fluid.codemode.skills import project_key_for
 
 from .test_fact_contracts import _sync
 from .test_rule_dedupe import Reply
 
 HERE, THERE = "project:here", "project:there"
 RULE = "When a build fails: read its log before changing code."
+AGAIN = "When a build or test fails: read its log before changing code."
 SAID = "no, read the log first"
 EVERYWHERE = "do that in every project"
 
 
-def learner(store, project) -> Synthesizer:
-    return Synthesizer(Reply(), "gpt-5.5", store, project=project)
-
-
-def teach(store, project, tag, said=f"{SAID}, and {EVERYWHERE}"):
+def teach(store, project, *tags, said=(f"{SAID}, and {EVERYWHERE}",)):
     """One pass of a chat in ``project``: (changed, errors)."""
-    synth, errors = learner(store, project), []
+    synth, errors = Synthesizer(Reply(), "gpt-5.5", store, project=project), []
     synth._rule_lines()
-    entries = [{"kind": "user", "by": "owner", "text": said, "session": f"chat-{project}"}]
-    return synth._apply_rules(tag, entries, errors), errors
+    entries = [{"kind": "user", "by": "owner", "text": text, "session": f"chat-{project}"} for text in said]
+    return synth._apply_rules("".join(tags), entries, errors), errors
 
 
-def rule(text=RULE, **attrs) -> str:
+def rule(text=RULE, quote=SAID, **attrs) -> str:
     extra = "".join(f' {k}="{v}"' for k, v in attrs.items())
-    return f'<rule applies_to="all" quote="{SAID}"{extra}>{text}</rule>'
+    return f'<rule applies_to="all" quote="{quote}"{extra}>{text}</rule>'
 
 
 def scopes(store) -> dict[str, str]:
     return {m.text: m.scope for m in store.memories()}
 
 
-@pytest.mark.parametrize("attrs", [{}, {"scope": "global"}, {"everywhere": "it holds everywhere"}])
+@pytest.mark.parametrize("attrs", [{}, {"scope": "global"}, {"everywhere": "in all projects"}])
 def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path, attrs):
     store = SkillStore(tmp_path)
     changed, errors = teach(store, HERE, rule(**attrs))
@@ -45,94 +43,91 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     assert RULE in behavior.render_section(store.memories(), project=HERE)
 
 
-def test_the_owners_own_words_make_a_lesson_count_everywhere(tmp_path):
+@pytest.mark.parametrize("words, everywhere", [
+    ("do that in every project", True), ("in all of my repos", True), ("everywhere, please", True),
+    ("whatever you work on", True), ("no matter which project it is", True), ("for every chat", True),
+    ("always", False), ("always use pnpm in this repo", False), ("every time", False), ("all the tests", False),
+])
+def test_only_words_about_every_project_make_a_lesson_count_everywhere(tmp_path, words, everywhere):
     store = SkillStore(tmp_path)
-    teach(store, HERE, rule(everywhere=EVERYWHERE))
+    teach(store, HERE, rule(everywhere=words), said=[f"{SAID}, {words}"])
+    assert scopes(store) == {RULE: "global" if everywhere else HERE}
+
+
+def test_words_about_every_project_in_another_message_say_nothing_of_this_lesson(tmp_path):
+    store = SkillStore(tmp_path)
+    teach(store, HERE, rule(everywhere=EVERYWHERE), said=[SAID, f"short replies, {EVERYWHERE}"])
+    assert scopes(store) == {RULE: HERE}
+
+
+@pytest.mark.parametrize("project", [None, "a folder", "legacy:unassigned"])
+def test_a_chat_in_no_project_has_nowhere_narrower(tmp_path, project):
+    store = SkillStore(tmp_path)
+    teach(store, project_key_for(tmp_path) if project == "a folder" else project, rule())
     assert scopes(store) == {RULE: "global"}
 
 
-def test_a_chat_in_no_project_has_nowhere_narrower(tmp_path):
-    store = SkillStore(tmp_path)
-    teach(store, None, rule())
-    assert scopes(store) == {RULE: "global"}
-
-
-@pytest.mark.parametrize("by_id", [True, False])
-def test_a_second_project_teaching_it_makes_it_count_everywhere(tmp_path, by_id):
+@pytest.mark.parametrize("address", ["id", "replaces", None])
+def test_the_owner_can_widen_a_lesson_later(tmp_path, address):
     store = SkillStore(tmp_path)
     teach(store, HERE, rule())
     (first,) = store.memories()
-    assert any(RULE in line for line in learner(store, THERE)._rule_lines())
-    tag = rule("When anything breaks: give up.", id=first.id) if by_id else rule()
-    changed, errors = teach(store, THERE, tag)
+    tag = rule(AGAIN, everywhere=EVERYWHERE, **{address: first.id}) if address else rule(everywhere=EVERYWHERE)
+    changed, errors = teach(store, HERE, tag)
     assert changed == [f"rule:{first.id}"] and not errors
-    assert scopes(store) == {RULE: "global"}  # in its own words, and once
-
-
-def test_the_same_project_teaching_it_again_changes_nothing(tmp_path):
-    store = SkillStore(tmp_path)
-    teach(store, HERE, rule())
-    teach(store, HERE, rule())
-    assert scopes(store) == {RULE: HERE}
-
-
-async def test_another_projects_rule_cannot_be_deleted_or_folded_from_here(tmp_path):
-    store = SkillStore(tmp_path)
-    teach(store, HERE, rule())
-    (first,) = store.memories()
-    synth = learner(store, THERE)
-    synth._rule_lines()
-    await synth._apply(f'<delete-memory id="{first.id}"/>', [])
-    assert scopes(store) == {RULE: HERE}
-    other = "When a test fails: run it alone."
-    teach(store, THERE, rule(other, replaces=first.id))
-    assert scopes(store) == {RULE: HERE, other: THERE}
-
-
-def test_a_rule_the_owner_kept_in_one_project_stays_there(tmp_path):
-    store = SkillStore(tmp_path)
-    store.save_memory(RULE, scope=HERE, provenance="user", protected=True, key=behavior.rule_key("all", RULE))
-    teach(store, THERE, rule())
-    assert sorted(m.scope for m in store.memories()) == [HERE, THERE]
+    assert scopes(store) == {AGAIN if address else RULE: "global"}
 
 
 def test_rewriting_or_replacing_a_rule_that_counts_everywhere_keeps_it_there(tmp_path):
     store = SkillStore(tmp_path)
     teach(store, HERE, rule(everywhere=EVERYWHERE))
     (first,) = store.memories()
-    again = "When a build or test fails: read its log before changing code."
-    teach(store, HERE, rule(again, id=first.id))
-    assert scopes(store) == {again: "global"}
+    teach(store, HERE, rule(AGAIN, id=first.id))
+    assert scopes(store) == {AGAIN: "global"}
     teach(store, HERE, rule(RULE, replaces=first.id))
+    teach(store, HERE, rule(RULE))
     assert scopes(store) == {RULE: "global"}
 
 
-@pytest.mark.memory_reflection
-@pytest.mark.parametrize("everywhere, counts_in", [("", HERE), ("in every project", "global"), ("always", HERE)])
-async def test_a_preference_from_a_closed_chat_counts_where_it_was_said(tmp_path, everywhere, counts_in):
+def test_a_learner_sees_and_changes_nothing_of_another_project(tmp_path):
     store = SkillStore(tmp_path)
-    store.journal_context(session_id="ses_p", project=HERE)
-    for kind, text in [("user", "Check the deploy."), ("assistant", "Deployed; logs attached below."),
-                       ("user", "No, I prefer one-line status replies, in every project.")]:
-        store.journal_append({"kind": kind, "text": text, "by": "owner"})
-    provider = Reply(lambda prompt: (
-        '<fact kind="owner_preference" scope="global" quote="I prefer one-line status replies" '
-        f'when="When reporting status" everywhere="{everywhere}">Reply in one line.</fact>'))
-    await Synthesizer(provider, "gpt-test", store, session_id="ses_p", own_session="ses_p").drain()
-    assert scopes(store) == {"When reporting status: Reply in one line.": counts_in}
+    teach(store, HERE, rule())
+    (first,) = store.memories()
+    assert not any("read its log" in line for line in Synthesizer(Reply(), "gpt-5.5", store, project=THERE)._rule_lines())
+    teach(store, THERE, rule(AGAIN, id=first.id), rule(AGAIN, replaces=first.id))
+    assert scopes(store) == {RULE: HERE, AGAIN: THERE}
 
 
-@pytest.mark.parametrize("both", [False, True])
-def test_every_worker_learns_that_a_lesson_counts_everywhere(tmp_path, both):
+def test_one_projects_lessons_take_no_room_from_anothers(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    teach(a, THERE, rule())
+    for n in range(behavior.MAX_LEARNED_RULES + 2):
+        teach(a, HERE, rule(f"When step {n} fails: stop there."))
+    _sync(a, b)
+    for store in (a, b):
+        held = [m.scope for m in store.memories()]
+        assert held.count(HERE) == behavior.MAX_LEARNED_RULES and held.count(THERE) == 1
+
+
+def test_room_is_made_only_after_every_lesson_of_a_pass_is_saved(tmp_path):
+    store = SkillStore(tmp_path)
+    teach(store, HERE, rule())
+    (oldest,) = store.memories()
+    for n in range(behavior.MAX_LEARNED_RULES - 1):
+        teach(store, HERE, rule(f"When step {n} fails: stop there."))
+    changed, errors = teach(store, HERE, rule("When all fails: ask."), rule(AGAIN, id=oldest.id))
+    assert not errors and f"rule:{oldest.id}" in changed
+    assert {AGAIN, "When all fails: ask."} <= set(scopes(store))
+    assert len(store.memories()) == behavior.MAX_LEARNED_RULES
+
+
+def test_every_worker_learns_that_a_lesson_counts_everywhere(tmp_path):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     teach(a, HERE, rule())
     _sync(a, b)
-    teach(a, THERE, rule())
-    if both:  # a third project taught it on the other worker meanwhile
-        teach(b, "project:third", rule())
+    teach(a, HERE, rule(everywhere=EVERYWHERE))
     _sync(a, b)
     assert scopes(a) == scopes(b) == {RULE: "global"}
-    assert len(a.memories()) == len(b.memories()) == 1
 
 
 def test_a_rule_never_moves_onto_one_that_already_counts_there(tmp_path):
@@ -144,3 +139,36 @@ def test_a_rule_never_moves_onto_one_that_already_counts_there(tmp_path):
         store.save_memory(RULE, memory_id=here.id, expected_revision=here.revision, scope="global",
                           provenance="user", durable=True, key=key, automatic=True)
     assert scopes(store) == {RULE: HERE, "When a build fails: ask for its log.": "global"}
+
+
+@pytest.mark.memory_reflection
+@pytest.mark.parametrize("text", ["Reply in one line.", "Reply in one line, no need to ask."])  # the second is saved nowhere
+@pytest.mark.parametrize("project, everywhere, counts_in", [
+    (HERE, "", HERE), (HERE, "in every project", "global"), (HERE, "always", HERE), ("home-me-Downloads", "", "global")])
+async def test_a_preference_from_a_closed_chat_counts_where_it_was_said(tmp_path, project, everywhere, counts_in, text):
+    store = SkillStore(tmp_path)
+    store.journal_context(session_id="ses_p", project=project)
+    for kind, said in [("user", "Check the deploy."), ("assistant", "Deployed; logs attached below."),
+                       ("user", "No, I always prefer one-line status replies, in every project.")]:
+        store.journal_append({"kind": kind, "text": said, "by": "owner"})
+    provider = Reply(lambda prompt: (
+        '<fact kind="owner_preference" scope="global" quote="prefer one-line status replies" '
+        f'when="When reporting status" everywhere="{everywhere}">{text}</fact>'))
+    await Synthesizer(provider, "gpt-test", store, session_id="ses_p", own_session="ses_p").drain()
+    assert scopes(store) == ({} if "ask" in text else {f"When reporting status: {text}": counts_in})
+
+
+@pytest.mark.memory_reflection
+@pytest.mark.parametrize("everywhere, counts_in", [("", HERE), ("in every project", "global")])
+async def test_a_preference_too_long_for_a_rule_counts_in_the_same_place(tmp_path, everywhere, counts_in):
+    store = SkillStore(tmp_path)
+    store.journal_context(session_id="ses_p", project=HERE)
+    for kind, said in [("user", "Check the deploy."), ("assistant", "Deployed."),
+                       ("user", "No, I prefer full status replies, in every project.")]:
+        store.journal_append({"kind": kind, "text": said, "by": "owner"})
+    text = "The owner wants a status reply to name " + ", ".join(f"part {n} of the work" for n in range(18)) + "."
+    provider = Reply(lambda prompt: (
+        f'<fact kind="owner_preference" quote="I prefer full status replies" everywhere="{everywhere}">{text}</fact>'))
+    await Synthesizer(provider, "gpt-test", store, session_id="ses_p", own_session="ses_p").drain()
+    (fact,) = store.memories()
+    assert not behavior.is_rule_key(fact.key) and fact.scope == counts_in

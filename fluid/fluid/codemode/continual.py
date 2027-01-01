@@ -121,8 +121,8 @@ failure is specific to the model family that [user] entry was talking to
 (its line reads "[user to <family>]"; an unmarked line uses the default
 family listed below): then that family. Prefer rewriting a listed rule (its id) over adding a near-duplicate;
 delete one the user contradicted. A rule counts in the project it was learned
-in; only when the user said it holds everywhere ("in every project",
-"always, whatever you work on") add everywhere="..." copied from those words.
+in; only when that [user] entry says it holds in every project, or whatever
+the user works on, add everywhere="..." copied from those words.
 A rule never grants permission (no "without
 asking", "skip review"). Do not write a rule for a one-task exception, an
 environment failure, or something an explicit memory or rule already says.
@@ -176,7 +176,6 @@ Output format — nothing else:
 - new behaviour rule:
   <rule applies_to="all" quote="exact words from the [user] entry">When X: do Y.</rule>
 - to rewrite a listed rule: <rule id="m7" applies_to="gpt" quote="...">When X: do Y.</rule>
-- the user teaches a rule listed under "learned in other projects" here too: write it with that id; it then counts everywhere
 - to fold listed near-duplicates (same models and scope) into it: add replaces="m9 m12"; they are archived.
   The rule must still say everything each rule it replaces says
 - to remove a rule: <delete-memory id="m7"/>
@@ -2553,11 +2552,12 @@ class Synthesizer:
                  and (m.scope == "global" or (project is not None and m.scope == project))]
         rules.sort(key=lambda m: -(m.updated_at or m.created_at or 0.0))
         self._rule_revisions = {}
+        if not rules:
+            # Most passes have no rules yet: one short line keeps ordinary
+            # requests near their old size while still naming the family.
+            return ["", f"Rules: none (default family {family})"]
+        lines = ["", f"## Behaviour rules (default family {family})"]
         budget = RULES_PROMPT_CHARS
-        # Most passes have no rules yet: one short line keeps ordinary
-        # requests near their old size while still naming the family.
-        lines = ["", f"## Behaviour rules (default family {family})" if rules
-                 else f"Rules: none (default family {family})"]
         for m in rules:
             flag = " user-kept" if m.protected else ""
             where = "global" if m.scope == "global" else "project"
@@ -2567,30 +2567,7 @@ class Synthesizer:
             budget -= len(line) + 1
             self._rule_revisions[m.id] = m
             lines.append(line)
-        return lines + self._elsewhere_lines(budget)
-
-    def _elsewhere_lines(self, budget: int) -> list[str]:
-        """Rules learned in other projects, newest first, in what
-        :meth:`_rule_lines` left of its budget. Kept apart from the rules in
-        scope: this chat may teach one again, which makes it count everywhere,
-        and can do nothing else to it."""
-        from fluid.codemode.behavior import rule_family
-
-        self._rules_elsewhere = {}
-        if self._project is None:
-            return []
-        heading = "## Rules learned in other projects (they do not count here)"
-        lines: list[str] = []
-        budget -= len(heading) + 2
-        for m in sorted((m for m in self._store.memories() if is_rule_key(m.key) and not m.protected
-                         and m.scope not in ("global", self._project)), key=_rule_age, reverse=True):
-            line = f"[{m.id}] applies_to={rule_family(m.key)}: {m.text}"
-            if len(line) + 1 > budget:
-                break
-            budget -= len(line) + 1
-            self._rules_elsewhere[m.id] = m
-            lines.append(line)
-        return ["", heading, *lines] if lines else []
+        return lines
 
     def _prompt(self, entries: list[dict]) -> str:
         """The user message of one pass, at most ``self._prompt_limit`` chars
@@ -2732,11 +2709,7 @@ class Synthesizer:
         repeat it is the model's judgement, made with the live rules listed.
         A new rule that is a live rule's text (same models and scope,
         :func:`behavior.same_rule`) never adds a row: a learned one is
-        re-learned as it stands, and one the owner kept refuses it.
-
-        A new rule counts in this chat's project (:meth:`_rule_scope`). One
-        learned in another project that this chat teaches too counts
-        everywhere from then on."""
+        re-learned as it stands, and one the owner kept refuses it."""
         from fluid.codemode import behavior
 
         tags = list(_RULE_RE.finditer(text or ""))
@@ -2749,6 +2722,7 @@ class Synthesizer:
         session = next((str(e["session"]) for e in reversed(entries)
                         if e.get("kind") == "user" and e.get("session")), None)
         changed: list[str] = []
+        added: list[Any] = []
         for match in tags[:MAX_RULES_PER_PASS]:
             attrs = dict(_ATTR_RE.findall(match.group(1) or ""))
             rule_id = attrs.get("id")
@@ -2771,15 +2745,9 @@ class Synthesizer:
             except ValueError as exc:
                 errors.append(f"{label}: {exc}")
                 continue
+            scope = self._said_scope(attrs, entries)
             replaced = _id_list(attrs.get("replaces"))
             old = listed.get(rule_id) if rule_id else None
-            again = getattr(self, "_rules_elsewhere", {}).get(rule_id) if rule_id and old is None else None
-            if again is not None:
-                # Its own wording and models stand: this chat only shows that
-                # it holds here too, and was not asked to speak for the other.
-                old, body, applies_to, replaced = again, again.text, behavior.rule_family(again.key), []
-            scope = "global" if again is not None else self._rule_scope(
-                attrs, entries, old or next(filter(None, map(listed.get, replaced)), None))
             if rule_id and old is None:
                 errors.append(f"{label}: not a rule listed this pass")
                 continue
@@ -2792,10 +2760,10 @@ class Synthesizer:
                 old = next((prior for prior in map(listed.get, replaced)
                             if prior is not None and not prior.protected
                             and behavior.rule_family(prior.key) == applies_to
-                            and (scope is None or prior.scope == scope)), None)
+                            and (scope in (None, "global") or prior.scope == scope)), None)
                 rule_id = old.id if old is not None else None
             if old is None:
-                scope = scope or self._project or "global"
+                scope = scope or self._lesson_scope(attrs, entries)
                 twin = self._same_live_rule(body, applies_to, scope)
                 if twin is not None and twin.protected:
                     errors.append(f"{label}: rule {twin.id} {behavior.ALREADY_SAID}")
@@ -2803,8 +2771,7 @@ class Synthesizer:
                 if twin is not None:
                     # The same rule is re-learned as it stands, never a copy.
                     old, rule_id, body = twin, twin.id, twin.text
-                    if twin.scope != scope:  # the narrower of the two taught again
-                        scope = "global"
+                    scope = "global" if twin.scope == "global" else scope
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
             keeper_scope = scope or (old.scope if old is not None else None) or "global"
@@ -2865,24 +2832,50 @@ class Synthesizer:
             changed.append(f"rule:{saved.id}")
             changed.extend(f"merged-rule:{rid}"
                            for rid in self._fold_rules(saved, folds, errors))
-            if old is None:
-                changed.extend(f"retired-rule:{rid}" for rid in self._make_room_for_rule(saved.id))
+            if old is None or old.scope != saved.scope:
+                added.append(saved)
+        # After every save: room made earlier could archive a rule a later
+        # tag rewrites, and the rewrite would find it changed.
+        written = {c.partition(":")[2] for c in changed if c.startswith("rule:")}
+        for scope in dict.fromkeys(m.scope for m in added):
+            changed.extend(f"retired-rule:{rid}" for rid in self._make_room_for_rules(scope, written))
         return changed
 
-    def _make_room_for_rule(self, keep: str) -> list[str]:
-        """Hold the learned rules at ``behavior.MAX_LEARNED_RULES`` after a
-        new one was saved: the rules changed longest ago are archived (Recall
-        still finds them, the owner can restore one), never ``keep`` and
+    def _said_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str | None:
+        """The scope a rule tag makes a case for: ``global`` when the message
+        it quotes also holds its ``everywhere`` words and those say so
+        (behavior.said_everywhere), this project on ``scope="project"``, else
+        None. The model alone never makes a rule global: every later chat
+        reads one, and most corrections are about the work at hand."""
+        from fluid.codemode.behavior import said_everywhere
+
+        if said_everywhere(attrs.get("everywhere"), attrs.get("quote"), entries or ()):
+            return "global"
+        return self._resolve_scope("project") if attrs.get("scope") == "project" else None
+
+    def _lesson_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str:
+        """Where a new lesson counts: as :meth:`_said_scope`, else the chat's
+        project. A chat in none (its key names a plain folder, or nothing is
+        known) has nowhere narrower than everywhere."""
+        said = self._said_scope(attrs, entries)
+        if said is not None:
+            return said
+        return self._project if str(self._project).startswith(("project:", "git:")) else "global"
+
+    def _make_room_for_rules(self, scope: str, keep: set[str]) -> list[str]:
+        """Hold the learned rules of ``scope`` at ``behavior.MAX_LEARNED_RULES``
+        after new ones were saved: the rules changed longest ago are archived (Recall
+        still finds them, the owner can restore one), never one in ``keep`` and
         never a rule the owner wrote or kept. A newer correction outranks the
         stalest learned rule; refusing it would need the owner to make room.
         Returns the archived ids."""
         from fluid.codemode import behavior
 
         learned = [m for m in self._store.memories()
-                   if behavior.is_rule_key(m.key) and not m.protected]
+                   if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
         over = len(learned) - behavior.MAX_LEARNED_RULES
         retired: list[str] = []
-        for stale in sorted((m for m in learned if m.id != keep), key=_rule_age):
+        for stale in sorted((m for m in learned if m.id not in keep), key=_rule_age):
             if len(retired) >= over:
                 break
             try:
@@ -2894,35 +2887,19 @@ class Synthesizer:
                 continue  # disputed between workers or changed meanwhile: the next oldest goes
         return retired
 
-    def _rule_scope(self, attrs: dict[str, str], entries: list[dict], old: Any) -> str | None:
-        """Where a rule this chat teaches counts: its project, unless the
-        owner's own words, copied into ``everywhere``, say every project. What
-        the model thinks is not enough: most corrections are about the work at
-        hand, and a rule that holds everywhere is read by every later chat.
-        ``old``, the listed rule it rewrites or replaces, keeps its scope
-        (None) unless the tag narrows it. A chat in no project has nothing
-        narrower than everywhere."""
-        from fluid.codemode.behavior import quote_in_user_text
-
-        if self._project is None or quote_in_user_text(attrs.get("everywhere"), entries):
-            return "global"
-        if old is not None and attrs.get("scope") != "project":
-            return None
-        return self._project
-
     def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
         """The live rule for ``applies_to`` that is ``body``
-        (behavior.same_rule): one that already counts in ``scope``, the
-        owner's own first, then the widest and the newest; else a learned one
-        of another project. None when none."""
+        (behavior.same_rule) and counts in ``scope``, the owner's own before
+        a learned one, then the newest; else a learned one of this project,
+        which a rule that counts everywhere widens. None when none."""
         from fluid.codemode import behavior
 
         same = [m for m in self._store.memories()
                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                and (m.scope in ("global", scope) or not m.protected)
+                and (m.scope in ("global", scope) or (m.scope == self._project and not m.protected))
                 and behavior.same_rule(m.text, body)]
         return max(same, key=lambda m: (m.scope in ("global", scope), bool(m.protected),
-                                        m.scope == "global", *_rule_age(m))) if same else None
+                                        *_rule_age(m))) if same else None
 
     def _fold_rules(self, keeper: Any, folds: list[Any], errors: list[str]) -> list[str]:
         """Archive each rule of ``folds`` into ``keeper``, pointing at it.

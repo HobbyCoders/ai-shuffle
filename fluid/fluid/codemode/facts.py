@@ -1441,7 +1441,7 @@ class FactStore:
     @staticmethod
     def _bound_learned_rules(doc):
         """Hold the learned rules a merge brought together at their own limit
-        (behavior.MAX_LEARNED_RULES), newest first: an older worker's archive
+        in each scope (behavior.MAX_LEARNED_RULES), newest first: an older worker's archive
         can carry many it only moved for room, and those come back live here.
         The owner's own rules always stay, and the order is the one
         every worker picks."""
@@ -1451,7 +1451,10 @@ class FactStore:
                           if _is_rule_key(e.get("key")) and not e.get("protected")),
                          key=lambda e: (float(e.get("updated_at") or _created(e)), _created(e), global_id(e)),
                          reverse=True)
-        gone = {id(e) for e in learned[MAX_LEARNED_RULES:]}
+        scopes: dict[str, list] = {}
+        for e in learned:
+            scopes.setdefault(e.get("scope", "global"), []).append(e)
+        gone = {id(e) for rules in scopes.values() for e in rules[MAX_LEARNED_RULES:]}
         if gone:
             doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
@@ -2041,6 +2044,7 @@ class FactStore:
                     # family back and a deletion fences each text for the
                     # family it was held under.
                     previous["key"] = old["key"]
+                    previous["scope"] = old.get("scope", "global")
                 history.append(previous)
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
             # Wordings that lost to this one in a sync stay fenced ahead of

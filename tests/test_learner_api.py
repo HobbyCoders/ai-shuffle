@@ -184,6 +184,18 @@ def test_undo_moves_a_rule_back_to_the_family_the_learner_moved_it_from(world):
     assert restored["applies_to"] == "all" and restored["text"] == text
 
 
+def test_undo_brings_a_rule_back_to_the_project_it_was_learned_in(world):
+    client, store = world
+    text = "When reporting: lead with the result."
+    key = behavior.rule_key("all", text)
+    entry = store.save_memory(text, scope="project:api", provenance="user", durable=True, key=key)
+    store.save_memory(text, memory_id=entry.id, scope="global", provenance="user", durable=True, key=key)
+    item = rule(client, entry.id)
+    assert item["scope_label"] == "All projects" and item["previous_text"] == f"One project only: {text}"
+    assert client.post(f"{BASE}/rules/{entry.id}/undo", json=version(item)).status_code == 200
+    assert [(m.text, m.scope) for m in store.memories()] == [(text, "project:api")]
+
+
 def test_undo_refuses_to_move_a_rule_onto_a_family_slot_another_rule_holds(world):
     client, store = world
     text = "When reporting: lead with the result."

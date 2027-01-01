@@ -10,8 +10,7 @@ to every replica like any memory, keyed ``behavior.<family>.<digest>``:
   (:data:`FAMILIES`). A session renders the ``all`` rules plus its own
   family's, in full, as the ``# Learned behaviour`` section.
 * its scope is the project it was learned in, or ``global`` when the owner's
-  own words say so or a second project teaches it too
-  (``Synthesizer._rule_scope``).
+  own words say so or the chat had no project (``Synthesizer._lesson_scope``).
 * the learner writes rules at the agent tier (they retire to the archive
   after ``facts.AGENT_TTL`` without a delivery, Recall or re-learning); a
   rule the owner edits becomes
@@ -57,8 +56,8 @@ _FAMILY_PATTERNS = (
 MAX_RULE_CHARS = 300
 MIN_QUOTE_CHARS = 3
 MAX_QUOTE_CHARS = 200
-# Learner-written rules live at once in one store (user-kept rules are not
-# counted). At the cap a new rule is refused and the learner is told to merge.
+# Learner-written rules live at once in one scope, a project or global
+# (user-kept rules are not counted). At the cap a new rule is refused and the learner is told to merge.
 MAX_LEARNED_RULES = 24
 # What one session's ``# Learned behaviour`` section may hold.
 RULES_PROMPT_CHARS = 4_000
@@ -197,6 +196,20 @@ def quote_families(quote: Any, entries: Iterable[dict], *, default: str = "other
             if wanted in _normal(strip_reminders(str(entry.get("text", "")))):
                 found.add(family_for(entry["model"]) if entry.get("model") else default)
     return found
+
+
+_EVERYWHERE = re.compile(
+    r"\b(every|all|any|each)\b(\s+\w+){0,2}\s+(projects?|repos?|repositor(y|ies)|chats?|sessions?)\b"
+    r"|\beverywhere\b|\b(whatever|whichever|no matter (what|which))\b.{0,30}\b(work|project|repo)",
+    re.IGNORECASE)
+
+
+def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
+    """Whether the user wrote ``words`` in the message ``quote`` is from, and
+    they speak of every project. "Always" alone does not: it is said of the
+    work at hand far more often."""
+    return bool(_EVERYWHERE.search(str(words or ""))) and any(
+        quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry]) for entry in entries)
 
 
 # ── frustration ─────────────────────────────────────────────────────────
