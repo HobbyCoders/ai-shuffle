@@ -165,22 +165,27 @@ async def test_a_dropped_listening_sound_still_separates_a_later_stop(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("noise", ["Hmm", "Um."])
-async def test_a_stop_after_an_answered_hmm_is_still_a_stop(monkeypatch, noise):
+@pytest.mark.parametrize("greeted", [False, True])
+async def test_a_stop_after_an_answered_hmm_is_still_a_stop(monkeypatch, noise, greeted):
     call, stop = _call(monkeypatch), AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
     monkeypatch.setattr(voice_stop, "stop_work", stop)
-    await call.caption("user", noise, 1300, start_ms=1000)
-    await call.caption("assistant", "Okay.", 2200, start_ms=1800)
-    await _say_at(call, "Stop.", 5000)
+    if greeted:  # Unpunctuated, but answered: not a sentence left open.
+        await call.caption("user", "Hi", 1300, start_ms=1000)
+        await call.caption("assistant", "Hello!", 2200, start_ms=1800)
+    await call.caption("user", noise, 3800, start_ms=3500)
+    await call.caption("assistant", "Okay.", 4500, start_ms=4300)
+    await _say_at(call, "Stop.", 6000)
     stop.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatch):
+@pytest.mark.parametrize("start", ["Stop", "Stop, um."])
+async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatch, start):
     call, stop = _call(monkeypatch), AsyncMock()
     delegate = AsyncMock(return_value="")
     monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
     monkeypatch.setattr(voice_stop, "stop_work", stop)
-    await call.caption("user", "Stop", start_ms=1000)
+    await call.caption("user", start, start_ms=1000)
     await asyncio.sleep(0.05)
     monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.3)
     call.last_user_caption_at -= 1  # Quiet for longer than the settle time already.
@@ -190,7 +195,7 @@ async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatc
     await call.caption("user", " the dev server.", start_ms=1400)
     await call.delegation_task
     stop.assert_not_awaited()
-    assert delegate.await_args.kwargs["spoken"] == "Stop the dev server."
+    assert delegate.await_args.kwargs["spoken"] == start + " the dev server."
 
 
 @pytest.mark.asyncio
@@ -203,6 +208,8 @@ async def test_a_handoff_waits_for_the_rest_of_an_unfinished_sentence(monkeypatc
       ("user", " not", 1600, 1900), ("user", " stop.", 3000, 3300)], "Do not stop."),
     ([("user", "Do not", 1000, 1600), ("assistant", "Okay.", 1800, 2000), ("user", " um", 2800, 2900),
       ("assistant", "Mm-hmm.", 3100, 3300), ("user", " stop.", 4200, 4500)], "Do not um stop."),
+    ([("user", "Do not", 1000, 1600), ("assistant", "Okay.", 1800, 2000), ("user", " um.", 2800, 2900),
+      ("assistant", "Mm-hmm.", 3100, 3300), ("user", " stop.", 4200, 4500)], "Do not um. stop."),
     ([("user", "Check the", 1000, 1600), ("assistant", "I", 1800, 1950), ("assistant", " see.", 2100, 2350),
       ("user", " latest build.", 2000, 2600)], "Check the latest build."),
 ])
@@ -220,6 +227,20 @@ async def test_a_listening_sound_never_splits_an_unfinished_sentence(monkeypatch
     stop.assert_not_awaited()
     assert delegate.await_args.kwargs["spoken"] == stored
     assert [c.args[1:3] for c in turn_recorder.record_voice_exchange.await_args_list] == [(stored, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_over_an_um_does_not_split_the_sentence(monkeypatch):
+    """The pause is counted from the caller's last sound, a filler included."""
+    call, stop = _call(monkeypatch), AsyncMock()
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate := AsyncMock(return_value=""))
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    for role, text, start, end in [("user", "Do not", 1000, 1600), ("assistant", "Okay,", 1800, 2000),
+                                   ("user", " um", 2100, 2300), ("assistant", " go on.", 2400, 2700)]:
+        await call.caption(role, text, end, start_ms=start)
+    await _say_at(call, " stop.", 2600)
+    stop.assert_not_awaited()
+    delegate.assert_awaited_once()
 
 
 async def _say_at(call, text, start_ms):

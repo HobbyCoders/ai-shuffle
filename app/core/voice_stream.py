@@ -69,6 +69,7 @@ _BACKCHANNEL_WORDS = frozenset({
 
 # Non-lexical sounds a transcript can contain when only noise or breath was heard.
 _NOISE_WORDS = frozenset({"uh", "um", "umm", "hm", "hmm", "mm", "mmm", "mhm", "ah", "oh", "er", "erm", "huh"})
+_TRAILING_NOISE = re.compile(rf"(?:\b(?:{'|'.join(sorted(_NOISE_WORDS))})\b\W*)+$", re.IGNORECASE)
 
 
 NO_REQUEST_NOTE = ("No words were heard for that handoff, so nothing was handed off. "
@@ -212,14 +213,23 @@ def _spoken_order(entries) -> list[dict]:
     return ordered
 
 
-def _one_utterance(before: list[dict], reply: list[dict], after: dict) -> bool:
-    """The caller's words ``before`` and ``after`` a ``reply`` are one utterance.
+def _finished(text: str) -> bool:
+    """``text`` ends a sentence. An "um" after it finishes nothing."""
+    return _SENTENCE_END.search(_TRAILING_NOISE.sub("", text)) is not None
 
-    They are when hardly any time passed between them: the voice was talking
-    over the caller. A listening sound ("Mm-hmm.") also leaves an unfinished
-    sentence open for as long as the caller pauses.
+
+def _same_thought(said: list[dict], reply: list[dict], after: dict) -> bool:
+    """The caller carries on with ``said`` in ``after``, across a voice ``reply``.
+
+    They do when hardly any time passed since their last sound: the voice was
+    talking over them. A listening sound ("Mm-hmm.") also leaves an unfinished
+    sentence open for as long as the caller pauses. An "um" on its own is not a
+    thought to carry on with.
     """
-    last = before[-1]
+    words = "".join(e["text"] for e in said)
+    if is_noise(words):
+        return False
+    last = said[-1]
     if _same_clock(last, after):
         gap = after["start_ms"] - max(last["start_ms"], last.get("offset_ms") or 0)
         if gap < ONE_UTTERANCE_GAP_MS:
@@ -228,8 +238,7 @@ def _one_utterance(before: list[dict], reply: list[dict], after: dict) -> bool:
         gap = (after["at"] - last["at"]) * 1000 if "at" in last and "at" in after else ONE_UTTERANCE_GAP_MS
     # A sound caption() dropped was whole when it was judged; here it may be in pieces.
     listening = all(e.get("listening") for e in reply) or is_backchannel("".join(e["text"] for e in reply))
-    return listening and (
-        gap < ONE_UTTERANCE_GAP_MS or not _SENTENCE_END.search("".join(e["text"] for e in before)))
+    return listening and (gap < ONE_UTTERANCE_GAP_MS or not _finished(words))
 
 
 def newest_utterance(entries) -> str:
@@ -244,23 +253,19 @@ def newest_utterance(entries) -> str:
     what they say: "Do not", reply, "stop." is never taken for "stop.".
     Entries are caption deltas that can split a word ("What", "'s running?"):
     they are joined as they came, and noise is judged on the joined text."""
-    turns = [(caller, list(group)) for caller, group in groupby(_spoken_order(entries), key=lambda e: e["role"] == "user")]
-    words, first = "", None
-    for at in range(len(turns) - 1, -1, -1):
-        caller, group = turns[at]
-        text = "".join(e["text"] for e in group)
-        if caller:
-            words, first = text + words, group[0]
-        elif first is not None and re.search(r"\w", text):
-            # An "um" between two parts of a sentence is not what came before.
-            before = next((said for by_caller, said in reversed(turns[:at])
-                           if by_caller and not is_noise("".join(e["text"] for e in said))), None)
-            if before is not None and _one_utterance(before, group, first):
-                continue
-            if not is_noise(words):
-                break
-            words, first = "", None  # Only an "um" since the voice spoke: not part of the words before it.
-    return "" if is_noise(words) else words.strip()
+    newest, said, reply = "", [], []
+    for by_caller, group in groupby(_spoken_order(entries), key=lambda e: e["role"] == "user"):
+        turn = list(group)
+        if not by_caller:
+            reply = turn
+            continue
+        if any(re.search(r"\w", e["text"]) for e in reply) and not _same_thought(said, reply, turn[0]):
+            said = []
+        said = said + turn
+        words = "".join(e["text"] for e in said).strip()
+        if not is_noise(words):  # Only an "um" since the voice spoke leaves the words before it newest.
+            newest = words
+    return newest
 
 
 def live_session_config(config: dict, history: list[dict]) -> dict:
@@ -1306,7 +1311,8 @@ class VoiceStream:
         heard = _spoken_order(self.as_heard(entries, self.delegated_seq))
         if heard and heard[-1]["role"] == "user":
             # "Stop" can be the start of "Stop the dev server."
-            return 0.0 if _SENTENCE_END.search(heard[-1]["text"]) else SETTLE_QUIET_S
+            said = "".join(e["text"] for e in heard if e["role"] == "user")
+            return 0.0 if _finished(said) else SETTLE_QUIET_S
         if any(e["role"] == "user" for e in heard) and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:
             return SETTLE_QUIET_S  # The voice just spoke, most likely in answer to those words.
         return LATE_WORDS_WAIT_S  # Nothing heard, or only words answered a while ago.
