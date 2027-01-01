@@ -1853,7 +1853,11 @@ class FactStore:
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but
             # changes its key: that is a revision, not a repeat of the same save.
-            rekey = bool(old) and _is_rule_key(key) and old.get("key") != key
+            # So is one moved by its ID to another scope. Any other memory keeps
+            # its scope in a save that changes nothing else: in the new scope
+            # its words could read as replacing a memory there.
+            rekey = bool(old) and _is_rule_key(key) and (old.get("key") != key or bool(
+                addressed and scope and old.get("scope", "global") != scope))
             if rekey:
                 # Two rows on one rule key replicate as a conflict and drop out
                 # of prompts: a move onto a slot another rule holds is refused,
