@@ -209,11 +209,13 @@ _EVERY_PROJECT = re.compile(
 _CLOSING = re.compile(r"(?:,? (?:please|too|as well|always|thanks|from now on|going forward))*[\s.!)\"']*$")
 _NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: (?:one|project|repo))?)\b")
 # What takes the words back.
-_NOT = re.compile(r"\b(?:no|not|never|stop|without|instead of|rather than)\b|n['’]t\b"
+_NOT = re.compile(r"\b(?:no|not|nor|none|cannot|never|stop|skip|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
-_ORDER = re.compile(r"\W*(?:(?:no(?! (?:need|reason|point)\b)|ok|please|and|so|also)\b\W*)*(?:(?:never|stop|do not|don['’]?t)\b)?")
+_ORDER = re.compile(r"\W*(?:(?:no(?! (?:need|reason|point)\b)|ok|please|and|so|also)\b\W*)*(?P<never>(?:never|stop|do not|don['’]?t)\b)?")
+# The "no" of a correction: "no, ...", "no you ...". Not "no pnpm on the website".
+_REPLY = re.compile(r"\W*no(?=[,.!;:]|$| (?:you|i|we|it|that|the)\b)")
 # An exception or this project named anywhere in the message, before or after.
-_EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|unless|apart from|aside from|other than|besides|but|only|here"
+_EXCEPT = re.compile(r"\b(?:except|exceptions?|exclud\w+|exempt\w*|however|(?:al)?though|unless|apart from|aside from|other than|besides|but|only|here"
                      r"|this (?:one|project|repo|repository|app|site|codebase))\b")
 # Words that add nothing to the lesson: "no, ... and do that in every project".
 _BARE = frozenset("a also always and applies apply as do from goes i it mean no now ok please rule same so that this "
@@ -226,8 +228,11 @@ def _bare(text: str) -> bool:
 
 def _limited(text: str) -> bool:
     """Whether an instruction may leave something out: it has a "not" that is
-    more than its first word ("never push to main")."""
-    return bool(_NOT.search(_ORDER.sub("", text, count=1)))
+    more than its first word ("never push to main"), or goes on after that
+    ("don't do this on the website: use pnpm")."""
+    order = _ORDER.match(text)
+    rest = text[order.end():]
+    return bool(_NOT.search(rest) or order["never"] and re.search(r"[,:;]", rest))
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
@@ -244,19 +249,17 @@ def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     for entry in entries:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
-        text = strip_reminders(str(entry.get("text", ""))).strip()
-        sentences = ["", *map(_normal, re.split(r"(?<=[.;!?])\s+|\n\s*\n", text))]
-        scope = _EVERY_PROJECT.search(sentences[-1])
+        text = strip_reminders(str(entry.get("text", "")))
+        *earlier, last = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n", text)))]
+        scope = _EVERY_PROJECT.search(last)
         if (scope and (said in scope[0] or scope[0] in said)
-                # On its last line too: one more line may be an afterthought.
-                and scope[0] in _normal(text.splitlines()[-1])
                 and not _EXCEPT.search(_NOT_JUST_THIS.sub("", _normal(text)))
-                and _widens(scope, sentences[-2], sentences[-1], lesson)):
+                and _widens(scope, earlier, last, lesson)):
             return True
     return False
 
 
-def _widens(scope: re.Match, previous: str, sentence: str, lesson: str) -> bool:
+def _widens(scope: re.Match, earlier: list[str], sentence: str, lesson: str) -> bool:
     """Whether ``sentence``, by its ``scope``, says that ``lesson``, in it or
     in the sentence before, counts in every project."""
     before, after = sentence[:scope.start()], _NOT_JUST_THIS.sub("", sentence[scope.end():])
@@ -264,12 +267,20 @@ def _widens(scope: re.Match, previous: str, sentence: str, lesson: str) -> bool:
     # the last sentence has it: of two, the scope may be about the other.
     told = [part for part in re.split(r"[,;:]|\b(?:and|but|then|while|so)\b", before) if not _bare(part)]
     closes = bool(_CLOSING.match(after))
-    if sentence.endswith("?"):
+    if closes and not told:
+        # "Do that in every project": the sentence before is the instruction.
+        *earlier, previous = earlier
+        both = _NOT_JUST_THIS.sub("", f"{previous} {sentence}")
+        if lesson not in both or _limited(lesson):
+            return False
+        earlier.append(both.replace(lesson, "", 1))
+    # A "not" in any other sentence may be what the lesson leaves out.
+    if sentence.endswith("?") or any(_NOT.search(_REPLY.sub("", other)) for other in earlier):
         return False
     if not closes:
         return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence and not _limited(after)
     if not told:
-        return lesson in f"{previous} {sentence}" and not _limited(previous)
+        return True
     between = "" if scope[0] in lesson else before.rpartition(lesson)[2]
     return len(told) == 1 and lesson in sentence and _bare(between) and not _NOT.search(told[0])
 

@@ -53,7 +53,8 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("In all of my repos, read the log first.", "in all of my repos", True),
     ("No, in every project: read the log first, then change code.", "in every project", True),
     # In a sentence that says nothing else.
-    ("Don't guess, read the log first. Do that in every project.", "in every project", True),
+    ("You guessed, read the log first. Do that in every project.", "in every project", True),
+    ("Don't guess, read the log first. Do that in every project.", "in every project", False),
     ("read the log first\n\nDo that in every project please.", "in every project", True),
     ("read the log first. I want this for all my projects from now on!", "for all my projects", True),
     # About another instruction, or maybe so.
@@ -124,20 +125,40 @@ def test_only_words_that_say_every_project_make_a_lesson_count_everywhere(tmp_pa
     assert scopes(store) == {RULE: "global" if everywhere else HERE}
 
 
+@pytest.mark.parametrize("gap", [" ", "\n", "\n\n", "\n- "])
+@pytest.mark.parametrize("exception", [
+    "the website is the only exception to this rule:", "the website is not covered by this rule:", "not the website:",
+    "don't do this on the website:", "the website isn't part of this.", "never on the website.", "skip the website.",
+    "no pnpm on the website.", "the website is exempt.", "this repo is different.", "the website stays as it is though."])
+def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception, gap):
+    plain, opened = "use pnpm in every project.", "in every project, use pnpm."
+    apart = f"use pnpm.{gap}do that in every project."
+    for lesson in (plain, opened, apart):
+        for said in (f"No, {exception}{gap}{lesson}", f"No.{gap}{exception}{gap}{lesson}", f"{lesson}{gap}{exception}",
+                     f"{exception}{gap}You used npm again.{gap}{lesson}"):
+            for quote in ("use pnpm", lesson, said):
+                entry = {"kind": "user", "by": "owner", "text": said}
+                assert not behavior.said_everywhere("in every project", quote, [entry]), (said, quote)
+    for said in (f"No, you used npm again.{gap}{plain}", f"no you used npm again.{gap}{apart}", f"No.{gap}{opened}"):
+        assert behavior.said_everywhere("in every project", "use pnpm", [{"kind": "user", "by": "owner", "text": said}]), said
+
+
 @pytest.mark.parametrize("said, quote, everywhere", [
     # The sentence that says it, all of it or the instruction in it.
-    ("No essays. In every project, lead with the answer, then details.", "In every project, lead with the answer, then details.", True),
-    ("No essays. In every project, lead with the answer, then details.", "lead with the answer", True),
+    ("Too long. In every project, lead with the answer, then details.", "In every project, lead with the answer, then details.", True),
+    ("Too long. In every project, lead with the answer, then details.", "lead with the answer", True),
     ("No, lead with the answer. Do that in every project please.", "Do that in every project please.", True),
     ("No, lead with the answer. Do that in every project please.", "lead with the answer. Do that in every project", True),
     ("Lead with the answer in every project.", "Lead with the answer in every project.", True),
     ("In every project, don't push to main.", "don't push to main", True),
     ("No, never push to main. I want that in every project.", "never push to main", True),
+    ("No, never push to main. I want that in every project.", "never push to main. I want that in every project.", True),
     # More than that sentence, or less than the instruction: it may be about the rest.
     ("Use pnpm for the dashboard. In every project, run the tests.", "Use pnpm for the dashboard. In every project, run the tests.", False),
     ("Use pnpm for the dashboard. Run the tests in every project.", "Use pnpm for the dashboard. Run the tests in every project.", False),
     ("Use pnpm for the dashboard, and run the tests in every project.", "Use pnpm for the dashboard, and run the tests in every project.", False),
     ("Use pnpm for the dashboard in every project", "Use pnpm", False),
+    ("No, use pnpm\nrun the tests in every project.", "use pnpm run the tests in every project.", False),
 ])
 def test_the_lesson_is_the_one_the_words_speak_of(tmp_path, said, quote, everywhere):
     words = "In every project" if "In every" in said else "in every project"
