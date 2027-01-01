@@ -87,6 +87,8 @@ STATUS_TOLD_NOTE = "You just told the caller the current work status; do not rep
 # idle was taken as the request): closed quietly, never a second chat turn.
 ALREADY_HANDED_OFF_NOTE = ("These words were already handed off as a request and are being worked on; "
                            "its reply arrives later as its own note. Say nothing new about it now.")
+ALREADY_STOPPED_NOTE = ("The caller's stop was already carried out and answered. Nothing was handed off. "
+                        "Say nothing new about it now.")
 MERGED_REQUEST_NOTE = ("This handoff was combined with the request already handed off "
                        "while the user was still speaking; its result will follow.")
 # Call health (#1824). The browser is told how long ago the last microphone
@@ -669,6 +671,8 @@ class VoiceStream:
         self.caption_ids = {"user": 0, "assistant": 0}
         self.delegations: set[str] = set()
         self.delegation_task: asyncio.Task | None = None
+        # The tasks handing requests to the chat now, oldest first (start_handoff).
+        self.submitting: dict[asyncio.Task, None] = {}
         self.send_lock = asyncio.Lock()
         self.flush_lock = asyncio.Lock()
         # The pending caller text was typed into the call, not spoken.
@@ -685,6 +689,7 @@ class VoiceStream:
         self.status_told_turn = -1
         self.settling_turn = 0
         self.converted_seq: int | None = None
+        self.converted_note = ALREADY_HANDED_OFF_NOTE
         self.transcript_seq = 0
         self.delegated_seq = 0
         self.last_user_caption_at = 0.0
@@ -1033,6 +1038,16 @@ class VoiceStream:
         for content in commentary_chunks(STATUS_NOTE + sentence, self.append_bytes):
             await self.send({"type": "session.commentary.append", "delegation_id": delegation_id, "content": content})
 
+    async def stop_work(self, delegation_id: str | None) -> None:
+        """Carry out a spoken "stop" now; it never waits in the chat as a message."""
+        from app.core import voice_stop
+        _stopped, note = await voice_stop.carry_out(self.session_id, self.submitting, self.progress,
+                                                    api_user_id=self.api_user_id)
+        for content in commentary_chunks(note, self.append_bytes):
+            await self.send({"type": "session.commentary.append", "delegation_id": delegation_id, "content": content})
+        # The chat shows who stopped it now, not at the next checkpoint.
+        await self.flush(keep_reply=True)
+
     async def caption(self, role: str, delta: str, offset: int = 0, *, start_ms: float | None = None,
                       response_id: str | None = None, item_id: str | None = None,
                       typed_uploads: list[str] | None = None, typed: str | None = None):
@@ -1214,6 +1229,14 @@ class VoiceStream:
             await self.send({"type": "session.commentary.append", "delegation_id": delegation_id,
                              "content": "The delegated task failed. No successful result was returned."})
 
+    def start_handoff(self, work) -> None:
+        """Run ``work``, a handoff to the chat, in its own task."""
+        self.delegation_task = task = asyncio.create_task(work)
+        _workers.add(task)
+        task.add_done_callback(_workers.discard)
+        self.submitting[task] = None
+        task.add_done_callback(lambda done: self.submitting.pop(done, None))
+
     async def settle_speech(self):
         """Wait briefly for the caller's transcript to go quiet.
 
@@ -1257,9 +1280,13 @@ class VoiceStream:
                 return
         if self.converted_seq is not None and self.converted_seq == before and not any(
                 e["role"] == "user" and not is_noise(e["text"]) for e in entries):
-            # check_work already handed these words off (Grok): one request, one turn.
+            # check_work already handled these words (Grok): one request, one turn.
             await self.send({"type": "session.thinking.append", "delegation_id": ids[0],
-                             "content": ALREADY_HANDED_OFF_NOTE})
+                             "content": self.converted_note})
+            return
+        from app.core.voice_stop import is_stop_request
+        if is_stop_request(newest_utterance(entries)):
+            await self.stop_work(ids[0])
             return
         if self.progress is not None:
             from app.core.voice_status import is_status_question
@@ -1368,9 +1395,7 @@ class VoiceStream:
                                          "content": "Too much work is already running to take this request. Ask the user to repeat it once the current work finishes."})
                     else:
                         self.settling, self.settling_turn = [did], self.caller_turn
-                        self.delegation_task = asyncio.create_task(self.dispatch_when_settled())
-                        _workers.add(self.delegation_task)
-                        self.delegation_task.add_done_callback(_workers.discard)
+                        self.start_handoff(self.dispatch_when_settled())
                 elif kind in ("error", "session.error"):
                     raise ValueError(str((event.get("error") or {}).get("message") or "The Live API rejected an event."))
                 elif kind == "session.closed":
@@ -1541,10 +1566,8 @@ class VoiceStream:
             if getattr(self.lease, "task", None) and uploads is None and not file_note:
                 self.lease.pause()
                 entry["desktop_correction"] = (self.lease, self.lease.revision)
-            self.delegation_task = asyncio.create_task(self.run_delegation(
+            self.start_handoff(self.run_delegation(
                 None, [entry], file_note=file_note, uploads=uploads, request_key=key))
-            _workers.add(self.delegation_task)
-            self.delegation_task.add_done_callback(_workers.discard)
         await self.emit({"type": "text.accepted", "id": identity})
 
     async def receive_browser(self):

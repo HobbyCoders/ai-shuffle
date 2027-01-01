@@ -93,6 +93,7 @@ Ask for something in plain words, for example "fix the failing test" or "summari
 You can call any of your chats at any time, even while its agent is busy. A call never starts by itself: nothing listens until you press the call button.
 
 - **Ask for status**, such as "what are you working on?" or "is it done yet?". It answers from the app's task list.
+- **Say "stop"** to end the work right away, as the chat's Stop button does: the running reply, its background jobs and any queued messages. "Cancel that" and "stop what you're doing" work too. If you say more, such as "stop the dev server" or "stop, and fix the tests first", it goes to the agent as a request instead. This works in English; in another language, "stop" also goes to the agent as a request. While an approval question is waiting, "stop" declines that approval.
 - **Finished jobs** are mentioned at the next pause.
 - **Approvals:** when work needs your permission, the agent asks one plain question, and you answer it out loud. Only a clear yes approves and a clear no declines. An unclear spoken answer is asked once more, then declined. A typed message never answers, even "yes": it goes to the agent as an ordinary message and the request stays open. A request still open when the call ends is waiting on the regular permission prompt in the chat.
 - **Secrets stay on screen.** Vault requests are answered on screen, and the agent tells you when that is needed.

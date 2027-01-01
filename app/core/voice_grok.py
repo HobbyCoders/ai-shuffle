@@ -19,7 +19,8 @@ from app.core.voice_progress import NOTE_PREFIX, SPOKEN_NOTE_PREFIX, STATUS_NOTE
 from app.core.voice_prompts import LIVE_INSTRUCTIONS
 from app.core.voice_status import CHECK_WORK_TOOL
 from app.core.voice_stream import (
-    RECONNECT_ATTEMPT_S, STATUS_TOLD_NOTE, VoiceStream, _workers, connect, newest_utterance, renew_subscription_login,
+    ALREADY_HANDED_OFF_NOTE, ALREADY_STOPPED_NOTE, RECONNECT_ATTEMPT_S, STATUS_TOLD_NOTE, VoiceStream, _workers,
+    connect, newest_utterance, renew_subscription_login,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,9 @@ CHECK_WORK_JUST_HANDED_OFF = ("The caller's latest request was just handed off a
 # How long check_work at idle waits for the caller's words to be transcribed
 # when none have arrived: xAI can send the transcript after the tool call.
 CHECK_WORK_WORDS_WAIT_S = 1.0
+# A handoff can arrive before the transcript of the speech it is for. It waits
+# this long for the words, so a short "Stop." is not taken as nothing said.
+HANDOFF_WORDS_WAIT_S = 3.0
 # PCM16 mono at 24 kHz: bytes of output audio per millisecond, for the trace.
 AUDIO_BYTES_PER_MS = 48
 
@@ -121,6 +125,9 @@ class GrokVoiceStream(VoiceStream):
         self.trace_waiting = []
         self.trace = None
         self.check_tasks = set()
+        # Whether words came since the caller last began to speak, and whether
+        # their committed speech still waits for its transcript.
+        self.words_heard = self.words_owed = False
 
     def trace_note(self, content: str, shape: str) -> None:
         """Log a spoken note's kind, size and wire shape: never its text."""
@@ -169,9 +176,16 @@ class GrokVoiceStream(VoiceStream):
         return newest_utterance([e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
                                  and e.get("seq") not in self.approval_consumed and not e.get("typed")])
 
+    async def settle_speech(self):
+        deadline = time.monotonic() + HANDOFF_WORDS_WAIT_S
+        while self.words_owed and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        self.words_owed = False  # Waited for once.
+        await super().settle_speech()
+
     async def awaited_words(self) -> str:
         """The caller's newest utterance, once their words have settled."""
-        await self.settle_speech()
+        await super().settle_speech()  # Its own, shorter wait for words follows.
         deadline = time.monotonic() + CHECK_WORK_WORDS_WAIT_S
         while True:
             words = self.words_this_turn()
@@ -187,7 +201,7 @@ class GrokVoiceStream(VoiceStream):
         (CHECK_WORK_HANDED_OFF). ``turn`` is the caller turn the call answers
         and ``upstream`` the provider socket it came on; it writes to no other.
         """
-        from app.core import voice_status
+        from app.core import voice_status, voice_stop
         from app.db.async_database import run_sync
         turn = self.caller_turn if turn is None else turn
         upstream = self.upstream if upstream is None else upstream
@@ -215,6 +229,9 @@ class GrokVoiceStream(VoiceStream):
             if words and not voice_status.is_status_question(words) and not self.work_in_flight(status) \
                     and self.upstream is upstream:
                 self.status_told_turn = told_before  # Not a status answer.
+                if voice_stop.is_stop_request(words):
+                    await self.answer_stop(call_id, upstream)
+                    return
                 await self.convert_check_work(call_id, upstream)
                 return
             if voice_status.is_status_question(words) and self.settling is None and self.upstream is upstream:
@@ -237,6 +254,20 @@ class GrokVoiceStream(VoiceStream):
         except (ConnectionClosed, UpstreamGone):
             pass  # The session is being replaced; its call ids went with it.
 
+    async def answer_stop(self, call_id: str, upstream) -> None:
+        """A check_work call made for a spoken stop: carry the stop out."""
+        from app.core import voice_stop
+        self.delegated_seq = self.converted_seq = self.transcript_seq
+        self.converted_note = ALREADY_STOPPED_NOTE
+        _stopped, note = await voice_stop.carry_out(self.session_id, self.submitting, self.progress,
+                                                    api_user_id=self.api_user_id)
+        try:
+            await self.wire(self.call_output(call_id, note), upstream)
+            await self.request_speech(upstream)
+        except (ConnectionClosed, UpstreamGone):
+            pass  # The session is being replaced; its call ids went with it.
+        await self.flush(keep_reply=True)
+
     async def convert_check_work(self, call_id: str, upstream) -> None:
         """Hand off the caller's words for a check_work call made at idle.
 
@@ -247,6 +278,7 @@ class GrokVoiceStream(VoiceStream):
         entries = [e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
                    and e.get("seq") not in self.approval_consumed and not e.get("typed")]
         self.delegated_seq = self.converted_seq = self.transcript_seq
+        self.converted_note = ALREADY_HANDED_OFF_NOTE
         logger.info("Voice trace %s: check_work at idle taken as a new request", self.session_id)
         try:
             await self.wire(self.call_output(call_id, CHECK_WORK_HANDED_OFF), upstream)
@@ -254,10 +286,7 @@ class GrokVoiceStream(VoiceStream):
         except (ConnectionClosed, UpstreamGone):
             pass  # The request still goes; its reply is held for the next session.
         finally:
-            self.delegation_task = asyncio.create_task(
-                self.run_delegation(None, entries, request_key="check-" + call_id))
-            _workers.add(self.delegation_task)
-            self.delegation_task.add_done_callback(_workers.discard)
+            self.start_handoff(self.run_delegation(None, entries, request_key="check-" + call_id))
 
     @staticmethod
     def call_output(call_id: str, output: str) -> dict:
@@ -403,6 +432,7 @@ class GrokVoiceStream(VoiceStream):
         self.trace, self.trace_waiting = None, []
         self.pending_tools = set()
         self.response_active = self.speech_active = self.speech_pending = False
+        self.words_heard = self.words_owed = False
         self.input_transcripts.clear()  # Item ids belong to one provider session.
         session = grok_session(self.config, self.options)
         if self.config.get("conversation_surface"):
@@ -506,6 +536,7 @@ class GrokVoiceStream(VoiceStream):
             elif kind == "conversation.item.input_audio_transcription.completed":
                 if self._speech_item and event.get("item_id") != self._speech_item:
                     continue  # A delayed completion from before an interruption.
+                self.words_heard, self.words_owed = True, False
                 delta = self.input_transcript_delta(event)
                 if delta:
                     translated = {"type": "session.input_transcript.delta", "delta": delta}
@@ -525,13 +556,14 @@ class GrokVoiceStream(VoiceStream):
                     self._control_pause(noise=True)
                     self._speech_item = event.get("item_id")
                 await self.cancel_speech_resume()
-                self.speech_active = True
+                self.speech_active, self.words_heard = True, False
                 # Drop queued audio in the browser on barge-in.
                 await self.emit({"type": "clear"})
             elif kind == "input_audio_buffer.speech_stopped":
                 self.speech_active = False
             elif kind == "input_audio_buffer.committed":
                 self.caller_turn += 1  # One caller turn: the response and tool calls to it follow.
+                self.words_heard, self.words_owed = False, not self.words_heard
                 if self.speech_pending and not self.response_active and not self.speech_active:
                     await self.cancel_speech_resume()
                     self.speech_resume_task = asyncio.create_task(self.resume_pending_speech())

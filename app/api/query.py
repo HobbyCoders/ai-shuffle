@@ -783,16 +783,8 @@ async def stop(
         logger.debug("Network owner lookup failed for %s", session_id, exc_info=True)
         owner = None
     try:
-        if owner:
-            result = await control.interrupt(owner, session_id, "stop", stop_background=True,
-                                             source="user_stop")
-        else:
-            from app.core.query_session_lifecycle import interrupt_owned_session
-            from app.core import turn_claim
-            result = await interrupt_owned_session(session_id, "stop", stop_background=True,
-                                                   source="user_stop")
-            # Another runner executing this chat reacts now, not on its next poll.
-            await run_sync(turn_claim.notify_turns_changed, session_id)
+        from app.core.query_session_lifecycle import stop_chat
+        result = await stop_chat(session_id, owner)
     except control.MaybeApplied:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="The worker that runs this chat did not answer. It may have stopped.")

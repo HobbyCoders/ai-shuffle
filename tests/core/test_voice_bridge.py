@@ -2613,6 +2613,90 @@ async def test_submit_to_chat_is_refused_while_an_approval_waits(mock_db, fake_s
     await bridge.stop()
 
 
+def _said(item_id, text):
+    return {"type": "conversation.item.input_audio_transcription.completed", "item_id": item_id, "transcript": text}
+
+
+def _submit_done(call_id, request):
+    """A handoff announced only in response.done's output list."""
+    return {"type": "response.done", "response": {"output": [{
+        "type": "function_call", "name": "submit_to_chat", "call_id": call_id,
+        "arguments": json.dumps({"request": request})}]}}
+
+
+@pytest.fixture
+def stop_work(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core import voice_stop
+    stop = AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    return stop
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["words-first", "handoff-first"])
+async def test_the_callers_own_words_decide_a_stop(mock_db, fake_sockets, monkeypatch, stop_work, late):
+    from app.core import voice_stop
+    from app.db import turns
+    bridge, sock = await _attached(fake_sockets, monkeypatch)
+
+    async def turn(item, words, paraphrase):
+        events = [_said(item, words), _submit_done("call-" + item, paraphrase)]
+        await bridge._handle_event(_audio_item(item))
+        await bridge._handle_event({"type": "response.created", "response": {"id": "r-" + item}})
+        for event in reversed(events) if late else events:
+            await bridge._handle_event(event)
+            await asyncio.sleep(0.01)
+        await _settle(bridge)
+        return _outputs(sock)[-1]
+
+    result = await turn("a", "Okay, stop.", "The user wants the current work stopped.")
+    assert result["ok"] and result["status"] == "stopped" and result["summary"] == voice_stop.STOPPED_NOTE
+    stop_work.assert_awaited_once_with(SID, api_user_id=None)
+    assert turns.get_queued_turns(SID) == []
+    # A "stop" the voice wrote for a narrower request cancels nothing.
+    await turn("b", "Stop the dev server.", "Stop.")
+    assert stop_work.await_count == 1 and len(turns.get_queued_turns(SID)) == 1
+    await bridge.stop()
+
+
+async def test_the_voices_wording_alone_never_stops_the_chat(mock_db, fake_sockets, monkeypatch, stop_work):
+    from app.db import turns
+    bridge, _sock = await _attached(fake_sockets, monkeypatch)
+    monkeypatch.setattr(vb, "CALLER_WORDS_WAIT_S", 0.01)
+    await bridge._handle_event(_audio_item("a"))
+    await bridge._handle_event({"type": "response.created", "response": {"id": "r1"}})
+    await bridge._handle_event(_submit_done("c1", "Stop."))  # The transcript never comes.
+    await _settle(bridge)
+    # A later response answers a note, not the caller's earlier "Stop.".
+    await bridge._handle_event(_said("a", "Stop."))
+    await bridge._handle_event({"type": "response.created", "response": {"id": "r2"}})
+    await bridge._handle_event(_submit_done("c2", "Stop."))
+    await _settle(bridge)
+    stop_work.assert_not_awaited()
+    assert len(turns.get_queued_turns(SID)) == 2
+    await bridge.stop()
+
+
+async def test_a_spoken_stop_that_declined_an_approval_stops_nothing_else(
+        mock_db, fake_sockets, monkeypatch, stop_work):
+    from app.core.voice_stream import APPROVAL_ANSWER_NOTE
+    from app.db import turns
+    bridge, sock = await _attached(fake_sockets, monkeypatch)
+    calls = await _ask(bridge, monkeypatch)
+    await bridge._handle_event(_audio_item("answer"))
+    await bridge._handle_event({"type": "response.created", "response": {"id": "r1"}})
+    await bridge._handle_event(_said("answer", "Stop."))
+    await _settle(bridge)
+    assert [c["decision"] for c in calls] == ["deny"] and not bridge._approval_waiting()
+    await bridge._handle_event(_submit_done("c1", "Stop."))
+    await _settle(bridge)
+    assert _outputs(sock)[-1]["error"] == APPROVAL_ANSWER_NOTE
+    stop_work.assert_not_awaited()
+    assert turns.get_queued_turns(SID) == []
+    await bridge.stop()
+
+
 async def test_typed_attachment_note_becomes_recorded_paths(mock_db, fake_sockets, monkeypatch):
     from app.core import upload_transfer
     from app.core.voice_prompts import attachment_note

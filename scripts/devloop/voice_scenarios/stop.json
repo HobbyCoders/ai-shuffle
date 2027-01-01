@@ -1,0 +1,12 @@
+{
+  "description": "The caller asks for something that takes a while (fake AI [script:voice-long]: a 14-second command), then says \"Stop.\" while it runs and the voice hands that off. The app ends the work at once, as the chat's Stop button does: one short confirmation is said, and the work's answer never comes.",
+  "steps": [
+    {"wait_audio_ms": 300},
+    {"caller": "Can you look through the test logs? [script:voice-long]"},
+    {"handoff": true, "ack": "Sure, on it."},
+    {"wait_ms": 4000},
+    {"caller": "Stop."},
+    {"handoff": true, "ack": "Okay."},
+    {"wait_speech": 1}
+  ]
+}

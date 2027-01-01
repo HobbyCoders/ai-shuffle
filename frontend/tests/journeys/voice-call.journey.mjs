@@ -32,6 +32,8 @@
 //               updates and reboot the server": progress is back on, the progress line is said
 //   mute-work-request (#1547) "Skip the updates and reboot the server" is a work request, not a mute:
 //               the progress line is still said
+//   stop        the caller says "Stop." while the agent runs a 14-second command: the work ends at once
+//               (not when the command does), one confirmation is said and no answer follows
 //   attachment-during-call (#1265) a file sent while a call is live goes as fields beside the words
 //               and shows as a chip on the message
 import { runJourney } from './runner.mjs';
@@ -325,6 +327,37 @@ const relay = {
 	}
 };
 
+const spokenStop = {
+	name: 'stop',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		ctx.token = await chatWithScenario(ctx, 'stop');
+	},
+	async act({ page, mark, status, log }) {
+		const voice = fakeVoiceLog(status);
+		const seq = voice.mark();
+		await mark('start the call; the caller asks for long work, then says stop');
+		await startCall(page, { timeout: 45_000 });
+		const session = await callSession(voice, seq, 'stop');
+		await voice.waitFor(seq, (es) => es.filter((e) => e.kind === 'handoff').length === 2, 'the stop handed off', { timeout: 45_000 });
+		const handedOff = Date.now();
+		const said = await voice.waitFor(seq, (es) => spokenNotes(es, session)[0], 'the stop confirmed aloud', { timeout: 30_000 });
+		const took = Date.now() - handedOff;
+		log(`confirmed ${took} ms after the handoff: ${said.text.slice(0, 80)}`);
+		expect(said.text.includes('The caller asked to stop'), `the stop is what gets confirmed: ${said.text}`);
+		// The command had about ten seconds left: a stop that waited for it comes later.
+		expect(took < 6000, `the stop does not wait for the running command (${took} ms)`);
+		await page.waitForTimeout(14_000); // the command's answer, or a second note, would land now
+		const entries = voice.since(seq);
+		expect(spokenNotes(entries).length === 1, `only the stop is confirmed, once:\n  ${speechReport(entries)}`);
+		expect((await page.getByText('One test is flaky', { exact: false }).count()) === 0, 'the stopped work never answers');
+		expect((await countUserRows(page, 'Stop.')) === 1, "the caller's stop shows once in the chat");
+		await mark('end the call');
+		await endCall(page);
+	}
+};
+
 const attachmentDuringCall = {
 	name: 'attachment-during-call',
 	viewports: ['desktop'],
@@ -370,6 +403,6 @@ const attachmentDuringCall = {
 await runJourney({
 	name: 'voice-call',
 	browser: voiceBrowser,
-	cases: [startEnd, relay, attachmentDuringCall, computerControl, pairedStop, controlVoiceOff, controlUnavailable],
+	cases: [startEnd, relay, spokenStop, attachmentDuringCall, computerControl, pairedStop, controlVoiceOff, controlUnavailable],
 	allow: [...DEV_INSTANCE_NOISE]
 });

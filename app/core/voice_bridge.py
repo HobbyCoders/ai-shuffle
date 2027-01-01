@@ -50,6 +50,7 @@ import logging
 import re
 import time
 import uuid
+from collections import OrderedDict
 from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
@@ -829,6 +830,11 @@ def conversation_instructions(row, computer_control: bool = False):
     return text
 
 
+# A handoff can arrive before the transcript of the speech it answers.
+CALLER_WORDS_WAIT_S = 3.0
+MAX_CALLER_TURNS = 16
+
+
 class _ControlSpeech:
     """One microphone or typed item and its first response, never tool-supplied text."""
 
@@ -840,6 +846,24 @@ class _ControlSpeech:
         self.claimed = False
         self.answered = False
         self.words: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+
+class _CallerTurn:
+    """One thing the caller said or typed, and the words of it once known."""
+
+    def __init__(self, words: str | None = None) -> None:
+        self.words: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self.answered = False  # A response to it has begun.
+        self.approval = False  # Taken as the answer to an approval question.
+        if words is not None:
+            self.words.set_result(words)
+
+    async def said(self) -> str:
+        """The caller's own words; "" when they do not arrive in time."""
+        try:
+            return await asyncio.wait_for(asyncio.shield(self.words), CALLER_WORDS_WAIT_S)
+        except TimeoutError:
+            return ""
 
 
 class VoiceBridge:
@@ -960,6 +984,12 @@ class VoiceBridge:
         # response.done), and servicing it twice would dispatch two workers.
         self._serviced_calls: set = set()
         self._call_tasks: set = set()
+        # submit_to_chat calls being serviced now, oldest first.
+        self._submitting: dict[asyncio.Task, None] = {}
+        # The caller's recent turns by item id, and the one the current
+        # response is the first answer to (None: it answers a note or a tool).
+        self._caller_turns: OrderedDict[str, _CallerTurn] = OrderedDict()
+        self._answering: _CallerTurn | None = None
         # One watcher per dispatched worker (announces its completion).
         self._watchers: set = set()
         self._approval_task: Optional[asyncio.Task] = None
@@ -1536,6 +1566,8 @@ class VoiceBridge:
         marker = self._conversation_progress.approvals.current.marker or 0
         if index is None or index <= marker:
             return
+        if item_id in self._caller_turns:
+            self._caller_turns[item_id].approval = True
         task = asyncio.create_task(self._hear_approval(text), name=f"voice-approval-{self.session_id}")
         self._call_tasks.add(task)
         task.add_done_callback(self._call_tasks.discard)
@@ -1582,11 +1614,30 @@ class VoiceBridge:
             elif kind == "response.created" and speech.committed and not speech.response_id:
                 speech.response_id = (event.get("response") or {}).get("id")
 
+    def _caller_said(self, item_id: str, words: str | None = None) -> None:
+        self._caller_turns[item_id] = _CallerTurn(words)
+        while len(self._caller_turns) > MAX_CALLER_TURNS:
+            self._caller_turns.popitem(last=False)
+
+    def _track_caller(self, etype: str, event: Dict[str, Any]) -> None:
+        """Tie each response to the caller turn it answers, and that to its words."""
+        if etype == "response.created":
+            turn = next(reversed(self._caller_turns.values()), None)
+            self._answering = None if turn is None or turn.answered else turn
+            if turn is not None:
+                turn.answered = True
+        elif etype in ("conversation.item.input_audio_transcription.completed",
+                       "conversation.item.input_audio_transcription.failed"):
+            turn = self._caller_turns.get(event.get("item_id"))
+            if turn is not None and not turn.words.done():
+                turn.words.set_result(_clean(event.get("transcript")))
+
     async def _handle_event(self, event: Dict[str, Any]) -> None:
         etype = event.get("type") or ""
         self._track_talking(etype)
         if self.lease is not None:
             self._track_control_speech(etype, event)
+        self._track_caller(etype, event)
 
         if etype in ("conversation.item.created", "conversation.item.added"):
             item = event.get("item")
@@ -1605,6 +1656,7 @@ class VoiceBridge:
                 # The caller's microphone turn; its words follow as a transcription.
                 self._audio_count += 1
                 self._audio_items[item_id] = self._audio_count
+                self._caller_said(item_id)
             if text:
                 self._control_speech = None
                 if isinstance(item_id, str):
@@ -1629,6 +1681,8 @@ class VoiceBridge:
                         speech.committed = True
                         speech.words.set_result(text)
                         self._control_speech = speech
+                    if isinstance(item_id, str):
+                        self._caller_said(item_id, text)
                     self._pending_user.append(await self._admit_typed_uploads(text))
             return
 
@@ -1890,15 +1944,18 @@ class VoiceBridge:
         else:
             speech = None
         task = asyncio.create_task(
-            self._service_call(call_id, name, arguments, speech=speech),
+            self._service_call(call_id, name, arguments, speech=speech, caller=self._answering),
             name=f"voice-tool-{name}-{self.session_id}",
         )
         self._call_tasks.add(task)
         task.add_done_callback(self._call_tasks.discard)
+        if name == "submit_to_chat":
+            self._submitting[task] = None
+            task.add_done_callback(lambda done: self._submitting.pop(done, None))
         return task
 
     async def _service_call(self, call_id: str, name: str, arguments: Any, *,
-                            speech: _ControlSpeech | None = None) -> None:
+                            speech: _ControlSpeech | None = None, caller: _CallerTurn | None = None) -> None:
         """Run one tool call and send its result back onto the call."""
         args = _parse_arguments(arguments)
         try:
@@ -1937,11 +1994,15 @@ class VoiceBridge:
                         request_text = await asyncio.wait_for(speech.words, timeout=5)
                         if is_noise(request_text) or len(request_text) > 8000:
                             raise ValueError("No usable spoken request. Please repeat it.")
+                    # What the caller said, never the voice's wording of it,
+                    # decides whether this is a stop.
+                    said = request_text if speech is not None else await caller.said() if caller else ""
                     # The user transcript is flushed into this same history;
                     # no new session or alternate agent is created.
                     words = " ".join(self._pending_user).strip()
                     await self._flush_exchange({})
-                    from app.core.voice_stream import delegate_to_selected_model
+                    from app.core import voice_stop
+                    from app.core.voice_stream import APPROVAL_ANSWER_NOTE, delegate_to_selected_model
                     submitted_ids = []
                     async def submitted(turn_id):
                         submitted_ids.append(turn_id)
@@ -1954,12 +2015,22 @@ class VoiceBridge:
                             raise ValueError("The spoken request was interrupted.")
                         self.lease.require_current(speech.revision)
                         extra["lease"] = self.lease
-                    # One id per tool call of this call: a repeat on the owner is deduped.
-                    error = await delegate_to_selected_model(self.session_id, request_text, on_submitted=submitted,
-                                                             command=command_id(self.call_id, call_id),
-                                                             caller=self._caller, **extra)
-                    result = {"ok": not bool(error), "turn_id": submitted_ids[0] if submitted_ids else None,
-                              "session_id": self.session_id, "status": "queued", "error": error or None}
+                    if caller is not None and caller.approval:
+                        result = {"ok": False, "error": APPROVAL_ANSWER_NOTE}
+                    elif voice_stop.is_stop_request(said):
+                        stopped, note = await voice_stop.carry_out(
+                            self.session_id, self._submitting, self._conversation_progress,
+                            api_user_id=self._api_user_id)
+                        result = {"ok": stopped, "session_id": self.session_id,
+                                  "status": "stopped" if stopped else "not_confirmed",
+                                  "summary": note, "error": None if stopped else note}
+                    else:
+                        # One id per tool call of this call: a repeat on the owner is deduped.
+                        error = await delegate_to_selected_model(self.session_id, request_text, on_submitted=submitted,
+                                                                 command=command_id(self.call_id, call_id),
+                                                                 caller=self._caller, **extra)
+                        result = {"ok": not bool(error), "turn_id": submitted_ids[0] if submitted_ids else None,
+                                  "session_id": self.session_id, "status": "queued", "error": error or None}
             elif name == "dispatch_agent":
                 result = await self._tool_dispatch_agent(args)
             elif name == "check_agent":
