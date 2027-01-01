@@ -197,6 +197,7 @@ describe('GenerationChoiceCard', () => {
 			origin: 'card'
 		});
 		const message = mocks.send.mock.calls[0][0] as string;
+		expect(mocks.send.mock.calls[0][1]).toMatchObject({ ownerWords: '' });
 		expect(message).toContain('Use SuperGrok · Grok Imagine Image for this image, included in my plan.');
 		expect(message).toContain('"source":"grok-1","model":"grok-imagine-image","worker":"worker-b"');
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Using SuperGrok · Grok Imagine Image' })).toBeTruthy());

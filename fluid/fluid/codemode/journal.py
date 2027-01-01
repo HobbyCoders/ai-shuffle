@@ -40,6 +40,7 @@ from difflib import SequenceMatcher
 from typing import Any, Iterator
 
 from fluid.codemode.continual import Synthesizer
+from fluid.codemode.reflection import OWNER, PROMPT_KIND
 from fluid.codemode.skills import SkillStore
 from fluid.context.screening import clip_redacted, redact_secrets
 from fluid.tools.view import POINTER_MARK
@@ -307,14 +308,6 @@ class FrictionDetector:
         }
 
 
-#: Journal ``kind`` for the text that started a turn and that the user did not
-#: write: another agent's brief or message, a finished task, a wake, a card the
-#: app composed. Its own kind, never a flag on ``user``: every reader of
-#: ``user`` lines takes them as the user's word, so one that does not know this
-#: kind leaves the line out instead of learning an agent's prompt as the user's.
-PROMPT_KIND = "prompt"
-
-
 def words_of(op: Any, text: str) -> str:
     """What the user themself wrote in the message ``op`` carries, or "".
 
@@ -370,7 +363,8 @@ def conversation_entry(kind: str, text: str, cap: int,
     correction. ``model`` (the model the chat was talking to) is stamped on
     a ``user`` entry: a behaviour rule for one model family must come from a
     message to that family, and several chats share one journal. ``mid_turn``
-    is stamped on one sent while the agent was working."""
+    is stamped on one sent while the agent was working, and ``by`` on every
+    one (see :func:`owner_wrote`)."""
     if kind in ("user", PROMPT_KIND):
         text = strip_reminders(text)
     if not (text or "").strip():
@@ -379,9 +373,10 @@ def conversation_entry(kind: str, text: str, cap: int,
     entry: dict[str, Any] = {"kind": kind, "text": clip_redacted(text, cap)}
     if kind == "user" and model:
         entry["model"] = str(model)[:80]
-    if kind == "user" and mid_turn:
-        entry["mid_turn"] = True
     if kind == "user":
+        entry["by"] = OWNER
+        if mid_turn:
+            entry["mid_turn"] = True
         from fluid.codemode.behavior import frustration_signal
         try:
             signal = frustration_signal(text)

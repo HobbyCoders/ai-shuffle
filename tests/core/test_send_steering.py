@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core import session_runtime
+from app.core.owner_words import owner_words
 from app.core.time_awareness import owner_message_receipt
 from app.db import turns as turns_db
 from tests.core.helpers import make_pump as _pump
@@ -890,6 +891,8 @@ async def test_a_steer_swallowed_by_an_errored_turn_goes_back_on_the_queue(
     assert replacement["payload"]["user_message_already_recorded"] is True
     assert replacement["payload"]["requeued_from_turn_id"] == queued["id"]
     assert "deferred_user_record" not in replacement["payload"]
+    # The engine journaled it for the memory learner when it was delivered.
+    assert owner_words({**replacement, "payload": {**replacement["payload"], "person_entered": True}}) == ""
     env["sync"].broadcast_queue_updated.assert_awaited()
 
 

@@ -2003,7 +2003,7 @@ class ChatWebSocketHandler:
                     f"{session_id} (turn will still run): {persist_exc}"
                 )
 
-        payload: Dict[str, Any] = {}
+        payload: Dict[str, Any] = turns_db.owner_words_payload(data.get("owner_words"))
         if compact_first:
             payload["compact_first"] = True
             payload["deferred_user_record"] = True
@@ -3080,7 +3080,7 @@ class ChatWebSocketHandler:
         # Transport context, at parity with handle_query: without it a drained
         # queue turn runs with user_id/api_user_id None, so session_runtime skips
         # the attention bump and the AskUserQuestion fanout.
-        payload: Dict[str, Any] = {}
+        payload: Dict[str, Any] = turns_db.owner_words_payload(data.get("owner_words"))
         if self.api_user_id:
             payload["api_user_id"] = self.api_user_id
         if getattr(self, "user_id", None):

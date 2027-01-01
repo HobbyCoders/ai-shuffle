@@ -71,6 +71,30 @@ def test_a_full_store_keeps_new_facts_and_learned_rules(tmp_path, monkeypatch):
     assert sum(t.startswith("Used") for t in live) == 6
 
 
+def test_an_older_workers_archived_rules_do_not_all_come_back(tmp_path):
+    """Older builds moved learned rules to the archive for room without
+    retiring them, and a merge makes those live again."""
+    from fluid.codemode import behavior
+
+    old, here = SkillStore(tmp_path / "old"), SkillStore(tmp_path / "here")
+    extra = 6
+    for i in range(behavior.MAX_LEARNED_RULES + extra):
+        rule = f"When doing task {i}: use tool {i}."
+        old.save_memory(rule, provenance="user", durable=True, key=behavior.rule_key("all", rule),
+                        when="When working with the owner")
+    own = "When shipping: tag the build."
+    kept = old.save_memory(own, provenance="user", durable=True, protected=True,
+                           key=behavior.rule_key("all", own), when="When working with the owner")
+    packet = old._facts.export()
+    oldest = min((e for e in packet["entries"] if not e.get("protected")), key=lambda e: e["updated_at"])
+    for _ in range(2):  # a replay changes nothing
+        here._facts.merge(packet)
+        live = [m for m in here.memories() if behavior.is_rule_key(m.key)]
+        learned = {m.text for m in live if not m.protected}
+        assert len(learned) == behavior.MAX_LEARNED_RULES
+        assert oldest["text"] not in learned and kept.text in {m.text for m in live}
+
+
 def test_loss_counters_are_local_not_imported_from_replicas(tmp_path, monkeypatch):
     source = SkillStore(tmp_path / "source")
     fill(source, monkeypatch)

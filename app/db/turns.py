@@ -186,6 +186,17 @@ def entry_state(value: Any) -> Any:
     return value if value is True or value in _ENTRY_REASONS else False
 
 
+#: What the person who entered a row typed, when its prompt is a message the
+#: app wrote around it (a marked page element, a diff comment, a card).
+OWNER_WORDS_KEY = "owner_words"
+
+
+def owner_words_payload(words: Any) -> Dict[str, str]:
+    """The payload part for a send whose client named the typed words in it
+    ("" for none); nothing when it named none, so the whole prompt is theirs."""
+    return {OWNER_WORDS_KEY: words[:65_536]} if isinstance(words, str) else {}
+
+
 def entry_payload(payload: Optional[Dict[str, Any]], person_entered: Any) -> Dict[str, Any]:
     """``payload`` with the admission's own entry fact and no caller's.
 

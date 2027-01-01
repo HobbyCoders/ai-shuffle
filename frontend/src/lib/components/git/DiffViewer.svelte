@@ -45,7 +45,7 @@
 		/** 'base' diffs the session's checkout against its merge base. */
 		scope?: ReviewScope;
 		/** Enables line feedback; resolves true once the message was sent. */
-		onAskAgent?: (prompt: string) => Promise<boolean>;
+		onAskAgent?: (prompt: string, comment: string) => Promise<boolean>;
 	}
 
 	let { projectId, file, onClose, mode = 'unified', embedded = false, continuous = false, wrap = false, refreshKey = 0, scope = 'working', onAskAgent }: Props = $props();
@@ -374,7 +374,7 @@
 		sending = true;
 		sendError = null;
 		try {
-			if (await onAskAgent(text)) {
+			if (await onAskAgent(text, comment.trim())) {
 				comment = '';
 				clearSelection();
 				notify('Sent to the chat');

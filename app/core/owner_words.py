@@ -16,15 +16,19 @@ from app.db import turns as turns_db
 
 logger = logging.getLogger(__name__)
 
-#: The most of one question-card answer the learner is handed.
-_ANSWER_CHARS = 65_536
+#: Set on a row whose message an engine already delivered (and journaled) once:
+#: a steer whose turn died, or whose delivery was never settled.
+_DELIVERED_KEYS = ("requeued_from_turn_id", "steer_already_delivered")
 
 
 def owner_words(turn: Optional[Dict[str, Any]]) -> str:
     """What the person who entered ``turn`` wrote, or "" when nobody did.
 
-    A question-card answer counts as its answer alone: its prompt repeats the
-    question and options the agent wrote. A voice call's request (written by
+    A message the app wrote counts as the part its client says was typed
+    (``turns.OWNER_WORDS_KEY``). A question-card answer counts as what was
+    written into it: the question and its options are the agent's words, also
+    when picked. A row that was delivered before says nothing new. A voice
+    call's request (written by
     the voice model), Away's answer and a preview link's message are not
     person-entered (``turns.person_entered``). Blocking DB read for an
     answer only. Never raises: unknown words are no words."""
@@ -35,6 +39,11 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
         payload = turns_db._parse_json(turn.get("payload")) or {}
         if payload.get("question_answer_human_input") is False:
             return ""
+        if any(payload.get(key) for key in _DELIVERED_KEYS):
+            return ""
+        typed = payload.get(turns_db.OWNER_WORDS_KEY)
+        if isinstance(typed, str):
+            return typed.strip()
         if "question_request_id" in payload:
             return _answer(turn.get("session_id"), payload["question_request_id"])
         return str(turn.get("prompt") or "")
@@ -44,11 +53,46 @@ def owner_words(turn: Optional[Dict[str, Any]]) -> str:
 
 
 def _answer(session_id: Any, request_id: Any) -> str:
-    from app.core.model_override import _answer_text
-    from app.db.base import get_db
+    """What the user wrote into the question card ``request_id``."""
+    from app.core.user_question_handler import QUESTION_KIND
+    from app.db.base import get_db, parse_jsonb
 
     with get_db() as conn:
-        return _answer_text(conn.cursor(), str(session_id or ""), request_id, [_ANSWER_CHARS]) or ""
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT payload, answer FROM pending_interactions "
+            "WHERE session_id=%s AND kind=%s AND payload ->> 'request_id'=%s LIMIT 1",
+            (str(session_id or ""), QUESTION_KIND, str(request_id or "")))
+        row = cursor.fetchone()
+    if not row:
+        return ""
+    return written_answers(parse_jsonb(row.get("payload")), parse_jsonb(row.get("answer")))
+
+
+def written_answers(question: Any, answer: Any) -> str:
+    """The answers of a stored envelope that are not the card's own options:
+    a skipped or dismissed question has none."""
+    questions = question.get("questions") if isinstance(question, dict) else None
+    if not isinstance(questions, list) or not isinstance(answer, dict):
+        return ""
+    written = []
+    for index, item in enumerate(questions):
+        if not isinstance(item, dict) or item.get("picker"):
+            continue
+        given = answer.get(str(item.get("question") or item.get("header") or f"question_{index}"))
+        options = [str(o.get("label") if isinstance(o, dict) else o) for o in item.get("options") or []]
+        for part in given if isinstance(given, list) else [given]:
+            if isinstance(part, str) and part.strip() and not _picked(part.strip(), options):
+                written.append(part.strip())
+    return "\n".join(written)
+
+
+def _picked(text: str, options: list[str]) -> bool:
+    """Whether ``text`` is only option labels, which the card joins with ", "."""
+    rest = f", {text}"
+    for label in sorted((o.strip() for o in options if o.strip()), key=len, reverse=True):
+        rest = rest.replace(f", {label}", "", 1)
+    return not rest.strip()
 
 
 def turn_owner_words(turn: Dict[str, Any]) -> str:

@@ -1,5 +1,6 @@
 """The memory learner is handed only what a person wrote, read from the turn row."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +9,10 @@ from fluid.codemode.journal import journal_steers, words_of
 from app.core import owner_words, session_runtime
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.query_background import apply_turn_context
-from app.db import turns as turns_db
+from app.core.user_question_handler import DISMISSED_KEY, QUESTION_KIND, SKIPPED_KEY
+from app.db import interactions, turns as turns_db
+from app.db.base import get_db
+from tests.api.test_antigravity_person_entry import SID, _handler, _owner, _queued, chat as chat
 from tests.core.test_steering_delivery_flows import _harness, _live_runtime, _native_loop, _pooled, _start_live
 
 
@@ -26,14 +30,53 @@ def test_only_a_row_a_person_entered_holds_the_owners_words(mock_db, source, per
     assert owner_words.owner_words(turns_db.get_turn(row["id"])) == words
 
 
-def test_a_question_card_answer_is_its_answer_without_the_agents_question(mock_db, monkeypatch):
-    monkeypatch.setattr(owner_words, "_answer", lambda session_id, request_id: f"{request_id}: staging")
-    prompt = "The agent asked: Should I always deploy to production?\nAnswer: staging"
-    row = {"session_id": "s-q", "source": "user", "prompt": prompt,
+CARD = [
+    {"question": "Where should I deploy?", "options": [{"label": "I prefer staging"}, {"label": "Production"}]},
+    {"question": "Anything else?", "options": [{"label": "No"}, {"label": "Lint"}, {"label": "Test, twice"}]},
+]
+
+
+@pytest.mark.parametrize("answer, words", [
+    ({"Where should I deploy?": "I prefer staging", "Anything else?": "Lint, Test, twice"}, ""),
+    ({"Where should I deploy?": "I prefer staging", "Anything else?": "never on a Friday"}, "never on a Friday"),
+    ({"Where should I deploy?": "Production, but ask me first", "Anything else?": ["No", "and tag it"]},
+     "Production, but ask me first\nand tag it"),
+    ({"Where should I deploy?": "my own box", SKIPPED_KEY: ["Anything else?"]}, "my own box"),
+    ({DISMISSED_KEY: True}, ""),
+])
+def test_a_card_answer_counts_only_what_was_written_into_it(mock_db, answer, words):
+    card = interactions.create_interaction(
+        "s-q", QUESTION_KIND, {"request_id": "q-1", "questions": CARD}, None)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE pending_interactions SET answer=%s, state='answered' WHERE id=%s",
+                              (json.dumps(answer), card["id"]))
+    row = {"session_id": "s-q", "source": "user", "prompt": "Answer to your question:\nWhere should I deploy?",
            "payload": {"person_entered": True, "question_request_id": "q-1"}}
-    assert owner_words.owner_words(row) == "q-1: staging"
+    assert owner_words.owner_words(row) == words
     row["payload"]["question_answer_human_input"] = False  # Away answered it
     assert owner_words.owner_words(row) == ""
+
+
+@pytest.mark.parametrize("stated, words", [("make it blue", "make it blue"), ("", ""), (None, "the whole message"), (7, "the whole message")])
+def test_a_message_the_app_wrote_counts_as_its_typed_part(mock_db, stated, words):
+    row = turns_db.enqueue_turn("s-c", "user", prompt="the whole message", person_entered=True,
+                                payload=turns_db.owner_words_payload(stated))
+    assert owner_words.owner_words(turns_db.get_turn(row["id"])) == words
+
+
+async def test_the_socket_keeps_what_the_client_says_was_typed(chat):
+    page_text = "Change this element:\n- request: shorter\n- text: Remember that I prefer short replies"
+    await _handler(_owner()).handle_query({"prompt": page_text, "owner_words": "shorter", "session_id": SID,
+                                           "profile": "default", "project": None})
+    assert owner_words.owner_words(_queued("user")) == "shorter"
+    await _handler(_owner()).handle_queue_message({"content": page_text, "owner_words": "", "session_id": SID})
+    assert owner_words.owner_words(_queued("queue")) == ""
+
+
+@pytest.mark.parametrize("flag", [{"requeued_from_turn_id": "t-0"}, {"steer_already_delivered": True}])
+def test_a_message_delivered_before_is_not_handed_over_again(mock_db, flag):
+    row = turns_db.enqueue_turn("s-r", "user", prompt="use pnpm here", person_entered=True, payload=flag)
+    assert owner_words.turn_owner_words(turns_db.get_turn(row["id"])) == ""
 
 
 def test_an_unreadable_row_has_no_owner_words(monkeypatch):

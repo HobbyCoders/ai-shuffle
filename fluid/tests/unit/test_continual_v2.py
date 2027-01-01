@@ -114,7 +114,7 @@ def test_record_event_journals_conversation(tmp_path) -> None:
 
 async def test_prompt_interleaves_conversation_and_cells(tmp_path) -> None:
     store = SkillStore(tmp_path)
-    store.journal_append({"kind": "user", "text": "Compare weather in 2 cities"})
+    store.journal_append({"kind": "user", "by": "owner", "text": "Compare weather in 2 cities"})
     store.journal_append({"kind": "cell", "code": "w = 1", "host_calls": 2})
     store.journal_append({"kind": "assistant", "text": "Here is the comparison."})
     provider = _FakeProvider("NO_CHANGES")

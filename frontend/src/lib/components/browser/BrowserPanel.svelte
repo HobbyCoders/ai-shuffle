@@ -56,6 +56,7 @@
 	import { isDrawableRect, parseElementHit, type SelectedElement } from '$lib/browser-panel/inspect';
 	import {
 		composeDesignPrompt,
+		designNotes,
 		isEmptyChange,
 		parseDesignDetail,
 		safeValue,
@@ -301,7 +302,7 @@
 		designSending = true;
 		commandError = '';
 		try {
-			const sent = await activeSession.sendMessage(composeDesignPrompt(list, url));
+			const sent = await activeSession.sendMessage(composeDesignPrompt(list, url), { ownerWords: designNotes(list) });
 			if (operation !== scope) return;
 			if (!sent) throw new Error('Could not send your changes. They are still in the list; try again.');
 			// The page goes back to the real code so the agent's edit is what shows next.

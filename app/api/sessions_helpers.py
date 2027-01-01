@@ -195,6 +195,8 @@ class CreateWorktreeSessionRequest(BaseModel):
     # ``message.user`` matches the sender's local row by id, not by text: the
     # stored prompt names the checkout's copy of each upload (#1351).
     client_message_id: Optional[str] = None
+    # What the user typed in ``prompt`` when the app wrote the rest of it.
+    owner_words: Optional[str] = None
     # The composer's run picks (model, effort, permission mode, ...). With a
     # prompt they ride the first turn; without one they are stored on the new
     # session as its run binding, the same values that turn would have stored.

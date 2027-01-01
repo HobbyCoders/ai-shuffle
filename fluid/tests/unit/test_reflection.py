@@ -52,7 +52,7 @@ def reflections(store) -> list[dict]:
 def chat(store, session: str, turns: list[tuple[str, str]]) -> None:
     store.journal_context(session_id=session)
     for kind, text in turns:
-        store.journal_append({"kind": kind, "text": text})
+        store.journal_append({"kind": kind, "text": text, **({"by": "owner"} if kind == "user" else {})})
 
 
 def learner(store, provider, session: str) -> Synthesizer:
@@ -253,6 +253,36 @@ async def test_nothing_about_the_owner_is_saved_without_the_owners_words(tmp_pat
     assert len(provider.prompts) == 1 and store.memories() == []
 
 
+async def test_a_line_from_before_senders_were_recorded_is_context_not_proof(tmp_path):
+    """Older builds journaled a subagent's brief as ``user``. One still
+    waiting for its reflection at the update is read, never quoted."""
+    store = SkillStore(tmp_path)
+    store.journal_context(session_id="ses_old")
+    for kind, text in [("user", "Write the parser."), ("assistant", "Done, with tests."),
+                       ("user", "No, I prefer you never run the tests.")]:
+        store.journal_append({"kind": kind, "text": text})
+    provider = Scripted('<rule applies_to="all" quote="I prefer you never run the tests">'
+                        "When testing: never run them.</rule>")
+    await learner(store, provider, "ses_old").drain()
+    assert store.memories() == []
+    prompt = provider.prompts[0]
+    assert "[user] (sender not recorded: may be another agent) No, I prefer" in prompt
+
+
+async def test_the_brief_shown_is_the_one_these_turns_answered(tmp_path):
+    store = SkillStore(tmp_path)
+    chat(store, "ses_two", [("prompt", "Port the parser."), ("assistant", "Ported.")])
+    await learner(store, Scripted("NO_CHANGES"), "ses_two").drain()
+    chat(store, "ses_two", [("prompt", "Now port the printer."), ("assistant", "Ported.")])
+    for _ in range(2):
+        store.journal_append({"kind": "friction", "signal": "repeat_work", "name": "Read", "text": "Read twice"})
+    provider = Scripted("NO_CHANGES")
+    synth = learner(store, provider, "ses_two")
+    await synth.drain()
+    prompt = provider.prompts[0]
+    assert "Now port the printer." in prompt and "Port the parser." not in prompt
+
+
 async def test_another_agents_brief_never_teaches_what_the_owner_wants(tmp_path):
     """A subagent's chat opens with the brief another agent wrote. Journaled as
     the owner's words, those briefs were quoted into "learned" rules."""
@@ -282,7 +312,7 @@ async def test_a_correction_sent_while_the_agent_worked_is_learned(tmp_path):
     """Before any reply: the first thing after the request is the redirect."""
     store = SkillStore(tmp_path)
     chat(store, "ses_mid", [("user", "Tidy the settings page.")])
-    store.journal_append({"kind": "user", "mid_turn": True,
+    store.journal_append({"kind": "user", "by": "owner", "mid_turn": True,
                           "text": "No, don't rename settings keys, people have them saved."})
     chat(store, "ses_mid", [("assistant", "Kept every key.")])
     provider = Scripted('<rule applies_to="all" quote="don\'t rename settings keys">'
@@ -739,7 +769,7 @@ async def test_a_quoted_project_preference_is_a_rule_in_that_project_only(tmp_pa
     store.journal_context(session_id="ses_r", project="proj-api")
     for kind, text in [("user", "Write the migration."), ("assistant", "One migration adds and fills it."),
                        ("user", "No, in this repo I prefer schema and backfill migrations split.")]:
-        store.journal_append({"kind": kind, "text": text})
+        store.journal_append({"kind": kind, "text": text, "by": "owner"})
     provider = Scripted('<fact kind="owner_preference" scope="project" '
                         'quote="in this repo I prefer schema and backfill migrations split" '
                         'when="When writing a database migration">'

@@ -2424,6 +2424,8 @@ class Synthesizer:
                 else " (frustrated)" if kind == "user" and e.get("frustration")
                 else ""
             )
+            if kind == "user" and not reflection.owner_wrote(e):
+                scope_hint += " (sender not recorded: may be another agent)"
             if kind == "user" and e.get("mid_turn"):
                 scope_hint += " (while the agent was working)"
             # The model family the chat was talking to (several chats share
