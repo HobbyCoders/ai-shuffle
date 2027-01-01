@@ -3008,7 +3008,9 @@ class FactStore:
                         entries[entry["id"]] = winner
                         continue
                     # Two edits of one fact that did not know of each other.
-                    first, second = sorted((old, entry), key=standing_order, reverse=True)
+                    # Equal but for what replaced them, every worker takes the same.
+                    first, second = sorted((old, entry), reverse=True, key=lambda e: (
+                        standing_order(e), str(e.get("superseded_by") or "")))
                     if (second.get("retired_reason") == NOT_STANDING and not first.get("retired_at")
                             and {_edit_key(t) for t in _tips(first)} <= {_edit_key(t) for t in _tips(second)}
                             - {_edit_key(first.get("lost_as") or "")}):

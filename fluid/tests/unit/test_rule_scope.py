@@ -49,12 +49,11 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("read the log first in every project, not just this one", "in every project", True),
     ("read the log first in every project I work on with you, please.", "every project I work on", True),
     ("read the log first no matter which project it is", "no matter which project", True),
-    ("read the log first in every project.\nDon't use pnpm in every project", "in every project", True),
-    ("no read the log first in every repo", "in every repo", True),
+    ("The header is off.\n\nread the log first in every repo", "in every repo", True),
     ("In all of my repos, read the log first.", "in all of my repos", True),
     ("No, in every project: read the log first, then change code.", "in every project", True),
     # In a sentence that says nothing else.
-    ("Don't guess, read the log first. Do that in every project.\n\nNext, fix the header.", "in every project", True),
+    ("Don't guess, read the log first. Do that in every project.", "in every project", True),
     ("read the log first\n\nDo that in every project please.", "in every project", True),
     ("read the log first. I want this for all my projects from now on!", "for all my projects", True),
     # About another instruction, or maybe so.
@@ -96,7 +95,13 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("read the log first in every project\nwe deploy to Vercel.", "in every project", False),
     ("except for the website, read the log first in every project", "in every project", False),
     ("In every project, read the log first, but not on the website.", "in every project", False),
+    ("read the log first except on the website. Do that in every project.", "in every project", False),
+    # More to come, which may take it back.
+    ("read the log first in every project.\nActually, not the website.", "in every project", False),
+    ("read the log first in every project.\nActually, just the ones we deploy.", "in every project", False),
+    ("read the log first in every project.\n\nThe website stays as it is.", "in every project", False),
     # Negated or asked.
+    ("no need to read the log first in every project.", "in every project", False),
     ("read the log first here. Don't do it in any other project", "any other project", False),
     ("read the log first for the dashboard, not in any repo you happen to open.", "in any repo", False),
     ("read the log first for the dashboard, no need to do that in every project.", "in every project", False),
@@ -258,6 +263,43 @@ def test_a_rule_that_goes_gives_back_the_one_it_replaced_only_where_there_is_roo
     held = scopes(store)
     assert RULE not in held and ("When a step fails: wait." in held) is not full
     assert list(held.values()).count(HERE) == behavior.MAX_LEARNED_RULES
+
+
+def test_two_workers_that_replaced_one_rule_apart_agree_on_what_replaced_it(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    first, second, folded = "When a build fails: stop.", "When a test fails: stop.", "When a step fails: wait."
+    teach(a, HERE, rule(first), rule(second), rule(folded))
+    for n in range(behavior.MAX_LEARNED_RULES - 3):
+        teach(a, HERE, rule(f"When step {n} fails: stop there."))
+    _sync(a, b)
+
+    def fold(store, into):
+        by_text = {m.text: m for m in store.memories()}
+        old, keeper = by_text[folded], by_text[into]
+        assert store.propose_memory_supersession(old.id, keeper.id, old_revision=old.revision,
+                                                 new_revision=keeper.revision, merged_rule=True)
+        return keeper.id
+
+    gone = fold(a, first)
+    teach(a, HERE, rule("When one more fails: stop there."))
+    store_rule = next(m for m in a.memories() if m.id == gone)
+    a.save_memory(first, memory_id=gone, expected_revision=store_rule.revision, scope="global", provenance="user",
+                  durable=True, key=store_rule.key)
+    teach(a, HERE, rule("When another one fails: stop there."))
+    assert a.delete_memory(gone, explicit=True)  # its project is full: nothing comes back
+    fold(b, second)
+    from_a, from_b = a._facts.export(), b._facts.export()
+    a._facts.merge(from_b)
+    b._facts.merge(from_a)
+    for _ in range(2):
+        _sync(a, b)
+
+    def archived(store):
+        return [(e.get("superseded_by"), e.get("retired_reason")) for e in store._facts.snapshot()["archived"]
+                if e["text"] == folded]
+
+    assert archived(a) == archived(b) and len(archived(a)) == 1
+    assert scopes(a) == scopes(b)
 
 
 def test_every_worker_learns_that_a_lesson_counts_everywhere(tmp_path):

@@ -32,7 +32,7 @@ If the memory changed somewhere else while you were editing, your text stays on 
 
 A background learner looks back over each finished chat and saves two things: facts (the memories on this page) and behaviour rules, short "When X: do Y" instructions about how you want agents to work. Rules come from your corrections, for example "stop opening draft PRs" or "lead with the result". Every rule must quote words you actually wrote, and a rule can never grant permission for something; it only describes how to work.
 
-A rule counts only in the project where you said it. It counts everywhere when your own words say so ("in every project, ...") or when the chat had no project.
+A rule counts only in the project where you said it. It counts everywhere when your message ends by saying so ("In every project, ..." or "Do that in every project."), or when the chat had no project.
 
 Agents also act on lasting permission you give them, so you don't have to repeat it. Say "stop asking me before you merge, merge PRs as soon as CI is green" or "from now on use GPT for reviews", and when the chat ends your whole message is kept word for word and shown to later chats. Only your own messages count, never something an agent wrote. It has to say that it lasts: a one-time yes ("merging is fine"), a question, or a message with someone else's words quoted in it is not kept, and neither is one longer than about 600 characters; the agent then asks as usual. The permission holds in the project you gave it in, or in the same folder on the same worker for a chat without a project, unless you say "in every project".
 

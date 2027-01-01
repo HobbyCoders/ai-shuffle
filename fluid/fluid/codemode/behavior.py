@@ -208,15 +208,11 @@ _EVERY_PROJECT = re.compile(
     r"|no matter (?:what|which) (?:project|repo)(?: it is)?)\b")
 _CLOSING = re.compile(r"(?:,? (?:please|too|as well|always|thanks|from now on|going forward))*[\s.!)\"']*$")
 _NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: (?:one|project|repo))?)\b")
-# A line break ends a paragraph after a full stop, when doubled and before a
-# list item; any other only wraps the sentence.
-_PARAGRAPH = re.compile(r"\n\s*\n|(?<=[.;!?])[^\S\n]*\n|\n\s*(?=[-*•])")
 # What takes the words back.
 _NOT = re.compile(r"\b(?:no|not|never|stop|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
 _THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase)\b")
 _EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|unless|apart from|aside from|other than|besides|but|only)\b")
-_EXCEPT_NEXT = re.compile(r"\W*(?:(?:and|though|well|actually) )*(?:not|just)\b")
 # Words that add nothing to the lesson: "no, ... and do that in every project".
 _BARE = frozenset("a also always and applies apply as do from goes i it mean no now ok please rule same so that this "
                   "use want yes".split())
@@ -229,47 +225,43 @@ def _bare(text: str) -> bool:
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     """Whether the user wrote ``words`` in the message ``quote`` is from, and
     they say the quoted lesson counts in every project. Only the plain ways to
-    say it do, ending a paragraph: "read the log first in every project", "In
-    every project, read the log first" and "Read the log first. Do that in
-    every project". Any other wording keeps the lesson in its project, which
-    costs the user saying it once more, while a wrong yes changes every
-    project."""
+    say it do, as the last words of the message: "Read the log first in every
+    project", "In every project, read the log first" and "Read the log first.
+    Do that in every project". After any other wording, or with more to come
+    that might take it back, the lesson stays in its project: that costs the
+    user saying it once more, while a wrong yes changes every project."""
     from fluid.codemode.journal import strip_reminders
 
-    said, lesson = _normal(words), _normal(quote)
+    said, lesson = _normal(words), _normal(quote).rstrip(" ,.;:!")
     for entry in entries:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
-        paragraphs = [[s for s in map(_normal, re.split(r"(?<=[.;!?])\s+", part)) if s]
-                      for part in _PARAGRAPH.split(strip_reminders(str(entry.get("text", ""))))]
-        sentences = ["", *(s for part in paragraphs for s in part), ""]
-        end = 0
-        for part in paragraphs:
-            end += len(part)
-            scope = _EVERY_PROJECT.search(part[-1]) if part else None
-            if (scope and (said in scope[0] or scope[0] in said)
-                    and _widens(scope, *sentences[end - 1:end + 2], lesson)):
-                return True
+        text = strip_reminders(str(entry.get("text", "")))
+        sentences = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n\s*\n", text)))]
+        scope = _EVERY_PROJECT.search(sentences[-1])
+        if (scope and (said in scope[0] or scope[0] in said)
+                and _widens(scope, sentences[-2], sentences[-1], lesson)):
+            return True
     return False
 
 
-def _widens(scope: re.Match, previous: str, sentence: str, following: str, lesson: str) -> bool:
+def _widens(scope: re.Match, previous: str, sentence: str, lesson: str) -> bool:
     """Whether ``sentence``, by its ``scope``, says that ``lesson``, in it or
     in the sentence before, counts in every project."""
     before, after = sentence[:scope.start()], _NOT_JUST_THIS.sub("", sentence[scope.end():])
-    around = f"{before}{after} {following}"
-    if sentence.endswith("?") or _THIS_ONE.search(around) or _EXCEPT.search(around) or _EXCEPT_NEXT.match(following):
-        return False
-    if not _CLOSING.match(after):
-        return bool(re.match(r"[,:] ", after)) and _bare(before) and lesson in sentence
     # The one instruction before the scope with nothing in between, or none and
     # the last sentence has it: of two, the scope may be about the other.
     told = [part for part in re.split(r"[,;:]|\b(?:and|but|then|while|so)\b", before) if not _bare(part)]
+    closes = bool(_CLOSING.match(after))
+    limits = f"{before}{after}" if told or not closes else f"{previous} {before}{after}"
+    if sentence.endswith("?") or _THIS_ONE.search(limits) or _EXCEPT.search(limits):
+        return False
+    if not closes:
+        return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence
     if not told:
         return lesson in f"{previous} {sentence}"
-    between = "" if lesson in sentence and scope[0] in lesson else before.rpartition(lesson.rstrip(" ,.;:!"))[2]
-    return (len(told) == 1 and lesson.rstrip(" ,.;:!") in sentence and _bare(between)
-            and not _NOT.search(re.sub(r"^\W*no\b", "", told[0])))
+    between = "" if scope[0] in lesson else before.rpartition(lesson)[2]
+    return len(told) == 1 and lesson in sentence and _bare(between) and not _NOT.search(told[0])
 
 
 # ── frustration ─────────────────────────────────────────────────────────
