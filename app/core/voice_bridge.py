@@ -853,7 +853,8 @@ class _CallerTurn:
 
     def __init__(self, words: str | None = None) -> None:
         self.words: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        self.answered = False  # A response to it has begun.
+        self.answered = False  # A response to it has begun...
+        self.response_id: str | None = None  # ...with this id.
         self.approval = False  # Taken as the answer to an approval question.
         if words is not None:
             self.words.set_result(words)
@@ -1625,12 +1626,21 @@ class VoiceBridge:
             turn = next(reversed(self._caller_turns.values()), None)
             self._answering = None if turn is None or turn.answered else turn
             if turn is not None:
+                if not turn.answered:
+                    turn.response_id = (event.get("response") or {}).get("id")
                 turn.answered = True
         elif etype in ("conversation.item.input_audio_transcription.completed",
                        "conversation.item.input_audio_transcription.failed"):
             turn = self._caller_turns.get(event.get("item_id"))
             if turn is not None and not turn.words.done():
                 turn.words.set_result(_clean(event.get("transcript")))
+
+    def _caller_of(self, response_id: Any) -> _CallerTurn | None:
+        """The caller turn a tool call answers. Its response can be reported
+        after a newer one began; the current one counts only without an id."""
+        if not response_id:
+            return self._answering
+        return next((turn for turn in self._caller_turns.values() if turn.response_id == response_id), None)
 
     async def _handle_event(self, event: Dict[str, Any]) -> None:
         etype = event.get("type") or ""
@@ -1944,7 +1954,7 @@ class VoiceBridge:
         else:
             speech = None
         task = asyncio.create_task(
-            self._service_call(call_id, name, arguments, speech=speech, caller=self._answering),
+            self._service_call(call_id, name, arguments, speech=speech, caller=self._caller_of(response_id)),
             name=f"voice-tool-{name}-{self.session_id}",
         )
         self._call_tasks.add(task)

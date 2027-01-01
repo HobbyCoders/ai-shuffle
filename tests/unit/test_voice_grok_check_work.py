@@ -260,6 +260,7 @@ def idle_call(monkeypatch, status=IDLE):
                         lambda s: "Nothing is running." if s.get("chat") == "idle" else "You are working on it.")
     call = grok()
     call.flush = AsyncMock()  # Storing the transcript is not under test.
+    monkeypatch.setattr(voice_stream, "LATE_WORDS_WAIT_S", 0.0)  # Words are put straight into the transcript.
     call.progress = VoiceProgress("s", call.send, append_bytes=call.append_bytes)
     return call
 
@@ -438,8 +439,17 @@ def stop_work(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, delegate, stop_work):
+    """Even while the exchange before it is still being stored."""
     monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.01)
     call = idle_call(monkeypatch, WORKING)
+    monkeypatch.setattr(voice_stream, "LATE_WORDS_WAIT_S", 2.0)
+    await call.caption("user", "How's your day going?")
+    await call.caption("assistant", "Pretty good, thanks.")
+
+    async def slow_store(**_kwargs):
+        await asyncio.sleep(0.2)
+
+    call.flush = slow_store
     await receive_open(call, [COMMIT, HANDOFF], [heard("Stop.")])
     stop_work.assert_awaited_once()
     assert delegate == [] and call.submitting == {}

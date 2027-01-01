@@ -45,6 +45,9 @@ _workers: set[asyncio.Task] = set()
 # words still in flight (or a continued sentence) join the same request.
 SETTLE_QUIET_S = 0.7
 SETTLE_MAX_S = 3.0
+# A handoff can arrive before any transcript of the words it is for. It waits
+# this long for them, so a short "Stop." is not taken as nothing said.
+LATE_WORDS_WAIT_S = 2.0
 # Caller speech with no reply yet is held this long before a checkpoint stores
 # it, so a pause to think does not split one request into two chat messages.
 HOLD_UNANSWERED_S = 10.0
@@ -196,13 +199,20 @@ def newest_utterance(entries) -> str:
     shortcut and Grok's check_work alike: turns the voice already answered
     (small talk, an earlier status question) are not part of the question.
     Voice words after the caller's (spoken with the tool call) do not end it.
+    GPT Live can transcribe the end of a sentence after the reply to it, so a
+    reply that started later than the words by the session's timeline does not
+    end them either: "Do not", reply, "stop." is never read as "stop.".
     Entries are caption deltas that can split a word ("What", "'s running?"):
     they are joined as they came, and noise is judged on the joined text."""
-    parts = []
+    parts, spoken_at = [], None
     for e in reversed(entries):
+        start = e.get("start_ms")
         if e["role"] == "user":
             parts.append(e["text"])
+            spoken_at = start
         elif e["text"].strip():
+            if parts and spoken_at is not None and start is not None and start >= spoken_at:
+                continue
             if not is_noise("".join(reversed(parts))):
                 break
             parts = []  # Only an "um" since the voice spoke: not part of the words before it.
@@ -1237,6 +1247,21 @@ class VoiceStream:
         self.submitting[task] = None
         task.add_done_callback(lambda done: self.submitting.pop(done, None))
 
+    def words_missing(self) -> bool:
+        """A handoff opened now is for words with no transcript yet: none came
+        since the last handoff, or the voice's answer to them is long over."""
+        newest = next((e for e in reversed(self.transcript) if e.get("seq", 0) > self.delegated_seq
+                       and not e.get("typed") and e["text"].strip()), None)
+        return newest is None or (newest["role"] == "assistant"
+                                  and time.monotonic() - self.last_caption_at > SETTLE_QUIET_S)
+
+    async def await_late_words(self) -> None:
+        if not self.words_missing():
+            return
+        heard, deadline = self.last_user_seq, time.monotonic() + LATE_WORDS_WAIT_S
+        while self.last_user_seq == heard and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+
     async def settle_speech(self):
         """Wait briefly for the caller's transcript to go quiet.
 
@@ -1254,6 +1279,7 @@ class VoiceStream:
 
     async def dispatch_when_settled(self):
         try:
+            await self.await_late_words()
             await self.settle_speech()
         finally:
             ids, self.settling = self.settling or [], None

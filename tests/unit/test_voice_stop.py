@@ -82,6 +82,51 @@ async def test_stop_ends_the_running_turn_and_the_queue_and_sends_no_message(moc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("small_talk", [False, True])
+async def test_a_stop_transcribed_after_its_handoff_still_stops(monkeypatch, small_talk):
+    """GPT Live can open the handoff before it sends the caller's words."""
+    call, delegate = _call(monkeypatch), AsyncMock()
+    stop = AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    if small_talk:
+        await call.caption("user", "How's your day?")
+        await call.caption("assistant", "Pretty good.")
+        await asyncio.sleep(0.01)
+    call.settling = ["d1"]
+    call.start_handoff(call.dispatch_when_settled())
+    await asyncio.sleep(0.1)
+    await call.caption("user", "Stop.")
+    await call.delegation_task
+    stop.assert_awaited_once()
+    delegate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_words_the_reply_was_transcribed_between_are_one_request(monkeypatch):
+    """"Do not" and a late "stop." must never read as a stop."""
+    call, stop = _call(monkeypatch), AsyncMock()
+    delegate = AsyncMock(return_value="")
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    await call.caption("user", "Do not", start_ms=1000)
+    await call.caption("assistant", "I'll keep going.", start_ms=3000)
+    await call.caption("user", " stop.", start_ms=1800)
+    call.settling = ["d1"]
+    await call.dispatch_when_settled()
+    stop.assert_not_awaited()
+    delegate.assert_awaited_once()
+    # Said after the reply, it is a stop of its own.
+    await call.caption("user", "Do the docs.", start_ms=5000)
+    await call.caption("assistant", "On it.", start_ms=6000)
+    await call.caption("user", "Stop.", start_ms=7000)
+    stop.return_value = (True, voice_stop.STOPPED_NOTE)
+    call.settling = ["d2"]
+    await call.dispatch_when_settled()
+    stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_a_stop_goes_to_the_worker_that_runs_the_chat(mock_db, monkeypatch):
     _session()
     monkeypatch.setattr(control, "owner_of", lambda row: "peer")

@@ -75,9 +75,6 @@ CHECK_WORK_JUST_HANDED_OFF = ("The caller's latest request was just handed off a
 # How long check_work at idle waits for the caller's words to be transcribed
 # when none have arrived: xAI can send the transcript after the tool call.
 CHECK_WORK_WORDS_WAIT_S = 1.0
-# A handoff can arrive before the transcript of the speech it is for. It waits
-# this long for the words, so a short "Stop." is not taken as nothing said.
-HANDOFF_WORDS_WAIT_S = 3.0
 # PCM16 mono at 24 kHz: bytes of output audio per millisecond, for the trace.
 AUDIO_BYTES_PER_MS = 48
 
@@ -176,16 +173,12 @@ class GrokVoiceStream(VoiceStream):
         return newest_utterance([e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
                                  and e.get("seq") not in self.approval_consumed and not e.get("typed")])
 
-    async def settle_speech(self):
-        deadline = time.monotonic() + HANDOFF_WORDS_WAIT_S
-        while self.words_owed and time.monotonic() < deadline:
-            await asyncio.sleep(0.05)
-        self.words_owed = False  # Waited for once.
-        await super().settle_speech()
+    def words_missing(self) -> bool:
+        return self.words_owed  # xAI says when a caller turn is over.
 
     async def awaited_words(self) -> str:
         """The caller's newest utterance, once their words have settled."""
-        await super().settle_speech()  # Its own, shorter wait for words follows.
+        await self.settle_speech()
         deadline = time.monotonic() + CHECK_WORK_WORDS_WAIT_S
         while True:
             words = self.words_this_turn()
@@ -536,7 +529,7 @@ class GrokVoiceStream(VoiceStream):
             elif kind == "conversation.item.input_audio_transcription.completed":
                 if self._speech_item and event.get("item_id") != self._speech_item:
                     continue  # A delayed completion from before an interruption.
-                self.words_heard, self.words_owed = True, False
+                self.words_heard = True
                 delta = self.input_transcript_delta(event)
                 if delta:
                     translated = {"type": "session.input_transcript.delta", "delta": delta}
@@ -597,6 +590,8 @@ class GrokVoiceStream(VoiceStream):
                     raise ValueError(self.EVENT_REJECTED)
             if translated:
                 yield json.dumps(translated)
+            if kind == "conversation.item.input_audio_transcription.completed":
+                self.words_owed = False  # Only now has the call taken the words in.
 
 
 class SuperGrokVoiceStream(GrokVoiceStream):

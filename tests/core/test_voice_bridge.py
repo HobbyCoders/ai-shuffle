@@ -2617,9 +2617,9 @@ def _said(item_id, text):
     return {"type": "conversation.item.input_audio_transcription.completed", "item_id": item_id, "transcript": text}
 
 
-def _submit_done(call_id, request):
+def _submit_done(call_id, request, response_id=None):
     """A handoff announced only in response.done's output list."""
-    return {"type": "response.done", "response": {"output": [{
+    return {"type": "response.done", "response": {"id": response_id, "output": [{
         "type": "function_call", "name": "submit_to_chat", "call_id": call_id,
         "arguments": json.dumps({"request": request})}]}}
 
@@ -2641,7 +2641,7 @@ async def test_the_callers_own_words_decide_a_stop(mock_db, fake_sockets, monkey
     bridge, sock = await _attached(fake_sockets, monkeypatch)
 
     async def turn(item, words, paraphrase):
-        events = [_said(item, words), _submit_done("call-" + item, paraphrase)]
+        events = [_said(item, words), _submit_done("call-" + item, paraphrase, "r-" + item)]
         await bridge._handle_event(_audio_item(item))
         await bridge._handle_event({"type": "response.created", "response": {"id": "r-" + item}})
         for event in reversed(events) if late else events:
@@ -2660,18 +2660,35 @@ async def test_the_callers_own_words_decide_a_stop(mock_db, fake_sockets, monkey
     await bridge.stop()
 
 
+async def test_a_handoff_reported_after_the_next_response_began_keeps_its_own_words(
+        mock_db, fake_sockets, monkeypatch, stop_work):
+    from app.db import turns
+    bridge, sock = await _attached(fake_sockets, monkeypatch)
+    for item, words in (("a", "Stop."), ("b", "Run the tests.")):
+        await bridge._handle_event(_audio_item(item))
+        await bridge._handle_event({"type": "response.created", "response": {"id": "r-" + item}})
+        await bridge._handle_event(_said(item, words))
+    await bridge._handle_event(_submit_done("c1", "Stop the work.", "r-a"))
+    await _settle(bridge)
+    stop_work.assert_awaited_once()
+    await bridge._handle_event(_submit_done("c2", "Stop.", "r-b"))  # Not r-a's "Stop.".
+    await _settle(bridge)
+    assert stop_work.await_count == 1 and len(turns.get_queued_turns(SID)) == 1
+    await bridge.stop()
+
+
 async def test_the_voices_wording_alone_never_stops_the_chat(mock_db, fake_sockets, monkeypatch, stop_work):
     from app.db import turns
     bridge, _sock = await _attached(fake_sockets, monkeypatch)
     monkeypatch.setattr(vb, "CALLER_WORDS_WAIT_S", 0.01)
     await bridge._handle_event(_audio_item("a"))
     await bridge._handle_event({"type": "response.created", "response": {"id": "r1"}})
-    await bridge._handle_event(_submit_done("c1", "Stop."))  # The transcript never comes.
+    await bridge._handle_event(_submit_done("c1", "Stop.", "r1"))  # The transcript never comes.
     await _settle(bridge)
     # A later response answers a note, not the caller's earlier "Stop.".
     await bridge._handle_event(_said("a", "Stop."))
     await bridge._handle_event({"type": "response.created", "response": {"id": "r2"}})
-    await bridge._handle_event(_submit_done("c2", "Stop."))
+    await bridge._handle_event(_submit_done("c2", "Stop.", "r2"))
     await _settle(bridge)
     stop_work.assert_not_awaited()
     assert len(turns.get_queued_turns(SID)) == 2
