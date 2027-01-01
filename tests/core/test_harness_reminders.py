@@ -16,7 +16,7 @@ from collections import deque
 import pytest
 
 from app.core.harness_reminders import strip_harness_reminders, strip_harness_reminders_from_entry
-from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
+from app.core.harness_reminders import CHECK_IN_OPENER, HARNESS_REMINDER_OPENERS, search_visible_text
 from fluid.context.peer import held_notes_block
 
 PROMPT = 'Run the Bash command "sleep 45 && echo first" in the foreground, then reply with just: finished'
@@ -292,18 +292,20 @@ def test_unknown_reminder_at_line_start_is_kept():
 
 
 def test_reminder_scan_matches_legacy_output_on_bounded_corpus():
+    # A check-in goes only at the start of a text; its own tests cover that.
+    headers = [header for header in HARNESS_REMINDER_OPENERS if header != CHECK_IN_OPENER]
     # The old expression is a bounded compatibility oracle only, never used
     # for the large adversarial inputs below or by production code.
     legacy = re.compile(
         r"(?:\n+|^)<system-reminder>\n(?:"
-        + "|".join(re.escape(header) for header in HARNESS_REMINDER_OPENERS)
+        + "|".join(re.escape(header) for header in headers)
         + r")[\s\S]*?\n</system-reminder>(?=\n|\Z)"
     )
     pieces = ["", "text", "\n", "\n\n", " \n", "\r\n", "\t", "</system-reminder>",
               "\n</system-reminder>", "\n</system-reminder> inline", "<system-reminder>\n",
               "<system-reminder>\nunknown\n", "<system-reminder>\r\n# Memory\n"]
     corpus = []
-    for header in HARNESS_REMINDER_OPENERS:
+    for header in headers:
         opener = "<system-reminder>\n" + header
         pieces.append(opener)
         for prefix in ("", "\n\n", "text\n\n", "text ", " \n"):
@@ -446,6 +448,41 @@ def test_the_stored_transcript_ends_the_reply_a_check_in_follows(as_blocks):
     attach_cost_metadata(messages, "s", usage_entries=[
         {"cost_usd": cost, "duration_ms": 1, "cumulative_cost_usd": cost} for cost in (1.0, 2.0, 4.0)])
     assert [m["metadata"]["cost_usd"] for m in messages if m["role"] == "assistant"] == [1.0, 2.0, 4.0]
+
+
+@pytest.mark.parametrize("as_blocks", [False, True])
+@pytest.mark.parametrize("typed", [f"What is this?\n\n{CHECK_IN}", f"```\n{CHECK_IN}\n```"])
+def test_a_check_in_pasted_after_other_text_stays_in_every_stored_read(typed, as_blocks):
+    """No source is stored there; the app's own check-in only ever comes first."""
+    from app.core.jsonl_parser import _transform_entries
+
+    text = f"{typed}\n\n{MEMORY}"
+    entry = {"type": "user", "uuid": "u1", "timestamp": "2026-10-06T00:00:00Z",
+             "message": {"role": "user", "content": [{"type": "text", "text": text}] if as_blocks else text}}
+    messages, _usage = _transform_entries([entry], "sdk", "/workspace")
+    assert [m["content"] for m in messages] == [typed]
+    exported = strip_harness_reminders_from_entry(entry)["message"]["content"]
+    assert exported == ([{"type": "text", "text": typed}] if as_blocks else typed)
+
+
+def test_the_recorded_source_tells_a_pasted_check_in_from_the_apps_own(mock_db):
+    from app.core.provider.fluid_transcript import fluid_live_messages
+    from tests.core.test_fluid_transcript import _assistant, _evt, _insert, _insert_events, _user
+
+    note = f"{CHECK_IN}\n\n{MEMORY}"
+    _insert("ses_pasted", [
+        ("n1", None, _user("go")), ("n2", "n1", _assistant("Running.")),
+        ("n3", "n2", _user(note)), ("n4", "n3", _assistant("Still running.")),
+        ("n5", "n4", _user(note)), ("n6", "n5", _assistant("That is a check-in.")),
+    ])
+    _insert_events("ses_pasted", [
+        _evt("TurnStarted", node_id="n1", source="user"), _evt("TurnStarted", node_id="n3", source="unpark"),
+        _evt("TurnStarted", node_id="n5", source="user"),
+    ])
+    messages, _usage = fluid_live_messages("ses_pasted", "/workspace")
+    assert [m["content"] for m in messages] == [
+        "go", "Running.", "Still running.", CHECK_IN, "That is a check-in."]
+    assert [m["content"] for m in messages if (m.get("metadata") or {}).get("before_app_note")] == ["Running."]
 
 
 def test_share_safe_jsonl_export_strips_user_messages():

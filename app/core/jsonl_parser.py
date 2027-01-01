@@ -30,7 +30,9 @@ from typing import List, Dict, Any, Optional, Generator, Tuple
 from datetime import datetime
 
 from app.core.config import settings
-from app.core.harness_reminders import mark_reply_before_note, opens_with_check_in, strip_harness_reminders
+from app.core.harness_reminders import (
+    TYPED_ENTRY_FLAG, mark_reply_before_note, opens_with_check_in, strip_harness_reminders,
+)
 from app.core.query_streaming import bound_card_result, extract_mcp_image, is_card_result_tool
 from app.core.session_title import derive_session_title
 from app.core.transcript_tags import first_tagged_text
@@ -1269,12 +1271,13 @@ def _transform_entries(
 
         if entry_type == "user" and role == "user":
             # User message - can be plain text, tool results, or array with text blocks
+            typed = entry.get(TYPED_ENTRY_FLAG) is True
             if isinstance(content, str):
                 # Harness-injected reminders (memory snapshot, env facts) are
                 # model context, not what the person typed: never show them.
-                if opens_with_check_in(content):
+                if not typed and opens_with_check_in(content):
                     mark_reply_before_note(messages)
-                content = strip_harness_reminders(content)
+                content = strip_harness_reminders(content, typed=typed)
                 # Check for slash command (e.g., /commit, /ralph-loop)
                 slash_cmd = _parse_slash_command(content)
                 if slash_cmd is not None:
@@ -1500,9 +1503,9 @@ def _transform_entries(
                                 })
                         elif block.get("type") == "text":
                             # Text block in user content array
-                            if opens_with_check_in(block.get("text")):
+                            if not typed and opens_with_check_in(block.get("text")):
                                 mark_reply_before_note(messages)
-                            text = strip_harness_reminders(block.get("text", ""))
+                            text = strip_harness_reminders(block.get("text", ""), typed=typed)
                             if text and not _is_system_content(text) and not _is_task_notification(text):
                                 has_text_content = True
                                 text_parts.append(text)

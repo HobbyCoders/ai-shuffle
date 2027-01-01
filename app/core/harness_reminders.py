@@ -35,8 +35,12 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from typing import Any
 
 #: First words of the park watchdog's check-in (``startup_reconcile._check_in``).
-#: Unlike the notes below it opens a prompt of its own, with no typed text.
+#: Unlike the notes below it opens a prompt of its own, with no typed text, so one
+#: found after other text is a copy a person pasted.
 CHECK_IN_OPENER = "This chat has waited "
+
+#: On a transcript entry whose prompt a person is recorded to have sent.
+TYPED_ENTRY_FLAG = "typedPrompt"
 
 # First words of every reminder the harness writes into a user turn. Each is
 # pinned to its producer by tests (tests/core/test_harness_reminders.py), so
@@ -127,8 +131,8 @@ def strip_harness_reminders(text: Any, *, typed: bool = False) -> Any:
 
     Non-strings are returned unchanged, so callers can pass message content of
     any shape. A string that held nothing but reminders becomes ``""``.
-    ``typed``: a person is known to have sent it, so a check-in in it is a copy
-    they pasted and stays.
+    A check-in goes only where the app puts it, at the start, and not when a
+    person is known to have sent the text (``typed``).
     """
     if not isinstance(text, str) or _OPEN not in text:
         return text
@@ -139,7 +143,7 @@ def strip_harness_reminders(text: Any, *, typed: bool = False) -> Any:
         if opener and text[opener - 1] != "\n":
             continue
         header = next((h for h in HARNESS_REMINDER_OPENERS if text.startswith(h, search)), None)
-        if header is None or (typed and header == CHECK_IN_OPENER):
+        if header is None or (header == CHECK_IN_OPENER and (typed or opener)):
             continue
         # Never rescan the suffix for every opener when no eligible close
         # remains. Both searches advance monotonically, including malformed

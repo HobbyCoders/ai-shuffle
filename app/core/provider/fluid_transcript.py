@@ -2990,6 +2990,33 @@ def latest_compaction_boundary(
 
 # ─── Live transcript rendering ───────────────────────────────────────────────
 
+def _flag_typed_check_ins(session_id: str, entries: List[Dict[str, Any]]) -> None:
+    """Flag each prompt that opens like a check-in but that a person sent, by
+    what its first ``TurnStarted`` recorded. Nothing is read without one."""
+    from app.core.harness_reminders import TYPED_ENTRY_FLAG, opens_with_check_in
+
+    found = []
+    for entry in entries:
+        content = (entry.get("message") or {}).get("content")
+        first = content[0] if isinstance(content, list) and content else None
+        if entry.get("type") == "user" and isinstance(first, dict) and opens_with_check_in(first.get("text")):
+            found.append(entry)
+    if not found:
+        return
+    from app.db import fluid_event_store
+    from app.db.base import get_cursor, get_db
+
+    with get_db() as conn:
+        rows = fluid_event_store.read_fields(
+            get_cursor(conn), session_id, ("node_id", "source"), ("TurnStarted",))
+    sources: Dict[str, Any] = {}
+    for row in rows:
+        sources.setdefault(row["node_id"], row["source"])
+    for entry in found:
+        if sources.get(entry.get("uuid")) in ("user", "queue"):
+            entry[TYPED_ENTRY_FLAG] = True
+
+
 def fluid_live_messages(
     sdk_session_id: str, working_dir: str = "/workspace"
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -3012,6 +3039,7 @@ def fluid_live_messages(
         return [], {}
     from app.core.jsonl_parser import _transform_entries
 
+    _flag_typed_check_ins(sdk_session_id, entries)
     messages, usage = _transform_entries(entries, sdk_session_id, working_dir)
     # A spliced steer has no node, so it can be neither a rewind target nor an
     # ordinal in the checkpoint list rewind uses.
