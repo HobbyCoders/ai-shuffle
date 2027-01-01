@@ -1778,7 +1778,7 @@ class SkillStore:
             self._save_meta(meta)
         return removed
 
-    def owner_sentence(self, quote: Any) -> str | None:
+    def owner_sentence(self, quote: object) -> str | None:
         """The sentence around ``quote`` in what the owner wrote in this
         store's own chat (standing.owner_sentence), or None. A subagent's
         chat holds no word of the owner."""
