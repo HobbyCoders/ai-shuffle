@@ -17,14 +17,21 @@ from scripts.harness_scoreboard import bugs
 ROOT = bugs.ROOT
 CONFIG = Path(__file__).with_name("config.toml")
 
-# The key file may hold other keys. Only the OpenAI key is read from it, and
-# it reaches Harbor as an environment variable, never as an argument.
+# The key file may hold other keys; only the OpenAI key is read from it. Any
+# setting in the caller's shell that could change a harness or its account is
+# dropped first. Harbor itself passes the key on the command line of
+# ``docker compose exec``, so other users of the host can see it while a trial
+# runs: use a host only you use, and a key made for this.
 RUN_SH = """\
 #!/bin/bash
 # Usage: ./run.sh <key file>   (a file with a line OPENAI_API_KEY=...)
 set -euo pipefail
+key_file=$(realpath "$1")
 cd "$(dirname "$0")"
-OPENAI_API_KEY=$(sed -n 's/^OPENAI_API_KEY=//p' "$1" | tr -d '\\r"' | tail -n 1)
+for name in $(compgen -e); do
+  case $name in FLUID_*|CODEX_*|OPENAI_*|PI_*|ANTHROPIC_*) unset "$name" ;; esac
+done
+OPENAI_API_KEY=$(sed -n 's/^OPENAI_API_KEY=//p' "$key_file" | tr -d '\\r"' | tail -n 1)
 [ -n "$OPENAI_API_KEY" ] || { echo "no OPENAI_API_KEY line in the key file" >&2; exit 2; }
 export OPENAI_API_KEY PYTHONPATH=. FLUID_WHEEL="$PWD/$(ls fluid-*.whl)"
 # The other harnesses have no limit on model calls, so Fluid gets none either.
@@ -57,6 +64,17 @@ def pilot_tasks(config: dict) -> dict[str, list[str]]:
             "public": sorted(public[:config["public"]["pilot_tasks"]])}
 
 
+def check_pilot(config: dict, about: dict, rows: list[dict]) -> None:
+    """Refuse to pick tasks from anything but a finished pilot with today's settings."""
+    if about["stage"] != "pilot":
+        raise ValueError(f"this is a {about['stage']} run, not a pilot")
+    if about["config"] != config:
+        raise ValueError("the scoreboard's settings changed since this pilot; run a new pilot")
+    planned = sorted((t, a["id"]) for names in about["tasks"].values() for t in names for a in config["arm"])
+    if sorted((r["task"], r["arm"]) for r in rows) != sorted(planned * about["attempts"]):
+        raise ValueError(f"the pilot has {len(rows)} of {len(planned) * about['attempts']} trials; finish it first")
+
+
 def full_tasks(config: dict, rows: list[dict]) -> dict[str, list[str]]:
     """The pilot tasks that tell harnesses apart best.
 
@@ -71,6 +89,8 @@ def full_tasks(config: dict, rows: list[dict]) -> dict[str, list[str]]:
     random.Random(config["run"]["seed"]).shuffle(names)
     names.sort(key=lambda t: abs(sum(solved[t]) / len(solved[t]) - 0.5))
     chosen = set(names[:config["run"]["full_tasks"]])
+    if not chosen:
+        raise ValueError("every pilot task has a broken run; fix the cause and run a new pilot")
     ours = {b["id"] for b in bugs.load()}
     return {"bugs": sorted(chosen & ours), "public": sorted(chosen - ours)}
 

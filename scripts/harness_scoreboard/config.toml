@@ -29,25 +29,26 @@ full_tasks = 30
 id = "codex"
 label = "Codex"
 baseline = true
-name = "codex"
+import_path = "benchmarks.harbor.scoreboard_agents:ScoreboardCodex"
 kwargs = { version = "0.180.0" }
 
 [[arm]]
 id = "pi"
 label = "Pi"
-import_path = "benchmarks.harbor.pi_agent:PiAgent"
+import_path = "benchmarks.harbor.scoreboard_agents:ScoreboardPi"
 kwargs = { version = "1.12.0" }
 
 [[arm]]
 id = "fluid-tools"
 label = "Fluid, plain tools"
-import_path = "benchmarks.harbor.fluid_agent:FluidAgent"
+import_path = "benchmarks.harbor.scoreboard_agents:ScoreboardFluid"
+kwargs = { code_mode = false, continual = false }
 
 [[arm]]
 id = "fluid-code"
 label = "Fluid, code mode"
-import_path = "benchmarks.harbor.fluid_agent:FluidAgent"
-kwargs = { code_mode = true }
+import_path = "benchmarks.harbor.scoreboard_agents:ScoreboardFluid"
+kwargs = { code_mode = true, continual = false }
 
 [public]
 dataset = "terminal-bench/terminal-bench-2"

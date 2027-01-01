@@ -25,13 +25,15 @@ Project names are limited to 1-100 characters when a project is created, but \
 `PUT /api/v1/projects/{id}` accepts an empty or longer name, stores it, and then \
 answers 500. From then on `GET /api/v1/projects` answers 500 too, so the whole \
 project list is gone. The update must answer 422 and store nothing. A project \
-that already holds such a name must still be listed, and it must be possible to \
+that already holds such a name must still be listed and opened with its full \
+stored name, editing only its description must work, and it must be possible to \
 rename it.
 
 Project setup has a related fault: when the chosen name is already taken, a \
 number is added to keep it unique (`Name 2`). For a name at the 100-character \
-limit the result is too long and setup fails after the folder was created. The \
-numbered name must fit the limit."""
+limit the result is too long and setup fails after the folder was created. Only \
+as much of the name as needed must be cut off, so that the name and its number \
+together are exactly 100 characters."""
 
 [[bug]]
 id = "revoked-device-sign-out"
@@ -43,8 +45,10 @@ hub is asked about a device it answers 403 if the device was revoked and 401 if 
 the worker's own link was revoked. `account_hub.require_active` treats both like \
 an outage: every request fails with 503 and the saved session keeps resolving. \
 It must fail with 401 in both cases, the outage grace period must not apply, and \
-the session token must stop resolving. Real outages (429 and 5xx answers) must \
-keep failing with 503."""
+the session token must stop resolving. The stored session itself is left alone: \
+each later use of the token asks the hub again. Real outages (429 and 5xx \
+answers) stay as they are: a recent confirmation still covers for them within \
+the grace period, and without one they fail with 503."""
 
 [[bug]]
 id = "checkpoint-tool-result-order"
@@ -194,4 +198,6 @@ revert brought back to the base's content must never claim someone else's pull \
 request, and GitHub must not be asked about such branches. A pull request from a \
 fork, or one that targets the chat's own branch, is not a match. If several \
 branches match, an open pull request wins over a closed one. It must still be \
-found after the merged result was merged back into the chat's branch."""
+found after the merged result was merged back into the chat's branch. The \
+lookups that exist today stay as they are and run first; this one is only tried \
+when they find nothing."""

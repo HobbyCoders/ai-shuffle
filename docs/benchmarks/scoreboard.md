@@ -25,8 +25,10 @@ so a difference comes from the harness. The settings are in
 ## Rules
 
 - A trial counts when it was graded and the model answered at least once. An
-  outage or a container that failed to start is a *broken run*: shown, never
-  scored as a wrong answer.
+  outage or a container that failed to start is a *broken run*: retried, shown,
+  never scored as a wrong answer. Outages are told from wrong answers by the
+  last error the harness itself reports, with the same patterns for every arm
+  ([`scoreboard_agents.py`](../../fluid/benchmarks/harbor/scoreboard_agents.py)).
 - Cost is computed from each harness's token counts with one price table.
   Cache writes cost 25% more on this model and Harbor does not report them, so
   they are priced as plain input for every arm. Tokens of Fluid's own
@@ -43,7 +45,9 @@ so a difference comes from the harness. The settings are in
 ## Run it
 
 Needs a Docker host with [Harbor](https://harborframework.com) 0.28. Every run
-spends API credit.
+spends API credit. Use a host only you use and a key made for this, with a
+spending limit: Harbor passes the key on a command line, where other users of
+the host can see it, and the harnesses under test can read it.
 
 ```sh
 uv build ./fluid                                       # the Fluid under test

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import statistics
 from datetime import datetime
@@ -82,8 +83,17 @@ def _score(tasks: dict[str, list[dict]], names: list[str]) -> dict[str, float | 
             "seconds_per_task": statistics.mean(_mean(tasks[t], "seconds") for t in names)}
 
 
+def _ratio(x: float | None, y: float | None) -> float | None:
+    """x / y, where None stands for the unbounded cost of solving nothing."""
+    if x is None:
+        return None if y is None else math.inf
+    if y is None:
+        return 0.0
+    return x / y if y else None
+
+
 def _interval(samples: list[float]) -> list[float] | None:
-    if len(samples) < RESAMPLES * 0.9:  # too many resamples had nothing to divide by
+    if len(samples) < RESAMPLES:  # some resamples had nothing to compare
         return None
     samples.sort()
     return [samples[int(len(samples) * 0.025)], samples[int(len(samples) * 0.975) - 1]]
@@ -105,8 +115,9 @@ def compare(rows: list[dict], arm: str, baseline: str, seed: int) -> dict | None
         x, y = _score(a, pick), _score(b, pick)
         samples["solve_rate"].append(x["solve_rate"] - y["solve_rate"])
         for field in ("cost_per_solved", "seconds_per_task"):
-            if x[field] is not None and y[field]:
-                samples[field].append(x[field] / y[field])
+            ratio = _ratio(x[field], y[field])
+            if ratio is not None:
+                samples[field].append(ratio)
     x, y = _score(a, names), _score(b, names)
     result = {"arm": arm, "baseline": baseline, "tasks": len(names)}
     for field, values in samples.items():
@@ -119,7 +130,9 @@ def compare(rows: list[dict], arm: str, baseline: str, seed: int) -> dict | None
         if ci and (ci[0] > none or ci[1] < none):
             # More solved is better; more cost or time is worse.
             verdict = "better" if (ci[0] > none) == (field == "solve_rate") else "worse"
-        result[field] = {"change": change, "ci95": ci, "verdict": verdict}
+        # JSON has no infinity: an open upper end is null.
+        bounds = ci and [None if math.isinf(v) else v for v in ci]
+        result[field] = {"change": change, "ci95": bounds, "verdict": verdict}
     return result
 
 
@@ -169,6 +182,9 @@ def markdown(summary: dict, about: dict) -> str:
         lines.append(" | ".join([
             f"| {arm['label']}", show(arm.get("solve_rate"), ".0%"), *counts,
             show(arm.get("cost_per_solved"), ".4f", "$"), show(minutes, ".1f"), show(arm.get("cached_share"), ".0%"), f"{arm['broken']}/{arm['trials']} |"]))
+    lines += ["", ("Cost is computed from the tokens each harness reports, with one price table. Cache writes are "
+              "priced as plain input for all. Codex reports the tokens of its subagents and Fluid does not, so a "
+              "Fluid run that used subagents cost more than shown.")]
     lines += ["", "95% intervals. Only a difference whose interval excludes \"no change\" counts.", "",
               "| Compared with the baseline | Solve rate | Cost per solved task | Time per task |",
               "|---|---|---|---|"]
@@ -180,9 +196,10 @@ def markdown(summary: dict, about: dict) -> str:
                 cells.append("not enough data")
                 continue
             low, high = got["ci95"]
+            top = "no limit" if high is None else f"{high:.2f}"
             if field == "solve_rate":
                 cells.append(f"{got['change'] * 100:+.0f} points ({low * 100:+.0f} to {high * 100:+.0f}): {got['verdict']}")
             else:
-                cells.append(f"{got['change']:.2f}x ({low:.2f} to {high:.2f}): {got['verdict']}")
+                cells.append(f"{got['change']:.2f}x ({low:.2f} to {top}): {got['verdict']}")
         lines.append(f"| {labels[c['arm']]} vs {labels[c['baseline']]}, {c['tasks']} tasks | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"

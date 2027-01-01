@@ -1,6 +1,9 @@
 """The scoreboard's rules: equal arms, neutral task choice, honest verdicts."""
 import copy
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -117,3 +120,148 @@ def test_broken_runs_are_shown_and_left_out_of_the_score():
     about = {"config": CONFIG, "stage": "pilot", "fluid_commit": "a" * 40}
     text = report.markdown(summary, about)
     assert "3 of 12 trials" in text and "1/2 |" in text
+
+
+def test_a_harness_that_often_solves_nothing_is_not_called_cheaper():
+    """Resamples without a solved task have no finite cost per solved task."""
+    rows = [row for i in range(30) for row in (
+        _row(f"t{i}", "pi", i < 3, cost=0.001), _row(f"t{i}", "codex", True, cost=0.04))]
+    cost = report.compare(rows, "pi", "codex", 1)["cost_per_solved"]
+    assert cost["ci95"][1] is None and cost["verdict"] == "no clear difference"
+    json.dumps(cost, allow_nan=False)
+
+
+def test_the_full_run_needs_a_finished_pilot_with_the_same_settings():
+    config = copy.deepcopy(CONFIG)
+    about = {"stage": "pilot", "config": config, "attempts": 1, "tasks": {"bugs": ["b"], "public": ["p"]}}
+    rows = [_row(task, arm, True) for task in ("b", "p") for arm in ARMS]
+    bundle.check_pilot(config, about, rows)
+    with pytest.raises(ValueError, match="7 of 8"):
+        bundle.check_pilot(config, about, rows[1:])
+    with pytest.raises(ValueError, match="not a pilot"):
+        bundle.check_pilot(config, {**about, "stage": "full"}, rows)
+    changed = copy.deepcopy(config)
+    changed["model"]["effort"] = "high"
+    with pytest.raises(ValueError, match="settings changed"):
+        bundle.check_pilot(changed, about, rows)
+    with pytest.raises(ValueError, match="broken run"):
+        bundle.full_tasks(config, [{**r, "valid": False} for r in rows])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the verifier and the launcher run on Linux")
+@pytest.mark.parametrize("command, reward", [("true", "1"), ("false", "0"), ("sh -c 'kill -9 $$'", None)])
+def test_the_verifier_writes_a_reward_only_when_the_tests_ran(tmp_path, command, reward):
+    (tmp_path / "tests").mkdir()
+    subprocess.run(["tar", "-cf", tmp_path / "tests/tests.tar", "-T", "/dev/null"], check=True)
+    (tmp_path / "app").mkdir()
+    script = bugs.TEST_SH.replace("{command}", command)
+    for name in ("/app", "/tests/tests.tar", "/logs"):
+        script = script.replace(f" {name}", f" {tmp_path}{name}")
+    got = tmp_path / "logs/verifier/reward.txt"
+    subprocess.run(["bash", "-c", script], check=False, capture_output=True)
+    assert (got.read_text().strip() if got.exists() else None) == reward
+    got.unlink(missing_ok=True)
+    (tmp_path / "tests/tests.tar").unlink()
+    assert subprocess.run(["bash", "-c", script], check=False, capture_output=True).returncode
+    assert not got.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the verifier and the launcher run on Linux")
+def test_the_launcher_passes_only_the_key_and_its_own_settings(tmp_path):
+    (tmp_path / "fluid-0-py3-none-any.whl").touch()
+    (tmp_path / "run.sh").write_text(bundle.RUN_SH)
+    (tmp_path / "keys").write_text('ANTHROPIC_API_KEY=other\nOPENAI_API_KEY="sk-test"\r\n')
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/harbor").write_text("#!/bin/sh\necho \"$@\"; env\n")
+    (tmp_path / "bin/harbor").chmod(0o755)
+    env = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FLUID_CODE_MODE": "1", "CODEX_FORCE_AUTH_JSON": "1",
+           "OPENAI_BASE_URL": "http://elsewhere", "ANTHROPIC_API_KEY": "shell"}
+    out = subprocess.run(["bash", "run.sh", "keys"], check=True, capture_output=True, text=True, cwd=tmp_path, env=env)
+    lines = out.stdout.splitlines()
+    assert lines[0] == "run -c job.json --yes" and "OPENAI_API_KEY=sk-test" in lines and "FLUID_MAX_CALLS=0" in lines
+    names = {line.split("=")[0] for line in lines[1:]}
+    assert not names & {"FLUID_CODE_MODE", "CODEX_FORCE_AUTH_JSON", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY"}
+
+
+@pytest.fixture
+def harbor_agents(monkeypatch):
+    """The real Harbor, which is not part of the test environment (pip install harbor==0.28.0)."""
+    pytest.importorskip("harbor")
+    monkeypatch.syspath_prepend(str(bugs.ROOT / "fluid"))
+    for name in [n for n in sys.modules if n.split(".")[0] == "benchmarks"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from benchmarks.harbor import scoreboard_agents
+
+    return scoreboard_agents
+
+
+def test_harbor_accepts_every_arm(harbor_agents, tmp_path):
+    from harbor.agents.factory import AgentFactory
+    from harbor.models.job.config import JobConfig
+
+    job = JobConfig.model_validate(bundle.job_config(CONFIG, bundle.pilot_tasks(CONFIG), 1))
+    flags = {}
+    for arm, agent in zip(ARMS, job.agents, strict=True):
+        AgentFactory.run_preflight(agent)
+        built = AgentFactory.create_agent_from_config(agent, logs_dir=tmp_path / arm)
+        flags[arm] = built.build_cli_flags()
+        dumped = json.loads(agent.model_dump_json())
+        assert report._arm_of(dumped, bundle.agent_configs(CONFIG)) == arm
+    assert all("medium" in f for f in flags.values()), flags
+    assert ("--code-mode" in flags["fluid-tools"], "--code-mode" in flags["fluid-code"]) == (False, True)
+    assert not any("--continual" in f for f in flags.values())
+
+
+@pytest.mark.parametrize("error, outage", [
+    ("The provider sent nothing before the connection failed (3 attempts). No reply was received.", True),
+    ('{"error": {"message": "The server had an error", "type": "server_error"}}', True),
+    ("the provider refused the request with HTTP 429: the account is out of credit or quota", True),
+    ("the turn stopped on an unexpected harness error (ValueError: lstat: embedded null character in path).", False),
+])
+def test_only_an_error_the_harness_reports_is_an_outage(harbor_agents, tmp_path, error, outage):
+    from types import SimpleNamespace
+
+    from harbor.agents.installed.base import NonZeroAgentExitCodeError
+    from harbor.models.trial.error_policy import policy_for
+
+    def judge(agent, command, text):
+        found = agent._classify_exec_error(command, SimpleNamespace(return_code=1, stdout=text, stderr=""))
+        assert isinstance(found, NonZeroAgentExitCodeError)
+        return not policy_for(type(found).__name__).has_valid_reward
+
+    noise = "curl: (7) Connection refused, HTTP 503\n"
+    fluid = harbor_agents.ScoreboardFluid(logs_dir=tmp_path, model_name=CONFIG["model"]["id"])
+    assert judge(fluid, "fluid run x", f"{noise}\n[error] {error}\n") is outage
+    assert judge(fluid, "fluid run x", noise) is False
+    codex = harbor_agents.ScoreboardCodex(logs_dir=tmp_path, model_name=CONFIG["model"]["id"])
+    tool = json.dumps({"type": "item.completed", "item": {"aggregated_output": noise}})
+    failed = json.dumps({"type": "turn.failed", "error": {"message": error}})
+    assert judge(codex, "codex exec x", f"{tool}\n{failed}\n") is outage
+    assert judge(codex, "codex exec x", tool) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message, raised", [
+    ({"role": "assistant", "stopReason": "error", "errorMessage": "503 Service Unavailable"}, "ApiInternalServerError"),
+    ({"role": "assistant", "stopReason": "error", "errorMessage": "tool schema is invalid"}, None),
+    ({"role": "assistant", "stopReason": "stop", "content": "503 Service Unavailable"}, None),
+])
+async def test_pi_exits_cleanly_after_an_outage_and_is_still_caught(harbor_agents, tmp_path, monkeypatch, message, raised):
+    from types import SimpleNamespace
+
+    async def ran(*args):
+        return None
+
+    async def last_message(*args, **kwargs):
+        return SimpleNamespace(stdout=json.dumps({"type": "message_end", "message": message}) + "\n")
+
+    monkeypatch.setattr(harbor_agents.Pi, "run", ran)
+    pi = harbor_agents.ScoreboardPi(logs_dir=tmp_path, model_name=CONFIG["model"]["id"])
+    monkeypatch.setattr(pi, "exec_as_agent", last_message)
+    got = None
+    try:
+        await pi.run("x", None, None)
+    except Exception as exc:  # noqa: BLE001
+        got = type(exc).__name__
+    assert got == raised

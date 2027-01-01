@@ -63,12 +63,17 @@ memory_mb = 4096
 
 TEST_SH = """\
 #!/bin/bash
-# The whole tests/ tree is replaced, so an edited test or conftest cannot pass.
+# No reward is written until the hidden tests ran to an end: Harbor then sees a
+# broken verifier, not a wrong answer. The whole tests/ tree is replaced, so an
+# edited test or conftest cannot pass.
 mkdir -p /logs/verifier
-echo 0 > /logs/verifier/reward.txt
-rm -rf /app/tests && tar -xf /tests/tests.tar -C /app || exit 0
-cd /app && unset PYTEST_ADDOPTS
-if {command}; then echo 1 > /logs/verifier/reward.txt; fi
+rm -rf /app/tests && tar -xf /tests/tests.tar -C /app || exit 1
+cd /app || exit 1
+unset PYTEST_ADDOPTS
+{command}
+status=$?
+[ "$status" -lt 128 ] || exit 1  # killed, for example out of memory
+if [ "$status" = 0 ]; then echo 1; else echo 0; fi > /logs/verifier/reward.txt
 """
 
 INSTRUCTION = """\
@@ -78,7 +83,9 @@ with its agent engine (`fluid/`).
 {report}
 
 Fix the bug in the source code. Hidden tests check the behaviour described \
-above, and the existing tests of the code you change must keep passing. Run \
+above, and the existing tests of the code you change must keep passing. The one \
+exception is an existing test that expects the behaviour reported as wrong: \
+that test is out of date. Run \
 tests with `python -m pytest <file>`. There is no internet access.
 """
 

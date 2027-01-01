@@ -59,9 +59,11 @@ def main() -> int:
     else:
         about = json.loads((args.pilot / "about.json").read_text(encoding="utf-8"))
         rows = report.read_rows(args.pilot / "jobs/scoreboard", about["config"])
-        if len(rows) < _planned(about):
-            parser.error(f"the pilot has {len(rows)} of {_planned(about)} trials; finish it first")
-        tasks, attempts = bundle.full_tasks(config, rows), config["run"]["full_attempts"]
+        try:
+            bundle.check_pilot(config, about, rows)
+            tasks, attempts = bundle.full_tasks(config, rows), config["run"]["full_attempts"]
+        except ValueError as exc:
+            parser.error(str(exc))
     about = bundle.write(args.out, args.wheel, tasks, attempts, args.command)
     print(f"{args.out}: {len(tasks['bugs'])} of our bugs, {len(tasks['public'])} public tasks, {_planned(about)} trials")
     return 0
