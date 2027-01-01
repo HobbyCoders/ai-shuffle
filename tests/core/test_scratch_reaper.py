@@ -796,14 +796,30 @@ def test_strange_config_is_read_as_git_does_at_little_cost(tmp_path, caplog, non
 
 @pytest.mark.parametrize("config", [
     "# worktree = .", "; worktree = .", "# bare = true", "[other]\nworktree = .", "[other]\nbare = true",
-    '[core "sub"]\nworktree = .\nbare = true', "bare = true\nbare = no", "worktree =", "[other]\nurl = \\\nworktree = ."])
+    '[core "sub"]\nworktree = .\nbare = true', "bare = true\nbare = no", "worktree =", "[other]\nurl = \\\nworktree = .",
+    "[extensions]\nworktreeConfig = false", "[extensions]\nworktreeConfig = true\nworktreeConfig = no"])
 def test_store_with_an_outside_working_folder_needs_proof_to_go(tmp_path, config):
     path, outside = stale(tmp_path), tmp_path / "outside"
     git(tmp_path, "init", "-q", f"--separate-git-dir={path / 'store'}", str(outside))
     with (path / "store" / "config").open("a") as stream:
         stream.write(config + "\n")
-    # Git ignores this file, as the extension is off.
+    # Git ignores this file unless the extension is on.
     (path / "store" / "config.worktree").write_text("[core]\nbare = true\nworktree = .\n")
+    age(path)
+    assert reaper.sweep(tmp_path, ttl=1) == 0
+    assert (path / "store" / "HEAD").exists()
+
+
+@pytest.mark.parametrize("main, own", [
+    ("bare = true", "bare = false"), ("worktree = .", "worktree ="), (None, "bare = true")])
+def test_per_worktree_config_can_take_back_what_the_main_one_says(tmp_path, main, own):
+    path, outside = stale(tmp_path), tmp_path / "outside"
+    git(tmp_path, "init", "-q", f"--separate-git-dir={path / 'store'}", str(outside))
+    if main is None:
+        (path / "store" / "config").unlink()
+    else:
+        (path / "store" / "config").write_text(f"[core]\n{main}\n[extensions]\nworktreeConfig = true\n")
+    (path / "store" / "config.worktree").write_text(f"[core]\n{own}\n")
     age(path)
     assert reaper.sweep(tmp_path, ttl=1) == 0
     assert (path / "store" / "HEAD").exists()
@@ -816,9 +832,9 @@ def test_bare_and_submodule_stores_are_removed(tmp_path, bare):
     (path / "plain.git" / "config").write_text(f"[core]\n{bare}\n")
     repo = repository(path / "repo")
     git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(repository(path / "library")), "sub")
-    # Moves core.worktree of the submodule's store into its config.worktree.
-    git(repo / "sub", "sparse-checkout", "set", "folder")
-    assert "worktree = " in (repo / ".git" / "modules" / "sub" / "config.worktree").read_text()
+    store = repo / ".git" / "modules" / "sub"
+    assert "worktree = " in (store / "config").read_text()
+    (store / "config.worktree").write_text("[core]\nsparseCheckout = true\n")
     age(path)
     assert reaper.sweep(tmp_path, ttl=1) == 1
 

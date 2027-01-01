@@ -425,23 +425,23 @@ def _git_settings(text, deadline):
 
 def _check_git_store(path, root, deadline):
     """A store can serve a folder elsewhere without listing it as a worktree."""
-    settings = {}
+    settings, known = {}, True
+    # Git may or may not read the second file: the answer has to hold either way.
     for name in ("config", "config.worktree"):
-        if name == "config.worktree" and "extensions.worktreeconfig" not in settings:
-            break  # git does not read it either
         try:
             text = _read_git_file(os.path.join(path, name))
         except FileNotFoundError:
-            continue
-        for key, value in _git_settings(text, deadline):
+            text = ""
+        for key, value in _git_settings(text, deadline) if text else ():
             if key.startswith(("include.", "includeif.")):
                 raise _Kept("it holds a git configuration that includes another file")
             if key == "core.worktree":
                 _check_outside_git(os.path.join(path, name), value or "", root)
             settings[key] = value
-    bare = settings.get("core.bare", "")
-    if (os.path.basename(path) != ".git" and not settings.get("core.worktree")
-            and not (bare is None or bare.lower() in {"true", "yes", "on", "1"})):
+        bare = settings.get("core.bare", "")
+        known = known and bool(settings.get("core.worktree") or bare is None
+                               or bare.lower() in {"true", "yes", "on", "1"})
+    if os.path.basename(path) != ".git" and not known:
         # git init --separate-git-dir: the store does not say where its files are.
         raise _Kept("it holds a git store whose working folder is unknown")
 
