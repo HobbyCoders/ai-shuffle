@@ -243,6 +243,26 @@ async def test_a_reply_over_an_um_does_not_split_the_sentence(monkeypatch):
     delegate.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filler", [["Um"], ["Um", " ", "uh."]])
+async def test_a_handoff_waits_past_an_um_after_answered_small_talk(monkeypatch, filler):
+    """The sentence that ended before the answer says nothing about this one."""
+    call, stop = _call(monkeypatch), AsyncMock(return_value=(True, voice_stop.STOPPED_NOTE))
+    monkeypatch.setattr(voice_stop, "stop_work", stop)
+    await call.caption("user", "Hi.", 1300, start_ms=1000)
+    await call.caption("assistant", "Hello!", 2200, start_ms=1800)
+    for at, text in enumerate(filler):
+        await call.caption("user", text, 4050 + 100 * at, start_ms=4000 + 100 * at)
+    monkeypatch.setattr(voice_stream, "SETTLE_QUIET_S", 0.3)
+    call.last_user_caption_at -= 1
+    call.settling = ["d1"]
+    call.start_handoff(call.dispatch_when_settled())
+    await asyncio.sleep(0.1)
+    await call.caption("user", " Stop.", 5200, start_ms=4900)
+    await call.delegation_task
+    stop.assert_awaited_once()
+
+
 async def _say_at(call, text, start_ms):
     await call.caption("user", text, start_ms=start_ms)
     call.settling = ["d1"]

@@ -241,6 +241,22 @@ def _same_thought(said: list[dict], reply: list[dict], after: dict) -> bool:
     return listening and (gap < ONE_UTTERANCE_GAP_MS or not _finished(words))
 
 
+def _caller_thoughts(entries) -> list[str]:
+    """What the caller said in ``entries``, in spoken order, split where the
+    voice answered. Caption deltas can split a word: they are joined as they came."""
+    thoughts, said, reply = [], [], []
+    for by_caller, group in groupby(_spoken_order(entries), key=lambda e: e["role"] == "user"):
+        turn = list(group)
+        if not by_caller:
+            reply = turn
+            continue
+        if said and any(re.search(r"\w", e["text"]) for e in reply) and not _same_thought(said, reply, turn[0]):
+            thoughts.append(said)
+            said = []
+        said = said + turn
+    return ["".join(e["text"] for e in thought) for thought in (*thoughts, said)]
+
+
 def newest_utterance(entries) -> str:
     """The caller's newest utterance in ``entries``: their words back to the
     voice's last spoken words.
@@ -251,21 +267,8 @@ def newest_utterance(entries) -> str:
     Voice words after the caller's (spoken with the tool call) do not end it.
     Read in spoken order, and a voice talking over the caller does not split
     what they say: "Do not", reply, "stop." is never taken for "stop.".
-    Entries are caption deltas that can split a word ("What", "'s running?"):
-    they are joined as they came, and noise is judged on the joined text."""
-    newest, said, reply = "", [], []
-    for by_caller, group in groupby(_spoken_order(entries), key=lambda e: e["role"] == "user"):
-        turn = list(group)
-        if not by_caller:
-            reply = turn
-            continue
-        if any(re.search(r"\w", e["text"]) for e in reply) and not _same_thought(said, reply, turn[0]):
-            said = []
-        said = said + turn
-        words = "".join(e["text"] for e in said).strip()
-        if not is_noise(words):  # Only an "um" since the voice spoke leaves the words before it newest.
-            newest = words
-    return newest
+    Only an "um" since the voice spoke leaves the words before it newest."""
+    return next((words.strip() for words in reversed(_caller_thoughts(entries)) if not is_noise(words)), "")
 
 
 def live_session_config(config: dict, history: list[dict]) -> dict:
@@ -1306,13 +1309,12 @@ class VoiceStream:
 
     def late_words_wait(self) -> float:
         """How long a handoff opened now waits for words not transcribed yet."""
-        entries = [e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
-                   and not e.get("typed") and e["text"].strip()]
-        heard = _spoken_order(self.as_heard(entries, self.delegated_seq))
+        entries = self.as_heard([e for e in self.transcript if e.get("seq", 0) > self.delegated_seq
+                                 and not e.get("typed")], self.delegated_seq)
+        heard = [e for e in _spoken_order(entries) if e["text"].strip()]
         if heard and heard[-1]["role"] == "user":
             # "Stop" can be the start of "Stop the dev server."
-            said = "".join(e["text"] for e in heard if e["role"] == "user")
-            return 0.0 if _finished(said) else SETTLE_QUIET_S
+            return 0.0 if _finished(_caller_thoughts(entries)[-1]) else SETTLE_QUIET_S
         if any(e["role"] == "user" for e in heard) and time.monotonic() - self.last_caption_at <= SETTLE_QUIET_S:
             return SETTLE_QUIET_S  # The voice just spoke, most likely in answer to those words.
         return LATE_WORDS_WAIT_S  # Nothing heard, or only words answered a while ago.
