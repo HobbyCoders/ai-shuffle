@@ -95,6 +95,10 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
     ("read the log first in every project\nwe deploy to Vercel.", "in every project", False),
     ("except for the website, read the log first in every project", "in every project", False),
     ("In every project, read the log first, but not on the website.", "in every project", False),
+    ("In every project, read the log first\n- not on the website though.", "In every project", False),
+    ("In every project, read the log first - not on the website though.", "In every project", False),
+    ("In every project, read the log first not on the website though", "In every project", False),
+    ("read the log first, not on the website. Do that in every project.", "in every project", False),
     ("read the log first except on the website. Do that in every project.", "in every project", False),
     # More to come, which may take it back.
     ("read the log first in every project.\nActually, not the website.", "in every project", False),
@@ -124,6 +128,8 @@ def test_only_words_that_say_every_project_make_a_lesson_count_everywhere(tmp_pa
     ("No, lead with the answer. Do that in every project please.", "Do that in every project please.", True),
     ("No, lead with the answer. Do that in every project please.", "lead with the answer. Do that in every project", True),
     ("Lead with the answer in every project.", "Lead with the answer in every project.", True),
+    ("In every project, don't push to main.", "don't push to main", True),
+    ("No, never push to main. I want that in every project.", "never push to main", True),
     # More than that sentence, or less than the instruction: it may be about the rest.
     ("Use pnpm for the dashboard. In every project, run the tests.", "Use pnpm for the dashboard. In every project, run the tests.", False),
     ("Use pnpm for the dashboard. Run the tests in every project.", "Use pnpm for the dashboard. Run the tests in every project.", False),
@@ -300,6 +306,28 @@ def test_two_workers_that_replaced_one_rule_apart_agree_on_what_replaced_it(tmp_
 
     assert archived(a) == archived(b) and len(archived(a)) == 1
     assert scopes(a) == scopes(b)
+
+
+@pytest.mark.parametrize("who", ["the owner", "the learner"])
+def test_a_wording_he_corrected_stays_gone_after_another_worker_folded_its_copy(tmp_path, who):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    npm, pnpm = "When installing dependencies: use npm.", "When installing dependencies: use pnpm."
+    for store in (a, b):
+        teach(store, HERE, rule(npm))
+    _sync(a, b)
+    older, copy = sorted(b.memories(), key=lambda m: (m.created_at, m.id))
+    assert b.propose_memory_supersession(copy.id, older.id, old_revision=copy.revision,
+                                         new_revision=older.revision, merged_rule=True)
+    kept = next(m for m in a.memories() if (m.created_at, m.text) == (older.created_at, npm))
+    a.save_memory(pnpm, memory_id=kept.id, expected_revision=kept.revision, scope=HERE, provenance="user",
+                  key=kept.key, **({"protected": True} if who == "the owner" else {"durable": True}))
+    _sync(a, b)
+    assert scopes(a) == scopes(b) == {pnpm: HERE}
+    (left,) = a.memories()
+    assert a.delete_memory(left.id, explicit=True, expected_revision=left.revision)
+    for _ in range(3):
+        _sync(a, b)
+        assert scopes(a) == scopes(b) == {}
 
 
 def test_every_worker_learns_that_a_lesson_counts_everywhere(tmp_path):

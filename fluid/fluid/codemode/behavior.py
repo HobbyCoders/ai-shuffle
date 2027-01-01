@@ -211,6 +211,7 @@ _NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|th
 # What takes the words back.
 _NOT = re.compile(r"\b(?:no|not|never|stop|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
+_ORDER = re.compile(r"\W*(?:(?:no(?! (?:need|reason|point)\b)|ok|please|and|so|also)\b\W*)*(?:(?:never|stop|do not|don['’]?t)\b)?")
 _THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase)\b")
 _EXCEPT = re.compile(r"\b(?:except|exceptions?|excluding|unless|apart from|aside from|other than|besides|but|only)\b")
 # Words that add nothing to the lesson: "no, ... and do that in every project".
@@ -220,6 +221,12 @@ _BARE = frozenset("a also always and applies apply as do from goes i it mean no 
 
 def _bare(text: str) -> bool:
     return set(re.findall(r"\w+", text)) <= _BARE
+
+
+def _limited(text: str) -> bool:
+    """Whether an instruction may leave something out: a "not" that is more
+    than its first word ("never push to main"), an exception, this project."""
+    return bool(_THIS_ONE.search(text) or _EXCEPT.search(text) or _NOT.search(_ORDER.sub("", text, count=1)))
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
@@ -237,7 +244,7 @@ def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
         text = strip_reminders(str(entry.get("text", "")))
-        sentences = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n\s*\n", text)))]
+        sentences = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n", text)))]
         scope = _EVERY_PROJECT.search(sentences[-1])
         if (scope and (said in scope[0] or scope[0] in said)
                 and _widens(scope, sentences[-2], sentences[-1], lesson)):
@@ -253,13 +260,12 @@ def _widens(scope: re.Match, previous: str, sentence: str, lesson: str) -> bool:
     # the last sentence has it: of two, the scope may be about the other.
     told = [part for part in re.split(r"[,;:]|\b(?:and|but|then|while|so)\b", before) if not _bare(part)]
     closes = bool(_CLOSING.match(after))
-    limits = f"{before}{after}" if told or not closes else f"{previous} {before}{after}"
-    if sentence.endswith("?") or _THIS_ONE.search(limits) or _EXCEPT.search(limits):
+    if sentence.endswith("?") or _THIS_ONE.search(before) or _EXCEPT.search(before):
         return False
     if not closes:
-        return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence
+        return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence and not _limited(after)
     if not told:
-        return lesson in f"{previous} {sentence}"
+        return lesson in f"{previous} {sentence}" and not _limited(previous)
     between = "" if scope[0] in lesson else before.rpartition(lesson)[2]
     return len(told) == 1 and lesson in sentence and _bare(between) and not _NOT.search(told[0])
 
