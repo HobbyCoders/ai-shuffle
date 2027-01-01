@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 PR_SET_DUMPABLE = 4
+PR_SET_THP_DISABLE = 41
 
 
 def process_age_ms() -> float | None:
@@ -106,6 +107,31 @@ def harden_process_introspection(*, force: bool = False) -> bool:
             "Could not mark the app process non-dumpable (%s); same-uid child "
             "processes can read its /proc environ", exc,
         )
+        return False
+    return True
+
+
+def disable_huge_pages() -> bool:
+    """Keep this process and what it starts on ordinary 4 KB pages: on any Linux,
+    container or not. Other systems have no such setting, and nothing happens there.
+
+    With the host's transparent huge pages on "always", the kernel rebuilds 2 MB
+    pages out of the memory a trim just gave back, so the resident size returns
+    within minutes. The container supervisor does the same for PostgreSQL and
+    Chromium (docker/container_runtime.py), but only a container restart replaces
+    it; an app update starts here. Best effort. Skipped under the test suite, as
+    :func:`harden_process_introspection` is.
+    """
+    if not sys.platform.startswith("linux") or os.environ.get("TESTING") == "1":
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_THP_DISABLE, 1) failed")
+    except Exception as exc:  # noqa: BLE001 - never fails a start
+        logger.info("Transparent huge pages stay on for this process (%s)", exc)
         return False
     return True
 
@@ -265,6 +291,12 @@ def init_core() -> None:
         except Exception:  # noqa: BLE001 - maintenance tries again; the app works meanwhile
             logger.warning("Could not check for an unfinished table rebuild", exc_info=True)
         init_database()
+        try:
+            from app.db.sql_timeouts import autovacuum_writes_soon
+            with database.get_db() as conn:
+                autovacuum_writes_soon(conn.cursor())
+        except Exception:  # noqa: BLE001 - only the file cache has more to hold then
+            logger.warning("Could not make autovacuum write out its changes soon", exc_info=True)
         # Publisher sender keys belong only in the account-hub relay. Run on
         # every boot, even when schema migrations have already been applied.
         database.delete_system_setting("fcm_service_account")

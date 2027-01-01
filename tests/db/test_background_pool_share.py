@@ -18,6 +18,7 @@ import psycopg2.pool
 import pytest
 
 import app.db.base as base
+from app.db import database
 from app.core.config import settings
 
 
@@ -95,6 +96,17 @@ def test_background_holds_never_count_as_pressure(pool):
     assert (stats["holds"], stats["hold_seconds_total"]) == (0, 0.0)
     assert stats["background_holds"] == 1
     assert stats["background_hold_seconds_max"] >= 60
+    assert stats["background_in_use"] == 0
+
+
+def test_every_connection_of_database_maintenance_is_background_work(pool, monkeypatch):
+    """Nothing here has a real database, so its steps fail; each takes its connection first."""
+    monkeypatch.setattr(database, "get_connection", base._get_pg_connection)  # VACUUM's own
+    database.run_database_maintenance()
+
+    stats = pool.pressure_stats()
+    assert stats["background_acquisitions"] > 1
+    assert stats["acquisitions"] == 0
     assert stats["background_in_use"] == 0
 
 

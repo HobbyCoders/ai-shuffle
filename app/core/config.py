@@ -1190,10 +1190,12 @@ class Settings(BaseSettings):
             if not isinstance(password, str) or not password or len(password) > 4096 or any(ord(c) < 32 for c in password):
                 raise ValueError()
             # hostaddr defeats inherited PGHOSTADDR; explicit options prevent
-            # PGOPTIONS from changing the managed connection's search path.
+            # PGOPTIONS from changing the managed connection's search path. The database asks
+            # everyone to write soon (autovacuum_writes_soon in app/db/sql_timeouts.py); the
+            # app's own connections do so only where they change a lot.
             return {"host": "127.0.0.1", "hostaddr": "127.0.0.1", "port": record["port"],
                     "user": record["user"], "password": password, "dbname": record["database"],
-                    "connect_timeout": 5, "options": "", "sslmode": "disable"}
+                    "connect_timeout": 5, "options": "-c backend_flush_after=0", "sslmode": "disable"}
         except (OSError, ValueError, TypeError, UnicodeError):
             raise RuntimeError(message) from None
 

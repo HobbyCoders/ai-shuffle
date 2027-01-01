@@ -2928,12 +2928,22 @@ def _search_literal_pattern(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def _search_without_jit(cursor) -> None:
-    """Transaction-local, like recall's search. The reminder-stripping
-    expressions push these plans over the JIT cost thresholds; compiling them
-    cost about 1.4 s per query on 30k rows for an index-driven statement that
-    executes in well under that."""
-    cursor.execute("SELECT set_config('jit', 'off', true) AS jit")
+def _search_settings(cursor) -> None:
+    """Transaction-local, like recall's search.
+
+    No JIT: the reminder-stripping expressions push these plans over its cost
+    thresholds; compiling them cost about 1.4 s per query on 30k rows for an
+    index-driven statement that executes in well under that.
+
+    Read ahead: a phrase is in thousands of pages all over the search table, and the
+    file cache is too small to keep them (app/core/page_cache.py). By default
+    PostgreSQL waits for one after the other. Asking for 128 at a time more than
+    halved the time per MB on an SSD. A PostgreSQL that cannot do this (on Windows and
+    macOS) refuses any value but 0. Only its default says so: 0 there, 1 elsewhere."""
+    cursor.execute("SELECT set_config('jit', 'off', true) AS jit, "
+                   "set_config(name, CASE WHEN boot_val::int = 0 THEN setting "
+                   "ELSE greatest(setting::int, least(128, max_val::int))::text END, true) AS read_ahead "
+                   "FROM pg_settings WHERE name = 'effective_io_concurrency'")
 
 
 def _store_visible_text() -> str:
@@ -3221,7 +3231,7 @@ def search_sessions(
         """
         params.append(limit)
 
-        _search_without_jit(cursor)
+        _search_settings(cursor)
         cursor.execute(sql, params)
         results = rows_to_list(cursor.fetchall())
 
@@ -3809,7 +3819,7 @@ def search_sessions_paginated(
         # One snapshot for all statements: a chat that changes meanwhile is neither
         # returned twice nor missed. Readers in it block no writer.
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        _search_without_jit(cursor)
+        _search_settings(cursor)
         titled = f"FROM sessions s WHERE s.title ILIKE %(literal)s{scope}"
         params["literal"] = literal
         cursor.execute(

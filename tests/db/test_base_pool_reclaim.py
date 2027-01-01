@@ -395,6 +395,91 @@ def test_retaining_pool_reuses_repeated_bursts(retaining_pool):
     assert base.pool_stats() == {"in_use": 0, "idle": 8, "min": 2, "max": 8}
 
 
+def _burst(pool, size):
+    for conn in [pool.getconn() for _ in range(size)]:
+        pool.putconn(conn)
+
+
+def _age(pool, seconds, *stamps):
+    for conn in pool._pool:
+        for stamp in stamps:
+            stamp[id(conn)] -= seconds
+
+
+def test_unused_connections_are_closed_down_to_the_floor(retaining_pool, monkeypatch):
+    monkeypatch.setattr(base, "_IDLE_KEEP", 3)
+    pool, created = retaining_pool
+    _burst(pool, 8)
+    assert pool.close_idle() == 0  # used a moment ago
+    _age(pool, base._IDLE_CLOSE_SECONDS, pool._last_returned)
+    # The connection in use counts towards the floor and is never touched.
+    held = pool.getconn()
+    assert pool.close_idle() == 5
+    assert not held.closed and sum(conn.closed for conn in created) == 5
+    pool.putconn(held)
+    assert pool.close_idle() == 0
+    stats = pool.pressure_stats()
+    assert (stats["connections_opened"], stats["connections_discarded"], stats["connections_stale"]) == (8, 5, 0)
+    assert len(pool._physical) == len(pool._opened_at) == len(pool._last_returned) == len(pool._backends) == 3
+    # Full capacity is still there for the next burst.
+    burst = [pool.getconn() for _ in range(8)]
+    assert len(created) == 13 and not any(conn.closed for conn in burst)
+    for conn in burst:
+        pool.putconn(conn)
+
+
+def test_a_very_old_connection_is_replaced_one_at_a_time(retaining_pool):
+    pool, created = retaining_pool
+    _burst(pool, 4)
+    _age(pool, base._CONNECTION_MAX_AGE_SECONDS, pool._opened_at)
+    assert [pool.close_idle() for _ in range(5)] == [1, 1, 1, 1, 0]
+    conn = pool.getconn()
+    assert conn is created[-1] and len(created) == 5
+    pool.putconn(conn)
+
+
+def test_closing_idle_connections_races_a_burst_of_agents(retaining_pool, monkeypatch):
+    """Thirty borrowers while the pool shrinks: nobody gets a closed connection."""
+    monkeypatch.setattr(base, "_IDLE_CLOSE_SECONDS", 0.0)
+    monkeypatch.setattr(base, "_IDLE_KEEP", 1)
+    pool, created = retaining_pool
+    done = threading.Event()
+
+    def shrink():
+        while not done.is_set():
+            base.close_idle_connections()
+
+    def agent():
+        for _ in range(40):
+            conn = base._get_pg_connection()
+            assert not conn._conn.closed
+            time.sleep(0.0005)
+            assert not conn._conn.closed
+            base._close_connection(conn)
+
+    with ThreadPoolExecutor(max_workers=31) as executor:
+        shrinker = executor.submit(shrink)
+        try:
+            for future in [executor.submit(agent) for _ in range(30)]:
+                future.result(timeout=30)
+        finally:
+            done.set()
+        shrinker.result(timeout=5)
+    stats = pool.pressure_stats()
+    assert stats["acquisition_timeouts"] == stats["connections_stale"] == stats["waiting"] == 0
+    assert not pool._used and not pool._waiters
+    assert sum(not conn.closed for conn in created) == len(pool._pool)
+
+
+@pytest.mark.parametrize("state", ["missing", "closed"])
+def test_closing_idle_connections_without_a_pool_does_nothing(retaining_pool, monkeypatch, state):
+    if state == "missing":
+        monkeypatch.setattr(base, "_pg_pool", None)
+    else:
+        retaining_pool[0].closeall()
+    assert base.close_idle_connections() == 0
+
+
 def test_retaining_pool_enforces_maximum(retaining_pool):
     pool, created = retaining_pool
     for _ in range(2):

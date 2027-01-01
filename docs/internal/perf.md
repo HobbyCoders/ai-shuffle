@@ -231,6 +231,96 @@ Native cold hydration uses a 32-row server cursor so libpq does not hold a
 second complete raw transcript beside the decoded tree. It still loads all
 nodes; this does not window away branches or change resume semantics.
 
+## Worker memory between bursts
+
+Docker shows a container's memory as `memory.current` minus `inactive_file`: its
+processes' own memory plus every cached file page that was used more than once.
+Four things keep that flat without anyone doing anything. All of them start with
+the app and run until it stops.
+
+- **Huge pages off** (`disable_huge_pages` in `app/core/startup.py` and
+  `docker/container_runtime.py`). Inherited by every child process.
+- **Idle database connections** (`close_idle` in `app/db/base.py`). A connection
+  nobody used for 3 minutes is closed while more than 6 are open; one older than
+  4 hours is replaced. Capacity, reserved and background shares do not change.
+  Opening one takes a few milliseconds.
+- **Finished transcripts** (`Transcripts` in `app/core/page_cache.py`). A Claude
+  CLI transcript nobody wrote to for a minute has its cached pages given back, once
+  per change. After a start that includes all older ones. It looks in the app's projects
+  folder and in the one below `CLAUDE_CONFIG_DIR`, where that is another.
+- **A ceiling on cached database files** (`FileCacheCeiling`, same file): 1 GB, looked
+  at every 15 seconds. Above a bound of 1.5 GB one pass follows another while that
+  helps, and a cache that grows fast is usually noticed within 2 seconds: maintenance
+  reads several GB after every start and every 4 hours. But after each pass it rests ten
+  times as long as that took, 2 to 15 seconds, before growth can bring about the next.
+  The bound follows the rest of the container, so that all of it together stays below 3
+  GB, except for the moments named here and during a table rebuild (below): when agents
+  need the memory, bound and ceiling fall at once, to a bound of 512 MB at the least, and
+  come back by 64 MB per 15 seconds. A container that needs 3 GB
+  without its file cache is above that whatever this does. It gives back first what
+  costs the least reading for the memory it frees: at most 1 GB per pass, and per 15
+  seconds at most 64 MB of what had to be read again after the last time. The second
+  limit keeps the app from reading the same pages over and over. So the cache may stand
+  above the ceiling for minutes after a large scan, and for as long as the app really
+  keeps reading more than fits. Above the bound that limit is 1 GB per 15 seconds, and
+  an app that reads the same data again faster than that rises above the bound. Near 3
+  GB, from 2,880 MB on, a pass follows every 32 MB of growth without that rest, and only
+  what was given back within the last 15 seconds counts towards the limit; the disk then
+  reads nearly as fast as the app asks. But where the rest, the bound and what is being
+  written do not fit below 3 GB, that would only cost reading, and the usual rules stay.
+  What is not on the disk yet cannot be given back. So background work, and autovacuum
+  through a setting of the database (`app/db/sql_timeouts.py`), asks the system to write
+  its changes out soon; the app's other connections do not. The room above 2,880 MB has
+  to do for what is read until the next reading, 0.2 seconds, and during a look: in
+  simulation, with looks of 0.25 seconds and all other memory at about 2.1 GB, that
+  holds for 380 MB per second. With about 2.5 GB of other memory a sustained scan of 320
+  to 380 MB per second passes 3 GB by up to 50 MB, for a fraction of a second at a time.
+  The longest look that found nothing took 0.26 seconds, on a database of 21 GB. A
+  faster scan, or a slower look (a slow disk, a kernel before 6.5), can pass 3 GB for a
+  moment. These totals are all memory that is not file cache plus the cached database
+  files. Other files in the cache, of builds for example, do not count towards what may
+  be given back; Docker's figure counts those in use. But growth between two looks is
+  measured for the whole container, so near 3 GB a build that reads a lot makes for more
+  looks. A pass takes 3 seconds at most and goes on where it stopped, up to 15 seconds
+  later. Searches for phrases use more pages than fit below the ceiling and read them from
+  the disk again, so a search asks for many at a time (`_search_settings` in
+  `app/db/sessions.py`).
+
+The first two apply on every platform (huge pages exist on Linux only), the last two in
+Linux containers, the ceiling only with cgroup v2.
+
+**A table rebuild passes 3 GB for a short time.** The ceiling cannot follow two steps of
+`app/db/table_rebuild.py`. Measured under steady load, with about 1.2 GB of other memory and
+a `session_events` that went from 11.1 GB to 4.5 GB, its indexes included:
+
+- **Building the indexes:** above 3 GB for up to 28 seconds, with a peak of 5,169 MB. Each
+  `CREATE INDEX CONCURRENTLY` reads the new table twice: 11.6 GB in 22 seconds for all of
+  them. More arrives during one look than there is room for, and what the second read
+  brings back uses up the 1 GB per 15 seconds.
+- **Comparing the two tables:** up to 2.75 seconds, with a peak of 3,174 MB.
+
+While the rows were copied, and during packing and autovacuum, it was 0.6 seconds at most
+between two readings, 1.2 with the time around them. In the 5 minutes after the rebuild the
+total did not pass 3 GB. A larger table may take longer and go higher; that is not measured.
+A table is rebuilt only when enough of it is free space, and not again for 7 days after it
+succeeded ([database-retention.md](database-retention.md)).
+
+`app/core/worker_memory.py` runs them. The ceiling is a small process of its own (about 14 MB
+resident, 7 MB of it private), which runs `page_cache.py` and ends with the app. As a thread
+of the app it had to wait for the interpreter after each file call: while the app computed, a
+look at a 24 GB database took 18 seconds instead of 0.05, and nothing held the cache. If that
+process does not run, a warning in the app log says so, once, and the app goes on without
+it and tries again, at last once an hour. An app update brings all of it to the app
+itself. PostgreSQL and Chromium get their huge pages turned off by the container
+supervisor, which changes at the next container restart. With agent isolation on, the
+app's account cannot open the database's files, so the supervisor holds the ceiling;
+such an installation never runs a supervisor from an app update, so it needs an
+**updated container image**, not just a restart.
+
+A `[FileCache]` line, at most every 6 hours, says how much was given back. Files
+that agents' own work caches (builds, `node_modules`, test databases) are not
+touched and still count in Docker's figure.
+
 ## Phase-1 baseline (2026-10-29)
 
 These are historical p75 observations, **not thresholds**. Seed shape and phone

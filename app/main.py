@@ -198,7 +198,7 @@ async def lifespan(app: FastAPI):
     from app.core.startup import (
         StartupClock, init_core, init_encryption_and_sessions, init_workspace,
         check_prerequisites, start_services, start_background_tasks,
-        shutdown_services, harden_process_introspection,
+        shutdown_services, harden_process_introspection, disable_huge_pages,
     )
     # One content-free "perf.app_startup" line per start: where boot time goes.
     startup_clock = StartupClock()
@@ -242,6 +242,7 @@ async def lifespan(app: FastAPI):
     # Before any child is spawned: same-uid children must not be able to read
     # this process's /proc environ (its start-up secrets).
     harden_process_introspection()
+    disable_huge_pages()  # inherited by every child as well
     # Also before any child is spawned: every child inherits this run's id, so
     # the next boot can stop what this run leaves behind if it dies (#1711).
     if os.environ.get("TESTING") != "1":
@@ -403,6 +404,9 @@ async def lifespan(app: FastAPI):
     # Shutdown cancels/awaits this with the other owned background tasks.
     from app.core.resume_memory import maintain_heap_memory
     bg_tasks.append(asyncio.create_task(maintain_heap_memory(), name="heap-reclaim"))
+    # Keeps idle database connections and cached files from piling up.
+    from app.core.worker_memory import maintain_worker_memory
+    bg_tasks.append(asyncio.create_task(maintain_worker_memory(), name="worker-memory"))
     # The first turn's tool-server imports, done off the event loop shortly
     # after the start.
     from app.core.query_options import warm_turn_imports_after_start

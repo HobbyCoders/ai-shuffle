@@ -798,7 +798,7 @@ def browse_directories(path: Optional[str] = None) -> BrowseResponse:
 
 @router.post("/api/v1/system/db-maintenance")
 async def run_db_maintenance(token: str = Depends(require_admin)):
-    """Run database maintenance on demand: ANALYZE, log-table cleanup, VACUUM ANALYZE,
+    """Run database maintenance on demand: log-table cleanup, ANALYZE, VACUUM,
     and a table rebuild when enough space would come back (this can take minutes)."""
     import time
     from app.db.async_database import run_maintenance

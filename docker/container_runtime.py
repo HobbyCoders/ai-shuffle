@@ -492,6 +492,33 @@ def harden_process_introspection(settings):
     return True
 
 
+PR_SET_THP_DISABLE = 41
+
+
+def disable_huge_pages():
+    """Keep this process and everything it starts on ordinary 4 KB pages.
+
+    With the host's transparent huge pages set to "always", one byte in use
+    keeps a whole 2 MB page, and the kernel rebuilds such pages out of memory an
+    allocator just gave back. The flag is inherited over fork and exec. Best
+    effort: a kernel or sandbox that refuses it changes nothing else, and only
+    Linux has the setting. The app
+    sets it for itself too (app/core/startup.py), as it can be newer than this
+    supervisor.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl failed")
+    except Exception as error:
+        log(f"could not turn off transparent huge pages ({type(error).__name__})")
+        return False
+    return True
+
+
 def client_env(url):
     # No inherited libpq service/password/options may silently redirect a
     # maintenance command. The normalized DSN is environment, never argv/logs.
@@ -1078,6 +1105,22 @@ class Database:
                 self.private_runtime.cleanup()
             if self.lock is not None:
                 self.lock.close()
+
+
+def hold_file_cache(settings):
+    """With agent isolation on, hold the ceiling on cached database files here.
+
+    Otherwise the app does it (app/core/worker_memory.py); under isolation its
+    account cannot open them and this process's can. A thread of its own: a slow
+    disk must not delay supervision. None when there is nothing to do.
+    """
+    if isolation().ACTIVE is None:
+        return None
+    from app.core import page_cache
+    return page_cache.FileCacheCeiling(
+        page_cache.postgres_folders(settings.effective_data_dir), report=_telemetry_log,
+    ).hold(STOP, lambda error: _telemetry_log(
+        f"cached database files could not be given back this time ({type(error).__name__})"))
 
 
 def image_dir():
@@ -2342,6 +2385,7 @@ def run(settings, action, filename=None):
             raise RuntimeFailure(str(exc)) from exc
         select_chrome(child_env)
         app = start_app(command, cwd, child_env, updates and updates.root)
+        hold_file_cache(settings)
 
         def restart(current):
             nonlocal app
@@ -2420,6 +2464,7 @@ def main(argv=None):
         settings = load_settings()
         # After the drop: setuid() resets the flag to suid_dumpable.
         harden_process_introspection(settings)
+        disable_huge_pages()  # before PostgreSQL, Chromium and the app, which inherit it
         if (args.action or "run") == "run":
             handover(settings)
         return run(settings, args.action or "run", getattr(args, "file", None))

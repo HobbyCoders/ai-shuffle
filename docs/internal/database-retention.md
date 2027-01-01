@@ -49,14 +49,29 @@ Maintenance reports the rewritten row count as `compacted_fluid_usage_snapshots`
 beside `cleaned_fluid_delta_events`. The dropped detail is not recoverable from
 the database afterwards; restore an offline backup if it is ever needed.
 
-Normal maintenance uses plain `VACUUM (SKIP_LOCKED, TRUNCATE FALSE, PARALLEL 0)`;
-non-streaming passes also request `ANALYZE`. The legacy `skip_vacuum=True`
+Normal maintenance uses plain `VACUUM (SKIP_LOCKED, TRUNCATE FALSE, PARALLEL 0)`, one
+table after the other, small ones first; a separate `ANALYZE` runs before it. Only when
+that failed, as it does for all tables when one stays locked, do non-streaming passes also
+request `ANALYZE` here. The legacy `skip_vacuum=True`
 streaming hint now selects the lighter mode instead of disabling reclamation.
 Disabling tail truncation avoids its exclusive table lock. This is never
 `VACUUM FULL`: ordinary reads/writes can continue, busy relation locks are skipped,
 and reclaimed pages are reusable **inside the existing files**. Autovacuum still
 matters, and these options do not promise zero I/O or zero index-lock contention.
 Session SQL budgets and pooled autocommit state are restored on success/failure.
+Both rest between their reads (`vacuum_cost_delay`, `app/db/sql_timeouts.py`), so that
+they do not fill the file cache faster than it is given back. `VACUUM` reads 70-120 MB/s then, and
+changes at most 16 MB/s. They ask the system to start writing what
+they wrote soon, every 256 kB (`backend_flush_after`, where the system can do that), as the cache
+can let go of a page only when it is on the disk; so do retention and packing. Autovacuum runs in
+processes of its own, which take their settings from the database: the app stores this one there at
+start (`ALTER DATABASE ... SET`), and opens its own connections with 0. That is a request:
+some pages are written later all the same. Each table has an hour at most, so one with a lot to clean, as after the
+first packing passes, does not keep the others from their turn. That is a limit and no promise: a
+table that needs longer is stopped there, and the next pass tries again. Meanwhile an index
+build on that table waits for a later pass, and the table rebuild for the end; reads and writes
+go on. When the app stops, no further table is begun; the statement in progress ends when the
+connections are closed.
 When enough of a table is free space, the same maintenance pass then gives it back
 to the disk; see [Giving free space back to the disk](#giving-free-space-back-to-the-disk).
 

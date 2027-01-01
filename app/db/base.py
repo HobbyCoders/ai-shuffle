@@ -173,8 +173,20 @@ def _close_connections(connections):
         done.wait(max(0, deadline - time.monotonic()))
 
 
+# Every PostgreSQL backend keeps its own copy of the catalog and of the plans it
+# ran: 40-100 MB each on a large database, for as long as the connection is open.
+# The pool hands out the most recently returned connection first, so after a burst
+# the ones at the bottom sit unused. Those are closed; IDLE_KEEP stay for the next
+# request and a small burst. Every platform: the memory is the same everywhere.
+_IDLE_CLOSE_SECONDS = 180.0
+_IDLE_KEEP = 6
+# The busiest connections never sit idle. One this old is replaced between uses.
+_CONNECTION_MAX_AGE_SECONDS = 4 * 3600.0
+
+
 class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
-    """Open the startup minimum, then retain healthy connections up to maxconn."""
+    """Open the startup minimum, then retain healthy connections up to maxconn
+    until :meth:`close_idle` finds them unused."""
 
     def __init__(
         self, minconn: int, maxconn: int, *args: Any, reserved: int = 0,
@@ -223,6 +235,7 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         # decide whether the socket is old enough to be worth probing; see
         # _get_pg_connection. Entries are dropped when a connection is discarded.
         self._last_returned = {}
+        self._opened_at = {}
         super().__init__(minconn, maxconn, *args, **kwargs)
         self.startup_minconn = self.minconn
         # psycopg2 also uses minconn as its idle-retention limit in _putconn.
@@ -510,7 +523,7 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
             raise
         with self._pressure_lock:
             self._physical.add(id(conn))
-            self._last_returned[id(conn)] = time.monotonic()
+            self._last_returned[id(conn)] = self._opened_at[id(conn)] = time.monotonic()
             self._pressure["connections_opened"] += 1
             backend_pid = getattr(getattr(conn, "info", None), "backend_pid", None)
             self._backends[id(conn)] = (backend_pid, tag) if isinstance(backend_pid, int) else None
@@ -556,6 +569,31 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
             return 0.0
         return max(0.0, time.monotonic() - since)
 
+    def close_idle(self) -> int:
+        """Close connections nobody used lately; returns how many.
+
+        Only connections waiting in the pool: a checked-out one is never touched,
+        and capacity, reserved and background shares do not change. They leave the
+        pool under the driver's lock and are closed outside it, like any discard.
+        """
+        with self._lock:
+            if self.closed or self._closing:
+                return 0
+            now, spare = time.monotonic(), len(self._pool) + len(self._used) - _IDLE_KEEP
+            with self._pressure_lock:
+                unused = [conn for conn in self._pool
+                          if now - self._last_returned.get(id(conn), now) >= _IDLE_CLOSE_SECONDS]
+                old = [conn for conn in self._pool
+                       if now - self._opened_at.get(id(conn), now) >= _CONNECTION_MAX_AGE_SECONDS]
+            # One old connection per call, so replacements never come in a row.
+            retired = unused[:max(0, spare)] or old[:1]
+            for conn in retired:
+                self._pool.remove(conn)
+                self._returned(conn, True)
+        for conn in retired:
+            _connection_cleanup(conn.close, "close")
+        return len(retired)
+
     def stale_detected(self) -> None:
         """Count a connection that failed its checkout health check."""
         with self._pressure_lock:
@@ -575,6 +613,7 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
                 self._duration("hold", time.monotonic() - started)
             if discarded:
                 self._last_returned.pop(id(conn), None)
+                self._opened_at.pop(id(conn), None)
                 self._backends.pop(id(conn), None)
                 if id(conn) in self._physical:
                     self._physical.remove(id(conn))
@@ -693,12 +732,16 @@ def init_pool(min_conn: int = 2, max_conn: int = 10) -> None:
         logger.warning("PostgreSQL pool already initialized, closing old pool")
         _pg_pool.closeall()
 
+    connection = settings.get_database_connection()
     _pg_pool = _RetainingThreadedConnectionPool(
         min_conn,
         max_conn,
         reserved=2,
         background=settings.db_pool_background,
-        **settings.get_database_connection(),
+        # Compiling a query loads LLVM: 16 MB that stay in the backend for as long as
+        # the connection lives. It gains a fifth at best, on a scan of 2 million rows.
+        # Every platform, as a desktop worker's PostgreSQL has it on as well.
+        **{**connection, "options": f"{connection.get('options') or ''} -c jit=off".strip()},
     )
     logger.info(
         f"PostgreSQL connection pool initialized (min={min_conn}, max={max_conn})"
@@ -1072,10 +1115,17 @@ def _close_connection(conn) -> None:
                     pool._notify_available()
 
 
+def close_idle_connections() -> int:
+    """Give back the memory of connections nobody used lately; see close_idle."""
+    pool = _pg_pool
+    return pool.close_idle() if isinstance(pool, _RetainingThreadedConnectionPool) else 0
+
+
 def pressure_stats() -> Optional[Dict[str, Any]]:
     """Per-pool aggregate counters and monotonic seconds; no connection labels.
 
-    Discards include shutdown and broken connections removed from service.
+    Discards include shutdown, broken connections and idle ones closed to give
+    their memory back (``close_idle``).
     ``connections_stale`` counts the subset that failed their checkout health
     check — a rising count means the server is dropping idle connections
     (restart, failover, an idle NAT timeout shorter than the keepalive).
