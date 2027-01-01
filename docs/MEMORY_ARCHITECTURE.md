@@ -330,12 +330,19 @@ synthesis-log row records the model, billing and prompt limit used.
 - `<rule applies_to quote>` saves a behaviour rule through the existing
   `_apply_rules` path. A rule still needs a quote found in the user's turns,
   as `behavior.py` requires.
+  It counts in the chat's project (`Synthesizer._rule_scope`). It is global
+  only when `everywhere="…"` copies words of the user's that say so, when the
+  chat has no project, or when it rewrites or replaces a global rule. Learned
+  rules of other projects are listed apart (`_elsewhere_lines`): a tag with
+  such an id, or a rule in the same words, makes that rule global as it
+  stands. Nothing else can be done to it from there, and a rule the owner kept
+  in another project is neither listed nor moved.
 - `<fact kind="owner_preference" quote="…">` whose quote is found in the
   user's turns becomes a behaviour rule ("When <its when-line>: <text>")
   through the same `_apply_rules` checks (quote, permission, injection), so
-  it shows under Learned behaviour and is revertible there. It keeps its
-  scope: `scope="project"` makes a rule for the chat's project only, never a
-  global one. One those checks refuse is saved as a fact instead.
+  it shows under Learned behaviour and is revertible there. It counts where
+  a rule would, whatever its `scope` says. One those checks refuse is saved as
+  a fact in that same scope instead.
 - Any other `<fact kind="owner_preference|owner_fact|project">` is saved as
   an agent-saved durable fact (`provenance="session"`, quoted or not) by an
   automatic save: it may repeat a value the store holds but never replaces

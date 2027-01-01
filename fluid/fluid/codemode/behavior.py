@@ -9,6 +9,9 @@ to every replica like any memory, keyed ``behavior.<family>.<digest>``:
 * ``family`` is ``all`` or the model family whose behaviour the rule fixes
   (:data:`FAMILIES`). A session renders the ``all`` rules plus its own
   family's, in full, as the ``# Learned behaviour`` section.
+* its scope is the project it was learned in, or ``global`` when the owner's
+  own words say so or a second project teaches it too
+  (``Synthesizer._rule_scope``).
 * the learner writes rules at the agent tier (they retire to the archive
   after ``facts.AGENT_TTL`` without a delivery, Recall or re-learning); a
   rule the owner edits becomes
