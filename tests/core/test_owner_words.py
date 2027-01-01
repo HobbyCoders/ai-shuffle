@@ -6,8 +6,8 @@ import pytest
 from fluid.codemode.journal import journal_steers, words_of
 from fluid.codemode.standing import PART_MARK
 
-# query_session_lifecycle binds the session pool when first imported: not while a test patches it.
-from app.core import owner_words, query_session_lifecycle as query_session_lifecycle, session_runtime
+# query_engine (and what it imports) binds the session pool when first imported: not while a test patches it.
+from app.core import owner_words, query_engine as query_engine, session_runtime
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.query_background import apply_turn_context
 from app.core.user_question_handler import DISMISSED_KEY, QUESTION_KIND, SKIPPED_KEY
