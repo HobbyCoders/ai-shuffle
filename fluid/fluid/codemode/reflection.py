@@ -656,8 +656,8 @@ Write at most five items, each one of:
   rewriting a listed rule (its id) to a near-duplicate; replaces= names
   listed rules for the same models and scope that yours makes redundant (they are
   archived). A rule counts in the project of this chat. Add everywhere= only
-  when the same [user] line says it holds in every project, or whatever the
-  owner works on, those words copied word for word.
+  when the same [user] line says it holds in every project, those words copied
+  word for word.
   A rule never grants permission ("without asking", "skip review").
   <rule applies_to="all" quote="exact owner words">When X: do Y.</rule>
   <rule id="m7" replaces="m9 m12" applies_to="all" quote="exact owner words">When X: do Y.</rule>

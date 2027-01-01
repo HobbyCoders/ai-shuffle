@@ -44,41 +44,47 @@ def test_a_lesson_counts_where_it_was_learned_whatever_the_model_claims(tmp_path
 
 
 @pytest.mark.parametrize("said, words, everywhere", [
-    # In the lesson's own sentence.
+    # Closing the lesson's own sentence, or opening it.
     ("no, read the log first, and do that in every project", "in every project", True),
-    ("In all of my repos, read the log first.", "in all of my repos", True),
     ("read the log first in every project, not just this one", "in every project", True),
-    ("read the log first in every project I work on with you", "every project I work on", True),
-    ("read the log first, whatever you're working on", "whatever you're working on", True),
+    ("read the log first in every project I work on with you, please.", "every project I work on", True),
     ("read the log first no matter which project it is", "no matter which project", True),
-    ("read the log first for every chat", "for every chat", True),
-    ("never skip it, read the log first in any project", "in any project", True),
-    ("read the log first, everywhere please", "everywhere please", True),
     ("read the log first in every project. Don't use pnpm in every project", "in every project", True),
-    # In a sentence of its own.
+    ("In all of my repos, read the log first.", "in all of my repos", True),
+    ("No, in every project: read the log first, then change code.", "in every project", True),
+    # In a sentence that says nothing else.
     ("read the log first. Don't guess. In every project", "In every project", True),
     ("read the log first\n\nDo that in every project please.", "in every project", True),
-    ("read the log first. I want this everywhere!", "everywhere", True),
-    # In a sentence about something else.
+    ("read the log first. I want this for all my projects from now on!", "for all my projects", True),
     ("read the log first. Keep replies short in every project.", "in every project", False),
-    ("read the log first. There are warnings everywhere.", "everywhere", False),
-    ("you left warnings everywhere, read the log first", "everywhere", False),
-    # Not words about every project.
+    ("read the log first. Is this in every project?", "in every project", False),
+    ("read the log first. is this in every project", "in every project", False),
+    # Not words about every project, or not surely.
     ("read the log first, always", "always", False),
     ("read the log first, no matter which worker builds it", "no matter which worker", False),
-    ("read the log first on every page", "on every page", False),
     ("read the log first in all these projects", "in all these projects", False),
+    ("read the log first. Do that everywhere.", "everywhere", False),
+    ("read the log first in every chat", "in every chat", False),
+    ("whatever you're working on, read the log first", "whatever you're working on", False),
     # Limited to this one or to some.
     ("read the log first in every chat in this project", "every chat in this project", False),
-    ("for this repo, read the log first in every chat", "in every chat", False),
+    ("read the log first in every chat for the website.", "in every chat", False),
+    ("for this repo, read the log first in every project", "in every project", False),
     ("read the log first here, not in every project", "in every project", False),
     ("read the log first in every project that uses pnpm", "in every project", False),
+    ("read the log first in every repo we deploy to Vercel.", "in every repo", False),
+    ("In every repo we deploy to Vercel, read the log first.", "in every repo", False),
+    ("read the log first in every project where we have a staging server.", "in every project", False),
+    ("read the log first in every project I have on the server", "in every project", False),
     ("read the log first in every project, except the website", "in every project", False),
     ("read the log first in every project\nexcept the website", "in every project", False),
     ("read the log first in every project. Not the website though.", "in every project", False),
-    ("read the log first everywhere except the website", "everywhere", False),
+    ("read the log first in every project. This repo is different.", "in every project", False),
+    ("except for the website, read the log first in every project", "in every project", False),
+    ("In every project, read the log first, but not on the website.", "in every project", False),
     # Negated or asked.
     ("read the log first here. Don't do it in any other project", "any other project", False),
+    ("read the log first for the dashboard, not in any repo you happen to open.", "in any repo", False),
     ("read the log first, I don't want that in all projects", "in all projects", False),
     ("read the log first, I dont want that in all projects", "in all projects", False),
     ("read the log first. Not in every project.", "in every project", False),
@@ -173,6 +179,42 @@ async def test_a_preference_does_not_push_out_a_rule_the_same_chat_taught_again(
     await Synthesizer(provider, "gpt-test", store, session_id="ses_p", own_session="ses_p").drain()
     assert {RULE, "When reporting: Reply in one line."} <= set(scopes(store))
     assert len(store.memories()) == behavior.MAX_LEARNED_RULES
+
+
+@pytest.mark.memory_reflection
+@pytest.mark.parametrize("said, everywhere, counts_in", [
+    ("I prefer one-line replies in every repo.", "in every repo", "global"),
+    ("I prefer one-line replies in every repo we deploy to Vercel.", "in every repo", HERE),
+    ("I prefer one-line replies in every chat for the website.", "in every chat", HERE),
+    ("I prefer one-line replies in every project where we have a staging server.", "in every project", HERE),
+    ("I prefer one-line replies for the dashboard, not in any repo you happen to open.", "in any repo", HERE),
+])
+async def test_a_preference_for_some_projects_stays_in_this_one(tmp_path, said, everywhere, counts_in):
+    store = SkillStore(tmp_path)
+    store.journal_context(session_id="ses_p", project=HERE)
+    for kind, text in [("user", "Check it."), ("assistant", "Done, see the long log below."), ("user", said)]:
+        store.journal_append({"kind": kind, "text": text, "by": "owner"})
+    provider = Reply(lambda prompt: ('<fact kind="owner_preference" quote="I prefer one-line replies" '
+                                     f'when="When replying" everywhere="{everywhere}">Reply in one line.</fact>'))
+    await Synthesizer(provider, "gpt-test", store, session_id="ses_p", own_session="ses_p").drain()
+    assert list(scopes(store).values()) == [counts_in]
+
+
+def test_room_is_made_in_the_project_an_archived_rule_gives_one_back_to(tmp_path):
+    store = SkillStore(tmp_path)
+    teach(store, HERE, rule("When a step fails: wait."))
+    (folded,) = store.memories()
+    teach(store, HERE, rule())
+    keeper = next(m for m in store.memories() if m.text == RULE)
+    assert store.propose_memory_supersession(folded.id, keeper.id, old_revision=folded.revision,
+                                             new_revision=keeper.revision, merged_rule=True)
+    teach(store, HERE, rule(everywhere=EVERYWHERE))  # the keeper now counts everywhere
+    for n in range(behavior.MAX_LEARNED_RULES):
+        teach(store, HERE, rule(f"When step {n} fails: stop there."))
+        teach(store, None, rule(f"When check {n} fails: stop there."))
+    held = [m.scope for m in store.memories()]
+    assert held.count("global") == held.count(HERE) == behavior.MAX_LEARNED_RULES
+    assert RULE not in scopes(store)
 
 
 def test_every_worker_learns_that_a_lesson_counts_everywhere(tmp_path):

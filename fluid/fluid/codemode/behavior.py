@@ -198,36 +198,34 @@ def quote_families(quote: Any, entries: Iterable[dict], *, default: str = "other
     return found
 
 
-# "In every project", "for all of my repos", "no matter which project": the words
-# that widen a lesson. "Any other project" and "all these repos" are not among them.
-_EVERYWHERE = re.compile(
-    r"\b(?:in|for|on|across|to) (?:every|all|any|each)(?: (?:single|one|of|my|our|the)){0,3}"
-    r" (?:projects?|repos?|repositor(?:y|ies)|chats?|sessions?)\b"
-    r"|\b(?:whatever|whichever|no matter (?:what|which)) (?:projects?|repos?|(?:you|we|i)(?: are| am|['’]re|['’]m)? work(?:ing)? on)\b"
-    r"|\beverywhere\b")
-# What limits them: a "not" before ("never ... in any project" does mean all of
-# them), this project named in the same sentence, a word that picks some of
-# them right after, or an exception, also one that opens the next sentence.
+# The words that widen a lesson, each a whole phrase: "in every project", "for
+# all of my repos I work on", "no matter which project it is". Not "everywhere"
+# (often all over this app), "every chat" (often this project's) or "any
+# project" (mostly said with a "not").
+_EVERY_PROJECT = re.compile(
+    r"\b(?:(?:in|for|on|across|to) (?:every|all|each)(?: (?:single|one|of|my|our|the)){0,3} (?:projects?|repos?|repositor(?:y|ies))"
+    r"(?: (?:that )?(?:i|we|you) (?:work on|have|own)(?: with you)?)?"
+    r"|no matter (?:what|which) (?:project|repo)(?: it is)?)\b")
+_CLOSING = re.compile(r"(?:,? (?:please|too|as well|always|thanks|from now on|going forward))*[\s.!)\"']*$")
+_NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: (?:one|project|repo))?)\b")
+# What takes the words back in the same sentence or at the start of the next.
 _NOT = re.compile(r"\b(?:not|never|stop|without|instead of|rather than)\b|n['’]t\b"
                   r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
-_THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase|chat|session)\b")
-_NOT_JUST_THIS = re.compile(r"\bnot (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: \w+)?)")
-_SOME = re.compile(r" (?:in|on|of|from|under|within|about|like|with|without|that|which|whose|where|when|while|if"
-                   r"|using|called|named|tagged|marked|until)\b(?! (?:i|we|you) (?:work|have|own)\b)")
-_EXCEPT = re.compile(r"\b(?:except|excluding|unless|apart from|aside from|other than|besides|but not|only)\b")
-_EXCEPT_NEXT = re.compile(r"\W*(?:(?:and|but|though|well) )*(?:not|except|excluding|unless|apart|aside|other than|besides|but|only|just)\b")
-# A sentence of these and the scope alone speaks of the lesson before it:
-# "Do that in every project, please."
-_BARE = frozenset("a also always and apply applies as do from goes i is it mean now ok please rule same so that this "
-                  "too use want we well with work yes you".split())
+_THIS_ONE = re.compile(r"\bhere\b|\bthis (?:one|project|repo|repository|app|site|codebase)\b")
+_EXCEPT = re.compile(r"\b(?:except|excluding|unless|apart from|aside from|other than|besides|but|only)\b")
+_EXCEPT_NEXT = re.compile(r"\W*(?:(?:and|though|well) )*(?:not|except|excluding|unless|apart|aside|other than|besides|but|only|just)\b")
+# With nothing but these before the scope, a sentence says no more than that:
+# "Do that in every project."
+_BARE = frozenset("a also always and applies apply as do from goes i it mean no now ok please rule same so that this "
+                  "use want yes".split())
 
 
 def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
     """Whether the user wrote ``words`` in the message ``quote`` is from, and
-    they say the quoted lesson counts in every project: in its own sentence, or
-    in one that says nothing else. Words that may mean less do not count: the
-    lesson then stays in its project, which costs the user saying it once more
-    at most, while a wrong yes changes every project."""
+    they say the quoted lesson counts in every project. Only the plain ways to
+    say it do (:func:`_widens`): any other wording keeps the lesson in its
+    project, which costs the user saying it once more, while a wrong yes
+    changes every project."""
     from fluid.codemode.journal import strip_reminders
 
     said, lesson = _normal(words), _normal(quote)
@@ -235,25 +233,28 @@ def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
         if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
         text = re.split(r"(?<=[.;!?])\s+|\n+", strip_reminders(str(entry.get("text", ""))))
-        sentences = [s for s in map(_normal, text) if s]
-        spots = [(i, m) for i, s in enumerate(sentences) for m in _EVERYWHERE.finditer(s)
-                 if any(at.start() < m.end() and m.start() < at.end() for at in re.finditer(re.escape(said), s))]
+        sentences = [_NOT_JUST_THIS.sub("", s) for s in map(_normal, text) if s]
+        spots = [(i, m) for i, s in enumerate(sentences) for m in _EVERY_PROJECT.finditer(s)
+                 if said in s and s.find(said) < m.end() and m.start() < s.find(said) + len(said)]
         own = [(i, m) for i, m in spots if lesson in sentences[i] or sentences[i] in lesson]
-        if (own or spots) and all(_widens(sentences, i, m, alone=not own) for i, m in own or spots):
+        if (own or spots) and all(_widens(sentences, i, m, own=bool(own)) for i, m in own or spots):
             return True
     return False
 
 
-def _widens(sentences: list[str], i: int, scope: re.Match, *, alone: bool) -> bool:
-    sentence = sentences[i]
-    before, after = sentence[:scope.start()], _NOT_JUST_THIS.sub("", sentence[scope.end():])
-    if (sentence.endswith("?") or _THIS_ONE.search(before + after) or _SOME.match(after) or _EXCEPT.search(after)
-            or re.match(r"\W+not\b", after) or (_NOT.search(before) and " any " not in scope[0])
-            or (i + 1 < len(sentences) and _EXCEPT_NEXT.match(_NOT_JUST_THIS.sub("", sentences[i + 1])))):
+def _widens(sentences: list[str], i: int, scope: re.Match, *, own: bool) -> bool:
+    """Whether ``scope`` opens the lesson's own sentence ("In every project,
+    read the log first"), closes it ("read the log first in every project"),
+    or is all another sentence says ("Do that in every project")."""
+    sentence, following = sentences[i], "".join(sentences[i + 1:i + 2])
+    before, after = sentence[:scope.start()], sentence[scope.end():]
+    if (_THIS_ONE.search(f"{before}{after} {following}") or _EXCEPT.search(before + after)
+            or _EXCEPT_NEXT.match(following)):
         return False
-    if scope[0] == "everywhere":  # "there are warnings everywhere, read the log"
-        before, after, alone = before.rpartition(",")[2], after.partition(",")[0], True
-    return not alone or set(re.findall(r"\w+", f"{before} {after}")) <= _BARE
+    bare = set(re.findall(r"\w+", before)) <= _BARE
+    if _CLOSING.match(after):
+        return bare or (own and not _NOT.search(before))
+    return own and bare and bool(re.match(r"[,:] ", after)) and not sentence.endswith("?")
 
 
 # ── frustration ─────────────────────────────────────────────────────────
