@@ -1944,6 +1944,12 @@ class SkillStore:
         keeps an explicit delete's barrier without the purge (deleting a
         behaviour rule is not a request to forget the chats behind it).
         """
+        from fluid.codemode import standing
+
+        if standing.is_key(memory_id):
+            # A standing permission: only the owner ends it, and only their own
+            # words bring it back. The chats behind it are not purged.
+            return explicit and standing.end(self._facts, memory_id, time.time())
         deleted = self._facts.forget(memory_id, explicit=explicit, expected_revision=expected_revision,
                                      purge=purge_evidence)
         if deleted and explicit and purge_evidence:
@@ -2062,7 +2068,6 @@ class SkillStore:
                        model: str | None) -> tuple[str, dict, float]:
         """:meth:`render_memory_section` uncached: the section, its plan, and
         when a fact's expiry next changes it."""
-        from fluid.codemode import standing
         from fluid.codemode.behavior import is_rule_key, render_section
         from fluid.codemode.facts import ARCHIVE_RETENTION, visible_on
         # One read for live and archived facts, so the counts agree. No lock
@@ -2082,9 +2087,8 @@ class SkillStore:
         # session's model family, never as memory index lines.
         rules = render_section([e for e in entries if is_rule_key(e.key)],
                                project=project, model=model)
-        allowed = standing.render_section(entries, project)
-        entries = [e for e in entries if not is_rule_key(e.key) and not standing.is_grant(e)]
-        rules_suffix = "".join(f"\n\n{section}" for section in (rules, allowed) if section)
+        entries = [e for e in entries if not is_rule_key(e.key)]
+        rules_suffix = f"\n\n{rules}" if rules else ""
         if not entries and not archived:
             return EMPTY_MEMORY_SECTION + rules_suffix, {}, valid_until
         plan = self.memory_snapshot_plan(project, checkout=checkout, entries=entries, archived=archived,

@@ -37,7 +37,6 @@ from typing import Any, NamedTuple
 
 from fluid.codemode import reflection
 from fluid.codemode.behavior import is_rule_key
-from fluid.codemode.standing import is_grant
 from fluid.codemode.facts import MAX_INFERENCE_CALLS_PER_DAY
 from fluid.codemode.skills import (
     JOURNAL_MAX_BYTES,
@@ -2213,7 +2212,7 @@ class Synthesizer:
         # A settled conflict stays out too: this pass can archive what it lists.
         everything = [m for m in self._store.memories()
                       if not (m.conflicted or m.conflict_settled) and not is_rule_key(m.key)
-                      and not is_grant(m) and not _historical_answer(m)]
+                      and not _historical_answer(m)]
         # Grouped by scope and key/topic so a fact sits beside the facts that
         # could supersede it, and read from a rotating offset so a store too
         # large for one pass is reviewed in full over successive passes
@@ -2387,7 +2386,7 @@ class Synthesizer:
         memories = [
             m for m in self._store.memories()
             if (m.scope == "global" or (project is not None and m.scope == project))
-            and not is_rule_key(m.key) and not is_grant(m) and not _historical_answer(m)
+            and not is_rule_key(m.key) and not _historical_answer(m)
         ]
         if not memories:
             lines.append("(empty)")

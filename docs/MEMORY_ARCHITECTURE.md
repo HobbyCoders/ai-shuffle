@@ -355,10 +355,17 @@ ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word
 for word; a reflection only points at it (`<permission quote="..."/>`), and a
-later message of the owner ends it (`ends="m12"`). The key is a digest of text
-and scope, so a record changed by an agent, an older worker or a bad merge no
-longer counts. They render in their own prompt section. Permission prompts,
-the Vault and the other host gates do not read them; `model_override` does.
+later message of the owner (`ends="grant.1a2b"`) or Forget ends it. They are
+not facts: they live in the store's `grants` field (`FactStore.grants`), which
+Remember, deduplication, supersession and trimming do not reach. A record keeps
+when it was last said and last ended, and stands while it was said later, so
+workers agree whatever order copies arrive in; they travel in the barrier
+record, which older workers read without them. A chat is reflected when the
+owner gives lasting leave, and, while any permission stands in its project, when
+the owner's words may change one. They reach a chat as a note of their own,
+never as part of `# Memory`. Permission prompts, the Vault and the other host
+gates do not read them; `model_override` does, by the sentence that gives
+lasting leave.
 
 Skills and consolidation do not run in reflection mode.
 

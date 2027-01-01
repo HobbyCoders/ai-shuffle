@@ -339,21 +339,56 @@ def test_the_roster_lists_routing_memories_under_the_subagent_default(world):
     assert mo.ROUTING_HEADER not in _contract(session_id=None)
 
 
-def test_the_owners_own_standing_message_routes_only_as_it_was_kept(world):
+def _allow(text):
     import time
 
     from fluid.codemode import standing
 
-    store, errors = store_for_owner("local"), []
-    said = {"kind": "user", "by": "owner", "text": "From now on use Opus for every review.", "ts": time.time()}
-    assert standing.apply_output(store, '<permission quote="use Opus for every review"/>', [said], None, errors), errors
-    [held] = standing.live(store.memories(), None)
-    assert mo.remembered_by_owner("parent", "opus").id == held.id
+    facts, errors = store_for_owner("local")._facts, []
+    said = {"kind": "user", "by": "owner", "text": text, "ts": time.time()}
+    [change] = standing.apply_output(facts, f'<permission quote="{" ".join(text.split()[:5])}"/>', [said], None, errors)
+    return facts, change.removeprefix("permission:")
+
+
+def test_the_owners_own_standing_message_routes_until_it_is_taken_back(world):
+    from fluid.codemode import standing
+
+    facts, key = _allow("From now on use Opus for reviews, in every project.")
+    assert mo.remembered_by_owner("parent", "opus").id == key
     assert mo.remembered_by_owner("parent", "haiku") is None
-    # Changed by something that does not know these records: no authority.
-    store.save_memory("Use Haiku for every review.", memory_id=held.id, protected=True,
-                      expected_revision=held.revision)
+    assert f"[{key}]" in mo.routing_block("parent")
+    standing.end(facts, key, 4e9)
+    assert mo.remembered_by_owner("parent", "opus") is None
+
+
+@pytest.mark.parametrize("text, routed", [
+    ("From now on use Opus for reviews in every project. The report was long.", True),
+    # The one-time model is not lasting, and then neither is clear.
+    ("From now on use Opus for reviews in every project. Start with Haiku.", False),
+])
+def test_only_the_lasting_sentence_of_it_routes(world, text, routed):
+    _allow(text)
+    assert (mo.remembered_by_owner("parent", "opus") is not None) is routed
     assert mo.remembered_by_owner("parent", "haiku") is None
+
+
+def test_a_chat_without_a_project_routes_by_the_folder_it_runs_in(world, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fluid.codemode.skills import project_key_for
+
+    monkeypatch.setattr(mo, "_live_cwd", lambda session_id: str(tmp_path))
+    store = store_for_owner("local")
+    store.save_memory("Use Opus for reviews.", protected=True, provenance="user", when="When reviewing",
+                      scope=project_key_for(tmp_path))
+    from app.db import database
+    row = dict(database.get_session("parent"), project_v2_id=None, project_id=None, worktree_path=None)
+    monkeypatch.setattr(database, "get_session", lambda session_id: row)
+    assert mo.remembered_by_owner("parent", "opus") is not None
+    monkeypatch.undo()
+    state = SimpleNamespace(adapter=SimpleNamespace(_options=SimpleNamespace(cwd=tmp_path)))
+    monkeypatch.setattr("app.core.session_pool.get_session_pool", lambda: SimpleNamespace(peek=lambda sid: state))
+    assert mo._live_cwd("parent") == str(tmp_path)
 
 
 # Shared, explicit expected outcomes: which models each wording authorizes.

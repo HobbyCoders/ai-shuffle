@@ -164,8 +164,8 @@ def _user_text(entry: dict) -> str:
 
 def actionable_user_entry(entry: Any, *, replied: bool = False) -> str | None:
     """Why :func:`gate` would act on this user line, or None: ``frustration``
-    (a turn stamped as frustrated), ``remember`` (a request to remember) or,
-    only when ``replied`` (an assistant reply of the same chat comes before
+    (a turn stamped as frustrated), ``remember`` (a request to remember),
+    ``permission`` (lasting leave to act) or, only when ``replied`` (an assistant reply of the same chat comes before
     it, as the gate requires) or sent while the agent worked, ``correction``.
     The journal's backlog reap drops these lines last
     (``skills.journal_drop_tier``)."""
@@ -177,6 +177,8 @@ def actionable_user_entry(entry: Any, *, replied: bool = False) -> str | None:
         return "remember"
     if (replied or entry.get("mid_turn")) and reads_as_correction(entry):
         return "correction"
+    if owner_wrote(entry) and standing.leave(entry.get("text")):
+        return "permission"
     return None
 
 
@@ -187,7 +189,7 @@ def reads_as_correction(entry: Any) -> bool:
             and bool(_CORRECTION_RE.search(_user_text(entry))))
 
 
-def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
+def gate(entries: Iterable[dict], *, continued: bool = False, allowed: Iterable[dict] = ()) -> list[str]:
     """Why a session is worth one reflection call, or ``[]`` when it is not.
 
     ``frustration``: a user turn the journal stamped as frustrated
@@ -197,7 +199,8 @@ def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
     touch the tests" is not a correction. Text the owner did not write
     (journal.PROMPT_KIND: an agent's brief, a finished task) never counts.
     ``remember``: the user asked for something to be remembered.
-    ``permission``: the user gave lasting leave to act (standing.is_standing).
+    ``permission``: the user gave lasting leave to act, or may have changed
+    one of the standing permissions in ``allowed`` (standing.worth_reading).
     ``friction``: the same harness friction (signal and tool) twice or more,
     or a failure streak. No model is called to decide. ``continued``: the
     entries continue a session reflected before (its last reply came first)."""
@@ -217,7 +220,8 @@ def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
                 signals.append("correction")
             if _REMEMBER_RE.search(text) and "remember" not in signals:
                 signals.append("remember")
-            if "permission" not in signals and standing.is_standing(entry.get("text")):
+            if ("permission" not in signals and owner_wrote(entry)
+                    and standing.worth_reading(entry.get("text"), allowed)):
                 signals.append("permission")
         elif kind == "friction":
             signal = str(entry.get("signal") or "")
@@ -657,7 +661,7 @@ Write at most five items, each one of:
   <permission quote="exact owner words"/>
   When the owner later says otherwise, in any words, end the listed one (after
   that, keep the new message too if it gives leave of its own):
-  <permission ends="m12" quote="exact owner words"/>
+  <permission ends="grant.1a2b" quote="exact owner words"/>
   If in doubt whether it is lasting, leave it out; if in doubt whether it
   still holds, end it. Do not also write it as a rule or fact.
 - NO_CHANGES when nothing is worth keeping.
@@ -701,7 +705,7 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     head = [f"## Why this chat was picked: {', '.join(signals)}"]
     head += synth._memory_lines()
     head += synth._rule_lines()
-    head += standing.learner_lines(synth._store, synth._project)
+    head += standing.learner_lines(synth._store._facts, synth._project)
     head += _brief_lines(entries)
     entries = [e for e in entries if e.get("kind") != PROMPT_KIND]
     head_text = "\n".join(head)
@@ -1026,6 +1030,7 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         SynthesisIncomplete,
         SynthesisProviderError,
     )
+    from fluid.codemode.facts import MemoryStorageError
 
     state = ReflectionState(store.root)
     forgotten_before = store._facts.snapshot().get("forgotten_before", 0)
@@ -1037,7 +1042,9 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         return []
     turns = sum(1 for e in entries if e.get("kind") == "user")
     base = {"session": session, "turns": turns}
-    signals = gate(entries, continued=through > 0)
+    projects = Counter(e.get("project") for e in entries if e.get("project"))
+    project = projects.most_common(1)[0][0] if projects else synth._project
+    signals = gate(entries, continued=through > 0, allowed=standing.live(store._facts, project))
     if not signals:
         await _mark(synth, state, session, entries)
         synth.last_pass_skipped = True
@@ -1053,10 +1060,8 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         synth._log_pass("reflection", [], ran=False, counts_toward_yield=False,
                         extra={**base, "outcome": "skipped", "reason": "backoff", "signals": signals})
         return []
-    projects = Counter(e.get("project") for e in entries if e.get("project"))
     original_project = synth._project
-    if projects:
-        synth._project = projects.most_common(1)[0][0]
+    synth._project = project
     try:
         prompt = build_input(synth, entries, signals, synth._prompt_limit)
         try:
@@ -1079,8 +1084,8 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
         changed, counts = await apply_output(synth, text, entries, session, inbox, errors)
         try:
             granted = await asyncio.to_thread(
-                standing.apply_output, store, text, entries, synth._project, errors)
-        except (OSError, TimeoutError) as exc:  # the store, not the words: read again next close
+                standing.apply_output, store._facts, text, entries, synth._project, errors)
+        except (OSError, MemoryStorageError) as exc:  # the store, not the words: read again next close
             errors.append(f"permission: not saved ({exc})")
             counts["unsaved"] = counts.get("unsaved", 0) + 1
         else:

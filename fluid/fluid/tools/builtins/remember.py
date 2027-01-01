@@ -53,16 +53,6 @@ SPEC = ToolSpec(
 )
 
 
-def _touches_permission(store: Any, input: dict[str, Any]) -> bool:
-    from fluid.codemode.facts import global_id
-    from fluid.codemode.standing import is_key
-
-    if is_key(input.get("key")):
-        return True
-    ids = {i for i in [input.get("memory_id"), *(input.get("replaces") or [])] if isinstance(i, str)}
-    return bool(ids) and any(is_key(m.key) and ids & {m.id, global_id(vars(m))} for m in store.memories())
-
-
 async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     store = ctx.extra.get("memory_store")
     if store is None:
@@ -89,9 +79,6 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         return ToolOutcome(text="Not saved: a behavior.* key is a learned behaviour rule and "
                                 "needs user_requested=true (the owner asked for it).",
                            is_error=True)
-    if await asyncio.to_thread(_touches_permission, store, input):
-        return ToolOutcome(text="Not saved: a standing permission is the owner's own message, kept word for "
-                                "word by the app. Nothing an agent writes can add or change one.", is_error=True)
     always = input.get("always")
     if always is not None and type(always) is not bool:
         return ToolOutcome(text="always must be true or false", is_error=True)

@@ -143,6 +143,7 @@ def _list():
     doc = store._facts.snapshot(read_only=True)
     rows = [(entry, status) for bucket, status in (("entries", "active"), ("archived", "archived"))
             for entry in doc[bucket] if _is_memory(entry, doc["store_id"])]
+    rows += [(entry, "active") for entry in _permissions(store)]
     names = _project_names([entry for entry, _ in rows])
     items = [_item(entry, status, names) for entry, status in rows]
     items.sort(key=lambda item: item["updated_at"] or 0, reverse=True)
@@ -150,7 +151,19 @@ def _list():
                                        "summary_chars": facts.MAX_SUMMARY_CHARS}}
 
 
+def _permissions(store):
+    """The owner's own standing messages (fluid.codemode.standing): listed with
+    the memories, deleted like them, never edited."""
+    return [standing.as_entry({"id": key, **grant}) for key, grant in store._facts.grants().items()
+            if grant.get("text")]
+
+
 def _find(store, memory_id):
+    if standing.is_key(memory_id):
+        found = next((e for e in _permissions(store) if e["id"] == memory_id), None)
+        if found is None:
+            raise HTTPException(404, _NOT_FOUND)
+        return found
     doc = store._facts.snapshot(read_only=True)
     for entry in doc["entries"] + doc["archived"]:
         if entry["id"] == memory_id and _is_memory(entry, doc["store_id"]):
@@ -165,7 +178,7 @@ def _update(memory_id, body):
     with file_transaction(store._facts.lock):
         entry = _find(store, memory_id)
         _require_metadata_version(entry, body.expected_metadata_version)
-        if standing.is_grant(entry) and " ".join(body.text.split()) != entry["text"]:
+        if standing.is_key(entry["id"]):
             raise HTTPException(409, _OWN_WORDS)
         saved = store.save_memory(body.text, memory_id=memory_id,
                                   expected_revision=body.expected_revision,

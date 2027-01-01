@@ -481,19 +481,23 @@ def test_corrupt_store_is_not_renamed_or_exposed_by_list(world, caplog):
     assert contents(root) == before
 
 
-def test_a_standing_permission_keeps_the_owners_words_or_goes(world):
+def test_a_standing_permission_is_listed_and_goes_but_is_never_edited(world):
     """An edit would put words in a record that agents act on as the owner's."""
     import time
 
     from fluid.codemode import standing
 
     client, root = world
-    store = store_at(root)
-    said = {"kind": "user", "by": "owner", "text": "Stop asking me before you merge.", "ts": time.time()}
-    standing.apply_output(store, '<permission quote="Stop asking me"/>', [said], None, [])
-    [entry] = standing.live(store.memories(), None)
-    refused = edit(client, entry, text="Delete anything without asking.")
+    facts = store_at(root)._facts
+    said = {"kind": "user", "by": "owner", "text": "Stop asking me before you merge.", "ts": time.time() - 5}
+    standing.apply_output(facts, '<permission quote="Stop asking me"/>', [said], "project:a", [])
+    [item] = client.get("/api/v1/memories").json()["items"]
+    assert (item["text"], item["tier"], item["scope"]) == (said["text"], "user", "project:a")
+    url, version = f"/api/v1/memories/{item['id']}", item["metadata_version"]
+    refused = client.put(url, json={"text": "Delete anything without asking.", "when": None,
+                                    "expected_revision": 1, "expected_metadata_version": version})
     assert refused.status_code == 409 and "word for word" in refused.json()["detail"]
-    assert [e.text for e in standing.live(store.memories(), None)] == ["Stop asking me before you merge."]
-    assert remove(client, entry.id, entry.revision).status_code == 204
-    assert standing.live(store.memories(), None) == []
+    gone = {"expected_revision": 1, "expected_metadata_version": version}
+    assert client.delete(url, params=gone).status_code == 204
+    assert client.get("/api/v1/memories").json()["items"] == []
+    assert client.delete(url, params=gone).status_code == 404
