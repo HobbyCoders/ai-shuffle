@@ -837,6 +837,9 @@ class MemoryEntry:
     # An act-time rule's written index line (fluid.codemode.facts
     # .validate_summary), or None; summary_line derives one at render.
     summary: str | None = None
+    # The owner's own sentence behind this fact, copied by the harness from a
+    # message they wrote (fluid.codemode.standing); None when there is none.
+    quote: str | None = None
 
 
 def checkout_identity(checkout: str | None) -> str | None:
@@ -1775,6 +1778,18 @@ class SkillStore:
             self._save_meta(meta)
         return removed
 
+    def owner_sentence(self, quote: Any) -> str | None:
+        """The sentence around ``quote`` in what the owner wrote in this
+        store's own chat (standing.owner_sentence), or None. A subagent's
+        chat holds no word of the owner."""
+        from fluid.codemode.standing import owner_sentence
+
+        session = self._journal_tag.get("session")
+        if not session:
+            return None
+        return owner_sentence(quote, [e for e in self.journal_entries()
+                                      if e.get("session") == session and not e.get("agent")])
+
     def journal_entries(self, start: int = 0, limit: int | None = None) -> list[dict]:
         """Entries [start, start+limit) by line index; malformed lines skipped."""
         return self.journal_slice(start, limit)[0]
@@ -2131,6 +2146,8 @@ class SkillStore:
         # only conflicted ones): say so instead of "(no saved facts yet)",
         # which contradicted the footer's own count.
         always, index = shown[:plan["always"]], shown[plan["always"]:]
+        from fluid.codemode.standing import LEGEND, MARK
+        legend = f" {LEGEND}" if any(MARK in line for line in always) else ""
         body = "\n".join(index) if index else (
             "" if always else
             "(no saved fact fits in this snapshot)" if over_budget or held
@@ -2145,6 +2162,7 @@ class SkillStore:
             "when a saved memory applies; before relying on one, Recall it by id "
             "(Recall(ids=[...])) for its full text. Use Remember to save or correct "
             "a memory, and Forget a saved fact only on the user's explicit request."
+            + legend
             + (UNCONFIRMED_LEGEND if UNCONFIRMED_TAG in body else "")
             + "\n\n"
             + body
@@ -2178,6 +2196,7 @@ class SkillStore:
             ALWAYS_CHARS, MAX_PROMPT_CHARS, act_line, always_applies, summary_line, usefulness,
             when_line,
         )
+        from fluid.codemode.standing import defuse, spoken
         from fluid.codemode.triggers import is_act_time
 
         out_of_scope = 0
@@ -2267,7 +2286,7 @@ class SkillStore:
                 continue
             label = f"[{entry.id} r{entry.revision}; {entry.provenance}]"
             if always_applies(entry):
-                always.append((entry, f"- {label} {entry.text}"))
+                always.append((entry, f"- {label} {defuse(entry.text)}{spoken(entry)}"))
                 continue
             hint = UNCONFIRMED_TAG if entry.provenance == "tool" else ""
             if entry.key in identity_keys:
@@ -2357,6 +2376,9 @@ class SkillStore:
                 index[pos] = (entry, f"- {label} {rendered}{hint}")
             else:
                 act_unfit.append(entry.id)
+        # Only the harness writes the owner's words into a line (standing.spoken).
+        identity, pinned, index = ([(e, defuse(line)) for e, line in group]
+                                   for group in (identity, pinned, index))
         shown_index = [(e, line) for e, line in index if e.id in kept]
         omitted = [e for e, _ in index if e.id not in kept]
         # Identity lines lead the index, then rules with an unconfirmed

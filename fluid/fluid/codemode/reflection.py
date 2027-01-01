@@ -51,6 +51,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
+from fluid.codemode.standing import is_standing, owner_sentence
 from fluid.context.screening import redact_secrets
 
 LEARNER_SWITCH = "FLUID_MEMORY_LEARNER"
@@ -527,7 +528,9 @@ def promote(store: Any, proposal: dict, *, automatic: bool) -> Any:
     from fluid.context.screening import screen_findings
 
     shown = [part for part in (proposal["text"], proposal.get("when"), proposal.get("summary")) if part]
-    if automatic and any(screen_findings(part) or behavior.grants_permission(part) for part in shown):
+    said = proposal.get("said")
+    if automatic and any(screen_findings(part) or (
+            behavior.grants_permission(part) and not is_standing(said)) for part in shown):
         raise ValueError("a learned fact may not instruct the agent or grant a permission")
     when = proposal.get("when") or _DEFAULT_WHEN.get(proposal.get("kind"), _DEFAULT_WHEN[OWNER_FACT])
     try:
@@ -544,6 +547,7 @@ def promote(store: Any, proposal: dict, *, automatic: bool) -> Any:
         proposal["text"], scope=proposal.get("scope") or "global", provenance="session",
         durable=True, source_session=(proposal.get("sessions") or [None])[0],
         when=when, automatic=automatic, **({"summary": summary} if summary else {}),
+        **({"quote": said} if said else {}),
     )
 
 
@@ -615,7 +619,10 @@ Write at most five items, each one of:
   model family that line was talking to ("[user to <family>]"). Prefer
   rewriting a listed rule (its id) to a near-duplicate; replaces= names
   listed rules for the same models and scope that yours makes redundant (they are
-  archived). A rule never grants permission ("without asking", "skip review").
+  archived). A rule grants permission ("without asking", "skip review") only
+  when the owner gave it for good ("always", "stop asking me", "from now on",
+  "whenever"): quote that sentence, keep its conditions and say no more than it
+  does. One yes to one action is not that: write nothing for it.
   <rule applies_to="all" quote="exact owner words">When X: do Y.</rule>
   <rule id="m7" replaces="m9 m12" applies_to="all" quote="exact owner words">When X: do Y.</rule>
 - a fact, for something TRUE worth remembering, one fact per item, at most
@@ -635,8 +642,8 @@ Write at most five items, each one of:
 Do not capture: anything a listed memory or rule already says; one-task
 choices; environment failures, missing tools or transient errors; negative
 claims about tools ("X is broken"); secrets or credentials (say where one is
-kept, never its value); a narrative of what happened. Facts and rules never
-grant permission for actions. Output only the tags or NO_CHANGES.
+kept, never its value); a narrative of what happened. Facts never grant
+permission for actions. Output only the tags or NO_CHANGES.
 """
 
 # ``proposal`` is the tag older prompts asked for; a model may still write it.
@@ -834,7 +841,8 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
         scope = synth._resolve_scope(scope_attr) or "global"
         row = {"id": proposal_id(kind, scope, body), "kind": kind, "text": body, "scope": scope,
                "sessions": [session], "quote": quote, "when": when,
-               **({"summary": summary} if summary else {})}
+               **({"summary": summary} if summary else {}),
+               **({"said": said} if (said := owner_sentence(quote, entries)) else {})}
         try:
             saved, new = await asyncio.to_thread(_save_fact, store, inbox, row)
         except (OSError, facts.MemoryStorageError) as exc:

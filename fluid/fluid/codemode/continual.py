@@ -2706,7 +2706,7 @@ class Synthesizer:
         A new rule that is a live rule's text (same models and scope,
         :func:`behavior.same_rule`) never adds a row: a learned one is
         re-learned as it stands, and one the owner kept refuses it."""
-        from fluid.codemode import behavior
+        from fluid.codemode import behavior, standing
 
         tags = list(_RULE_RE.finditer(text or ""))
         if not tags:
@@ -2735,12 +2735,17 @@ class Synthesizer:
                 errors.append(f"{label}: applies_to={applies_to} but the quoted message was to "
                               f"{', '.join(sorted(families))}")
                 continue
+            said = standing.owner_sentence(attrs.get("quote"), entries)
             try:
-                body = behavior.validate_rule(match.group(2))
+                body = behavior.validate_rule(match.group(2), owner_said=said)
             except ValueError as exc:
                 errors.append(f"{label}: {exc}")
                 continue
             scope = self._resolve_scope(attrs.get("scope"))
+            if (not rule_id and self._project and behavior.grants_permission(body)
+                    and not standing.everywhere(said)):
+                # Leave given while working on one project holds there.
+                scope = self._project
             replaced = _id_list(attrs.get("replaces"))
             old = listed.get(rule_id) if rule_id else None
             if rule_id and old is None:
@@ -2809,6 +2814,9 @@ class Synthesizer:
                 digest = str(old.key).rsplit(".", 1)[-1]
                 key = f"{behavior.KEY_PREFIX}{applies_to}.{digest}"
             try:
+                if old is not None and body == old.text and standing.standing_quote(old) \
+                        and not standing.is_standing(said):
+                    said = None  # the same rule keeps the plainer leave it has
                 # A rewrite applies only to the revision this pass listed: a
                 # newer save or sync during inference wins over this proposal.
                 saved = self._store.save_memory(
@@ -2817,7 +2825,7 @@ class Synthesizer:
                     durable=True, key=key, source_session=session,
                     when="When working with the owner (learned behaviour rule)",
                     expected_revision=old.revision if old is not None else None,
-                    automatic=True,
+                    automatic=True, quote=said,
                 )
             except ValueError as exc:
                 errors.append(f"{label}: {exc}")

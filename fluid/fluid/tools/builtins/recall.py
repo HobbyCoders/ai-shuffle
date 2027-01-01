@@ -20,6 +20,7 @@ import asyncio
 import time
 from typing import Any
 
+from fluid.codemode.standing import LEGEND, MARK, defuse, spoken
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 
 _DEFAULT_LIMIT = 3
@@ -126,10 +127,10 @@ def _fetch(ids: list[str], store: Any, project: str | None = None) -> ToolOutcom
             continue
         tags = _tags(entry, archived, successor)
         if entry.when and not _is_answer(entry):
-            tags.insert(1, f"when: {entry.when}")
+            tags.insert(1, f"when: {defuse(entry.when)}")
         if entry.always and not _is_answer(entry):
             tags.append("always applies")
-        lines.append(f"- [{_memory_label(entry)}] {entry.text}  ({', '.join(tags)})")
+        lines.append(f"- [{_memory_label(entry)}] {defuse(entry.text)}  ({', '.join(tags)}){_said(entry, archived)}")
         if entry.conflicted and not _is_answer(entry):
             lines.append(f"  Unresolved conflict; ask the user for the current fact, then correct "
                          f"[{entry.id}] revision {entry.revision} with Remember.")
@@ -138,7 +139,18 @@ def _fetch(ids: list[str], store: Any, project: str | None = None) -> ToolOutcom
         where = " in this project" if project is not None else ""
         lines.append("No memory with id " + ", ".join(f"[{i}]" for i in missing) + where
                      + " (it may have been forgotten); search by keyword instead.")
-    return ToolOutcome(text="\n".join(lines), is_error=not hits)
+    return ToolOutcome(text=_legend("\n".join(lines)), is_error=not hits)
+
+
+def _legend(text: str) -> str:
+    return f"{text}\n{LEGEND}" if MARK in text else text
+
+
+def _said(entry: Any, archived: bool) -> str:
+    """The owner's standing word beside a current fact (standing.spoken)."""
+    if archived or entry.conflicted or _is_answer(entry):
+        return ""
+    return spoken(entry)
 
 
 def _is_answer(entry: Any) -> bool:
@@ -232,11 +244,11 @@ def _lookup(query: str, limit: int, store: Any, project: str | None) -> ToolOutc
             findings = screen_findings(entry.when or "")
             tags = _tags(entry, archived, successor)
             if entry.when and not findings and not _is_answer(entry):
-                tags.insert(1, f"when: {entry.when}")
+                tags.insert(1, f"when: {defuse(entry.when)}")
             if entry.always and not _is_answer(entry):
                 tags.append("always applies")
             suffix = f"  ({', '.join(tags)})" if tags else ""
-            lines.append(f"- [{_memory_label(entry)}] {entry.text}{suffix}")
+            lines.append(f"- [{_memory_label(entry)}] {defuse(entry.text)}{suffix}{_said(entry, archived)}")
 
     skill_hits: list[tuple[int, Any, bool]] = []
     try:
@@ -273,4 +285,4 @@ def _lookup(query: str, limit: int, store: Any, project: str | None) -> ToolOutc
         "(Recalled content is what was learned at the time — verify against "
         "current state before acting on it.)"
     )
-    return ToolOutcome(text="\n".join(lines))
+    return ToolOutcome(text=_legend("\n".join(lines)))

@@ -14,7 +14,7 @@ from app.api.auth import require_admin
 from app.core.fluid_memory import store_for_owner
 from app.db.async_database import run_sync
 from app.db.projects import get_projects_by_ids
-from fluid.codemode import behavior, facts, triggers
+from fluid.codemode import behavior, facts, standing, triggers
 from fluid.codemode.skills import MAX_MEMORY_CHARS
 from fluid.codemode.transactions import file_transaction
 
@@ -161,10 +161,16 @@ def _update(memory_id, body):
     # Check visibility/control keys and write in one reentrant transaction, so
     # a concurrent replica cannot turn an ordinary fact into a hidden target.
     with file_transaction(store._facts.lock):
-        _require_metadata_version(_find(store, memory_id), body.expected_metadata_version)
+        old = _find(store, memory_id)
+        _require_metadata_version(old, body.expected_metadata_version)
+        # Text the owner typed here is the owner's own word (fluid.codemode
+        # .standing); text an agent wrote and the owner only kept is not.
+        typed = " ".join((body.text or "").split())
+        own = typed != " ".join(old["text"].split()) and len(typed) <= standing.MAX_SENTENCE
         saved = store.save_memory(body.text, memory_id=memory_id,
                                   expected_revision=body.expected_revision,
                                   protected=True, provenance="user", when=body.when,
+                                  **({"quote": typed} if own and typed else {}),
                                   **({"summary": body.summary} if body.summary is not None else {}))
         # The stored row, not the returned MemoryEntry, carries the metadata stamps.
         entry = _find(store, saved.id)

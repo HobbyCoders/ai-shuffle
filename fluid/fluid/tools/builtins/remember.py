@@ -40,6 +40,9 @@ SPEC = ToolSpec(
         "expected_revision": {"type": "integer", "minimum": 1,
                               "description": "Recall's revision for memory_id or key (key: global/current-project slots; else add scope or memory_id). memory_id+scope moves a fact."},
         "user_requested": {"type": "boolean"},
+        "quote": {"type": "string",
+                  "description": "The user's exact words in this chat that ask for it. "
+                                 "Needed for a standing permission."},
         "restore": {"type": "boolean"},
         "replaces": {"type": "array", "items": {"type": "string"},
                      "description": "IDs this supersedes (archived, not deleted)."},
@@ -106,6 +109,14 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     triggers = ({k: input[k] for k in TRIGGER_INPUTS if input.get(k) is not None}
                 if any(input.get(k) is not None for k in TRIGGER_INPUTS) else None)
     receipt: dict[str, Any] = {}
+    said = None
+    if input.get("quote"):
+        # The harness copies the sentence from what the user wrote here; the
+        # caller's word for it is never stored (fluid.codemode.standing).
+        try:
+            said = await asyncio.to_thread(store.owner_sentence, input["quote"])
+        except Exception:  # noqa: BLE001 — unverified words are no words
+            said = None
     try:
         saved = await asyncio.to_thread(
             store.save_memory, input.get("text"), memory_id=input.get("memory_id"),
@@ -114,7 +125,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             correction_project=ctx.extra.get("memory_project"),
             source_session=ctx.session_id, restore=input.get("restore") is True,
             replaces=replaces, receipt=receipt, when=input.get("when"), always=always,
-            require_when=True, triggers=triggers, summary=input.get("summary"), check=check, **tier,
+            require_when=True, triggers=triggers, summary=input.get("summary"), check=check, quote=said, **tier,
         )
     except (ValueError, OSError, TimeoutError) as exc:
         return ToolOutcome(text=f"Not saved: {exc}", is_error=True)
@@ -141,6 +152,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         text += (" It loads mid-task only on words in a turn: if a command or file is the "
                  "situation, correct it (memory_id, expected_revision) adding command or paths.")
     text += _act_note(saved)
+    text += _permission_note(saved, bool(input.get("quote")), said)
     if noted:
         text += (f"\nKept because the user asked, but {_progress_reason(noted[0])}: task progress "
                  "belongs in the working record (WorkingRecord, if offered) or session notes (Note).")
@@ -187,6 +199,24 @@ def _act_note(saved: Any) -> str:
         return line
     except Exception:  # noqa: BLE001 — a hint never fails a committed save
         return ""
+
+
+def _permission_note(saved: Any, quoted: bool, said: str | None) -> str:
+    """Say so when a fact reads as leave to act and carries no standing word
+    of the user, so later chats will still ask."""
+    from fluid.codemode.behavior import grants_permission
+    from fluid.codemode.standing import is_standing, standing_quote
+    if standing_quote(saved):
+        return "\nThe user's own words are kept with it, so later chats may act on what they allow."
+    if not (quoted or grants_permission(saved.text)):
+        return ""
+    if quoted and not said:
+        why = "that quote is not in what the user wrote in this chat"
+    elif said and not is_standing(said):
+        why = "the quoted words read as a single answer or a limit, not lasting leave"
+    else:
+        why = "it has no quote= of the user's words"
+    return f"\nSaved as a fact only, not as a permission: {why}."
 
 
 def _words_only(saved: Any) -> bool:

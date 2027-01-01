@@ -368,7 +368,8 @@ def _applies(raw) -> str:
 
 def _text(raw) -> str:
     try:
-        return behavior.validate_rule(raw)
+        # The owner typed it here: these are the owner's own words.
+        return behavior.validate_rule(raw, authored=True)
     except ValueError as exc:
         reason = str(exc)
         raise HTTPException(422, reason[:1].upper() + reason[1:] + ".") from None
@@ -383,7 +384,7 @@ def _create(body: RuleCreate):
     applies, text = _applies(body.applies_to), _text(body.text)
     store = store_for_owner("local")
     saved = store.save_memory(text, scope="global", provenance="user", protected=True,
-                              key=behavior.rule_key(applies, text), when=_RULE_WHEN)
+                              key=behavior.rule_key(applies, text), when=_RULE_WHEN, quote=text)
     return _saved(store, saved.id)
 
 
@@ -399,7 +400,7 @@ def _update(rule_id, body: RuleUpdate):
         # Saved by the owner, the rule is kept: the learner reads it but
         # never rewrites it, and it no longer fades.
         saved = store.save_memory(text, memory_id=rule_id, expected_revision=body.expected_revision,
-                                  provenance="user", protected=True, key=key, when=_RULE_WHEN)
+                                  provenance="user", protected=True, key=key, when=_RULE_WHEN, quote=text)
         return _saved(store, saved.id)
 
 

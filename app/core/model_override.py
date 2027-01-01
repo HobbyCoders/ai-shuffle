@@ -44,8 +44,9 @@ runs only when the user asked for it, checked here by the host:
    before the slower older-history search) :func:`remembered_by_owner`
    reads the calling chat's principal's saved memories, one snapshot per
    start. A model counts when a live memory names it positively: saved at
-   the user's request (``protected``; an agent's own durable save and
-   learned or inferred facts are the agent's word, not the owner's), not
+   the user's request (``protected``), or learned with the owner's own
+   standing sentence, which alone is read (``fluid.codemode.standing``; an
+   agent's own save and wording are the agent's word, not the owner's), not
    harvested from tool output, not archived, superseded or conflicted,
    visible on this worker, scoped ``global`` or to the calling chat's
    project, and clean under the injection screen. Names match exactly as
@@ -770,6 +771,7 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
         from app.core.fluid_memory import owner_root, store_for_owner
         from app.db import database
         from fluid.codemode.facts import is_superseded, usefulness, visible_on
+        from fluid.codemode.standing import standing_quote
         from fluid.context.screening import screen_findings
 
         row = database.get_session(session_id)
@@ -785,7 +787,7 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
         doc = store._facts.snapshot()
         local = doc["store_id"]
         live = [entry for entry in doc["entries"]
-                if entry.get("protected") is True
+                if (entry.get("protected") is True or standing_quote(entry))
                 # Old "both stand" answers (the retired conflict review) are
                 # Recall-only, never routing authority.
                 and not str(entry.get("key") or "").startswith("memory.coexist.")
@@ -803,11 +805,17 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
         return []
 
 
+def _owner_text(entry: Any) -> str:
+    """What of a saved memory counts as the owner's: all of one saved at their
+    request, else only their own sentence, never the agent's wording of it."""
+    return entry.text if entry.protected else entry.quote or ""
+
+
 def remembered_by_owner(session_id: str, model: str) -> Optional[Any]:
     """The saved owner memory that names ``model`` for this chat, or None."""
     catalog = _catalog()
     for entry in owner_memories(session_id):
-        if memory_names(model, entry.text, catalog):
+        if memory_names(model, _owner_text(entry), catalog):
             return entry
     return None
 
@@ -818,7 +826,8 @@ def _routed_models(entry: Any, catalog: Dict[str, Tuple[str, ...]], catalog_key:
     cached = _ROUTING_CACHE.get(key)
     if cached is not None:
         return cached
-    clauses = affirmed_clauses(entry.text)
+    text = _owner_text(entry)
+    clauses = affirmed_clauses(text)
     joined = "".join(token for clause in clauses for token in _tokens(clause))
     named = []
     if joined:
@@ -827,7 +836,7 @@ def _routed_models(entry: Any, catalog: Dict[str, Tuple[str, ...]], catalog_key:
             # model must appear in the clauses' run of words.
             if not any(token in joined for name in spelled for token in _tokens(name)):
                 continue
-            if memory_names(model, entry.text, catalog):
+            if memory_names(model, text, catalog):
                 named.append(model)
     if len(_ROUTING_CACHE) >= _ROUTING_CACHE_LIMIT:
         _ROUTING_CACHE.clear()

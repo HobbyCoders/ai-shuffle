@@ -1286,7 +1286,7 @@ class FactStore:
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
              per_worker=False, correction_project=None, replaces=None, receipt=None,
              when=None, always=None, require_when=False, automatic=False, triggers=None,
-             summary=None, check=None, _document=None):
+             summary=None, check=None, quote=None, _document=None):
         """Save one fact in a tier.
 
         ``automatic`` marks background learning (the learner, consolidation).
@@ -1320,6 +1320,10 @@ class FactStore:
         explicit just-in-time triggers (:func:`validate_triggers`).
         ``summary`` (None keeps the current one; ``""`` clears it) is an
         act-time rule's index line (:func:`validate_summary`).
+        ``quote`` is the owner's own sentence behind the fact
+        (fluid.codemode.standing): only the harness passes it, from a message
+        the owner wrote. A rewrite without one drops the old one, which was
+        said about the old text.
         ``check(text, when)`` sees the effective text and when-line of the
         resolved target before anything is written; ValueError refuses.
         """
@@ -1337,6 +1341,9 @@ class FactStore:
             triggers = validate_triggers(triggers)
         if summary is not None:
             summary = validate_summary(summary)
+        if quote is not None:
+            from fluid.codemode.standing import validate_quote
+            quote = validate_quote(quote)
         if always and not protected:
             raise ValueError("always is only for a memory the user asked to apply in every "
                              "chat (user_requested=true); nothing was saved")
@@ -1529,8 +1536,9 @@ class FactStore:
             is_durable = not protected and bool(durable or (old and old.get("durable")))
             # An explicit correction also claims user provenance and shares a
             # worker-tagged fact, even when its text/metadata did not change.
-            same_authority = not old or not protected or (
-                not old.get("worker") and (not provenance or old.get("provenance") == provenance))
+            # The owner's words for it are new evidence: a revision, which syncs.
+            same_authority = not (old and quote and quote != old.get("quote")) and (not old or not protected or (
+                not old.get("worker") and (not provenance or old.get("provenance") == provenance)))
             if (old and not rekey and not archived_old and not resolves and not old.get("conflicted") and old["text"] == text
                     and not targets and self._metadata_differs(old, when, always, triggers, summary)
                     and same_authority and old.get("protected", False) == protected
@@ -1663,6 +1671,10 @@ class FactStore:
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
             entry.pop("contested", None)  # the conflict is resolved; its wordings are fenced
+            if quote:
+                entry["quote"] = quote
+            elif old and old["text"] != text:
+                entry.pop("quote", None)
             # A rewrite is a new value: it lives again even if curation had
             # retired the old one.
             entry.pop("retired_at", None)
@@ -2303,6 +2315,12 @@ class FactStore:
                         isinstance(contested, list) and len(contested) <= MAX_RULE_FENCES
                         and all(isinstance(f, str) and _FENCE.fullmatch(f) for f in contested)):
                     entry.pop("contested")
+                if entry.get("quote") is not None:
+                    from fluid.codemode.standing import validate_quote
+                    try:
+                        entry["quote"] = validate_quote(entry["quote"])
+                    except ValueError:
+                        entry.pop("quote")
                 if entry.get("triggers") is not None:
                     try:
                         entry["triggers"] = validate_triggers(entry["triggers"])

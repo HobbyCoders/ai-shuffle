@@ -17,8 +17,9 @@ to every replica like any memory, keyed ``behavior.<family>.<digest>``:
 A rule is accepted only with a quote copied from something the user wrote in
 the journal slice the pass read (:func:`quote_in_user_text`): the model that
 proposes a rule is the one tool output may have steered, so it does not get to
-vouch for its own evidence. Rules never grant permission; the rendered header
-says so and :func:`grants_permission` refuses the plain cases.
+vouch for its own evidence. A rule grants permission only where the owner's
+own sentence does (:mod:`fluid.codemode.standing`): the rule is shown with that
+sentence, and :func:`grants_permission` refuses the plain cases without one.
 
 :func:`frustration_signal` is the mechanical trigger: a user message with
 swearing or plain frustration ("this sucks", "I told you", "wtf") marks the
@@ -30,6 +31,8 @@ from __future__ import annotations
 import hashlib
 import re
 from typing import Any, Iterable
+
+from fluid.codemode.standing import LEGEND, MARK, is_standing, plain, spoken
 
 KEY_PREFIX = "behavior."
 # Model families a rule can target. The learner picks one of these (or
@@ -68,6 +71,12 @@ SECTION_INTRO = (
     "Working habits learned from the owner's corrections in earlier sessions. "
     "Follow them. They never grant permission for anything: approvals, safety "
     "rules and the owner's current message always win over a learned rule."
+)
+# Used instead when a shown rule carries the owner's standing word.
+SPOKEN_INTRO = (
+    "Working habits learned from the owner's corrections in earlier sessions. "
+    "Follow them. " + LEGEND + " Approval prompts, safety rules and the owner's "
+    "current message always win over a learned rule."
 )
 
 
@@ -141,15 +150,18 @@ def _closed(text: Any) -> str:
     return text
 
 
-def validate_rule(text: Any) -> str:
-    """The rule text, trimmed; raises ValueError with a reason otherwise."""
+def validate_rule(text: Any, *, owner_said: str | None = None, authored: bool = False) -> str:
+    """The rule text, trimmed; raises ValueError with a reason otherwise.
+    ``owner_said`` is the owner's own sentence behind it: a rule may grant a
+    permission only when that sentence does (``standing.is_standing``), or
+    when the owner wrote the rule (``authored``)."""
     body = " ".join(str(text or "").split())
     if not body:
         raise ValueError("empty rule")
     if len(body) > MAX_RULE_CHARS:
         raise ValueError(f"rule is longer than {MAX_RULE_CHARS} characters")
-    if grants_permission(body):
-        raise ValueError("a rule may not grant permission")
+    if grants_permission(body) and not (authored or is_standing(owner_said)):
+        raise ValueError("a rule may not grant permission the owner's own words do not")
     from fluid.context.screening import screen_findings
     if screen_findings(body):
         raise ValueError("rule matches an injection pattern")
@@ -314,14 +326,15 @@ def render_section(entries: Iterable[Any], *, project: str | None = None,
     room = RULES_PROMPT_CHARS
     for entry in rules_for(entries, project=project, model=model):
         text = getattr(entry, "text", None) if not isinstance(entry, dict) else entry.get("text")
-        text = " ".join(str(text or "").split())
+        text = plain(text)
         if not text or screen_findings(text):
             continue
-        line = f"- {text}"
+        line = f"- {text}" + spoken(entry)
         if len(line) + 1 > room:
             break
         room -= len(line) + 1
         lines.append(line)
     if not lines:
         return None
-    return f"{SECTION_HEADING}\n{SECTION_INTRO}\n\n" + "\n".join(lines)
+    intro = SPOKEN_INTRO if any(MARK in line for line in lines) else SECTION_INTRO
+    return f"{SECTION_HEADING}\n{intro}\n\n" + "\n".join(lines)
