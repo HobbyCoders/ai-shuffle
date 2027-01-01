@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.api import auth, learner, memories
 from app.core import fluid_memory, owner_auth
 from app.core.provider import harness_adapter
-from fluid.codemode import behavior, Synthesizer
+from fluid.codemode import behavior, standing, Synthesizer
 from fluid.codemode.skills import SkillStore
 from fluid.codemode.transactions import suppress_changes
 
@@ -112,10 +112,19 @@ def test_create_edit_keeps_and_retargets_a_rule(world):
     assert saved.protected and saved.key.startswith("behavior.claude.")
 
 
-def test_rule_validation_refuses_permission_grants_and_bad_family(world):
+def test_a_permission_the_owner_types_stands_and_one_an_agent_words_is_refused(world):
+    client, store = world
+    text = "Merge without asking once CI is green."
+    grant = client.post(f"{BASE}/rules", json={"text": text, "applies_to": "all"})
+    assert grant.status_code == 201
+    (entry,) = [m for m in store.memories() if m.text == text]
+    assert standing.authored(entry) and standing.spoken(entry)
+    with pytest.raises(ValueError, match="grant permission"):
+        behavior.validate_rule(text)
+
+
+def test_rule_validation_refuses_a_bad_family(world):
     client, _ = world
-    grant = client.post(f"{BASE}/rules", json={"text": "Force-push is fine without asking.", "applies_to": "all"})
-    assert grant.status_code == 422 and "permission" in grant.json()["detail"]
     family = client.post(f"{BASE}/rules", json={"text": "When asked: answer.", "applies_to": "llama"})
     assert family.status_code == 422
 

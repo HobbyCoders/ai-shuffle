@@ -862,7 +862,7 @@ def routing_block(session_id: Optional[str], cwd: Optional[str] = None,
     for entry in entries:
         if not _routed_models(entry, catalog, catalog_key):
             continue
-        line = "- [" + str(entry.id) + "] " + " ".join(entry.text.split())
+        line = "- [" + str(entry.id) + "] " + " ".join(_owner_text(entry).split())
         if used + 1 + len(line) > budget:
             if lines:
                 continue

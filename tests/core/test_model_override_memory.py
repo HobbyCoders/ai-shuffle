@@ -339,6 +339,22 @@ def test_the_roster_lists_routing_memories_under_the_subagent_default(world):
     assert mo.ROUTING_HEADER not in _contract(session_id=None)
 
 
+def test_a_learned_choice_counts_by_the_owners_sentence_not_the_agents_wording(world):
+    """Learned from a chat, never saved "at the user's request": what the
+    owner typed routes, whatever model the agent's wording of it adds."""
+    store = store_for_owner("local")
+    learned = store.save_memory("Use GPT 6.1 Sol and Opus for reviews.", durable=True, provenance="user",
+                                quote="From now on always use GPT 6.1 Sol for reviews.")
+    once = store.save_memory("Use Haiku for reviews.", durable=True, provenance="user",
+                             quote="Use Haiku for this review.")
+    assert mo.remembered_by_owner("parent", SOL).id == learned.id
+    assert mo.remembered_by_owner("parent", "opus") is None
+    assert mo.remembered_by_owner("parent", "haiku") is None
+    block = _contract().split(mo.ROUTING_HEADER)[1]
+    assert f"- [{learned.id}] From now on always use GPT 6.1 Sol for reviews." in block
+    assert once.id not in block and "Sol and Opus" not in block
+
+
 # Shared, explicit expected outcomes: which models each wording authorizes.
 _WORDING_MATRIX = json.loads((Path(__file__).parents[2] / "fluid/tests/fixtures/memory-routing-wording.json").read_text())
 

@@ -335,7 +335,8 @@ synthesis-log row records the model, billing and prompt limit used.
   as `behavior.py` requires.
 - `<fact kind="owner_preference" quote="…">` whose quote is found in the
   user's turns becomes a behaviour rule ("When <its when-line>: <text>")
-  through the same `_apply_rules` checks (quote, permission, injection), so
+  through the same `_apply_rules` checks (quote, permission, injection; a rule
+  grants leave only where the owner's own sentence does, `fluid.codemode.standing`), so
   it shows under Learned behaviour and is revertible there. It keeps its
   scope: `scope="project"` makes a rule for the chat's project only, never a
   global one. One those checks refuse is saved as a fact instead.

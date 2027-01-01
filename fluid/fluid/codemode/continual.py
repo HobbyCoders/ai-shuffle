@@ -2816,9 +2816,9 @@ class Synthesizer:
                 digest = str(old.key).rsplit(".", 1)[-1]
                 key = f"{behavior.KEY_PREFIX}{applies_to}.{digest}"
             try:
-                if old is not None and body == old.text and standing.standing_quote(old) \
-                        and not standing.is_standing(said):
-                    said = None  # the same rule keeps the plainer leave it has
+                if old is not None and body == old.text and (
+                        standing.standing_quote(old) or not standing.is_standing(said)):
+                    said = None  # learned again as it stands, not a new version
                 # A rewrite applies only to the revision this pass listed: a
                 # newer save or sync during inference wins over this proposal.
                 saved = self._store.save_memory(

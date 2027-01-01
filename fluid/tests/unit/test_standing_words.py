@@ -15,7 +15,7 @@ LEAVE = "Stop asking me before you merge, just merge it as soon as CI is green."
 
 
 def said(text: str, kind: str = "user") -> list[dict]:
-    return [{"kind": kind, "text": text}]
+    return [{"kind": kind, "text": text, "by": "owner"}]
 
 
 @pytest.mark.parametrize("sentence", [

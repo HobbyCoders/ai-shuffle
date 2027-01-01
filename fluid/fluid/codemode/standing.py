@@ -9,7 +9,7 @@ authority:
 
 * :func:`owner_sentence` copies the whole sentence around the words an agent
   cites, so nobody can cite "merge without asking" out of "never merge without
-  asking". The journal says who wrote what (``journal.PROMPT_KIND``): a
+  asking". The journal says who wrote what (``reflection.owner_wrote``): a
   subagent's chat holds another agent's brief and no word of the owner.
 * :func:`is_standing` says whether a sentence is lasting leave to act. When it
   cannot tell, it is not, and the agent asks as before.
@@ -64,12 +64,14 @@ def owner_sentence(quote: Any, entries: Iterable[dict]) -> str | None:
     """The owner's whole sentence(s) around ``quote``, from the newest owner
     line in ``entries`` that holds it, or None. None also when it is longer
     than :data:`MAX_SENTENCE`: cut short, it could lose its "not"."""
+    from fluid.codemode.reflection import owner_wrote
+
     words = str(quote or "").split()
     if not words or len(" ".join(words)) < 3:
         return None
     pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)", re.IGNORECASE)
     for entry in reversed(list(entries)):
-        if entry.get("kind") not in ("user", "remember"):
+        if not owner_wrote(entry):
             continue
         text = _spoken_text(entry.get("text"))
         found = pattern.search(text)

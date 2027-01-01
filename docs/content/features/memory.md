@@ -29,7 +29,9 @@ If the memory changed somewhere else while you were editing, your text stays on 
 
 ## Learned behaviour
 
-A background learner looks back over each finished chat and saves two things: facts (the memories on this page) and behaviour rules, short "When X: do Y" instructions about how you want agents to work. Rules come from your corrections, for example "stop opening draft PRs" or "lead with the result". Every rule must quote words you actually wrote, and a rule can never grant permission for something; it only describes how to work.
+A background learner looks back over each finished chat and saves two things: facts (the memories on this page) and behaviour rules, short "When X: do Y" instructions about how you want agents to work. Rules come from your corrections, for example "stop opening draft PRs" or "lead with the result". Every rule must quote words you actually wrote, and it only describes how to work.
+
+Agents also act on lasting permission you gave them, so you don't have to repeat it. Say "stop asking me, merge it once CI is green" or "from now on use GPT for reviews", and that sentence is kept with the memory and shown to later chats as your own words. It counts for what it says and no more: an agent's own wording never grants anything, and a one-time yes ("you can merge it now"), a question or a limit ("never merge without asking me") gives no lasting permission. Permission you give while working on a project holds in that project unless you say it is for every project. A rule you type in Settings counts in full. Permission prompts and the Vault work as before.
 
 Open **Settings → Learned behaviour** to see them. Each rule applies to every model or to one model family (Claude, GPT, Gemini, Grok or other models), and new chats with a matching model get the rule in full. A rule the learner just wrote shows **New** for three days. **Undo** removes a new rule, or brings back the text it had before the learner changed it. Saving a rule makes it yours, and the learner never rewrites it. **Delete** removes it on all your workers. You can also add a rule yourself with **Add rule**. Rules sync to all your workers like memories.
 
