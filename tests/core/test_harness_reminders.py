@@ -17,6 +17,7 @@ import pytest
 
 from app.core.harness_reminders import strip_harness_reminders, strip_harness_reminders_from_entry
 from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
+from fluid.context.peer import held_notes_block
 
 PROMPT = 'Run the Bash command "sleep 45 && echo first" in the foreground, then reply with just: finished'
 
@@ -390,17 +391,61 @@ def test_event_feed_wire_strips_backfilled_user_rows():
     assert _wire(other)["content"] == MEMORY
 
 
-@pytest.mark.parametrize("source,content,hidden", [
-    ("unpark", MEMORY, True),
-    ("unpark", _note(MEMORY), False),
-    # What a person sent stays a message, whatever it holds.
-    ("user", MEMORY, False), ("queue", MEMORY, False), (None, MEMORY, False),
-])
-def test_only_an_app_note_with_nothing_else_is_no_message(source, content, hidden):
+CHECK_IN = ("<system-reminder>\nThis chat has waited 61 minutes for background work that is STILL RUNNING.\n"
+            "- cmd-1: long job\n</system-reminder>")
+
+
+# turn_scheduler._enqueue_context_wake appends messages other agents sent meanwhile.
+HELD = held_notes_block([("worker-1", "tests pass", "peer")])
+
+
+def _user_wire(source, content):
     from app.api.events import _wire
 
     payload = {"content": content, **({"source": source} if source else {})}
-    assert _wire({"event_type": "message.user", "seq": 1, "payload": payload}).get("reminder_only", False) is hidden
+    return _wire({"event_type": "message.user", "seq": 1, "payload": payload})
+
+
+@pytest.mark.parametrize("source,content,note,shown", [
+    ("unpark", CHECK_IN, True, ""),
+    ("unpark", f"{CHECK_IN}\n\n{HELD}", True, HELD),
+    ("unpark", MEMORY, False, ""),
+    ("unpark", "<task-notification>x</task-notification>", False, "<task-notification>x</task-notification>"),
+])
+def test_only_a_check_in_is_an_app_note(source, content, note, shown):
+    wire = _user_wire(source, content)
+    assert wire.get("app_note", False) is note
+    assert wire["content"] == shown
+
+
+@pytest.mark.parametrize("source", ["user", "queue"])
+@pytest.mark.parametrize("typed", [CHECK_IN, f"What is this?\n\n{CHECK_IN}", f"```\n{CHECK_IN}\n```"])
+def test_a_check_in_a_person_pasted_stays_in_their_message(source, typed):
+    wire = _user_wire(source, typed)
+    assert "app_note" not in wire and wire["content"] == typed
+    # The app's other notes still leave the same message.
+    assert _user_wire(source, f"{typed}\n\n{MEMORY}")["content"] == typed
+
+
+@pytest.mark.parametrize("as_blocks", [False, True])
+def test_the_stored_transcript_ends_the_reply_a_check_in_follows(as_blocks):
+    """With no row for the check-in, each run's reply still gets its own cost."""
+    from app.core.cost_utils import attach_cost_metadata
+    from app.core.jsonl_parser import _transform_entries
+
+    def entry(role, n, text, blocks=True):
+        return {"type": role, "uuid": f"e{n}", "timestamp": f"2026-10-06T00:00:0{n}Z",
+                "message": {"role": role, "content": [{"type": "text", "text": text}] if blocks else text}}
+
+    messages, _usage = _transform_entries([
+        entry("user", 0, "go"), entry("assistant", 1, "Running."),
+        entry("user", 2, f"{CHECK_IN}\n\n{MEMORY}", as_blocks), entry("assistant", 3, "Still running."),
+        entry("user", 4, "next"), entry("assistant", 5, "Done."),
+    ], "sdk", "/workspace")
+    assert [m["content"] for m in messages] == ["go", "Running.", "Still running.", "next", "Done."]
+    attach_cost_metadata(messages, "s", usage_entries=[
+        {"cost_usd": cost, "duration_ms": 1, "cumulative_cost_usd": cost} for cost in (1.0, 2.0, 4.0)])
+    assert [m["metadata"]["cost_usd"] for m in messages if m["role"] == "assistant"] == [1.0, 2.0, 4.0]
 
 
 def test_share_safe_jsonl_export_strips_user_messages():

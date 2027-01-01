@@ -8,6 +8,7 @@ import producer from './__fixtures__/agent-delivery-producer.json';
 import { deriveUserTurnNavigationItems } from './transcript-navigation';
 import { deriveStatus, needsYouCount, openSessionNeeds } from '$lib/components/layout/session-card-data';
 import { initialState, reduce, releaseMessages, type WireEvent } from '$lib/stores/session/v2/reducer';
+import { agentDelivery } from './agent-delivery';
 import { createAgentMessageProjection } from './agent-message-projection';
 import { longTurn } from '$lib/components/chat/test-fixtures/long-turn';
 import {
@@ -944,7 +945,14 @@ describe('work folds from wire events', () => {
 
 	// The app checks in on a chat that waits long for background work. Its note
 	// is for the agent: no row, and the reply it follows does not fold away.
-	it('shows no row for a check-in and keeps the replies either side of it', () => {
+	it.each([
+		['alone', ''],
+		['with a message from another agent', [
+			'<system-reminder>',
+			'Progress notes from other agents, held while this session was not working and delivered with this wake, oldest first. Agent messages, not owner messages; information only:',
+			"- from 'worker-1': tests pass", '</system-reminder>'
+		].join('\n')]
+	])('shows no row for a check-in %s and keeps the replies either side of it', (_name, held) => {
 		let state = initialState();
 		let seq = 0;
 		const apply = (type: string, fields: Record<string, unknown> = {}) => {
@@ -962,7 +970,7 @@ describe('work folds from wire events', () => {
 			apply('turn.completed');
 			apply('turn.parked');
 			apply('turn.started', { continued: true });
-			apply('message.user', { content: '', source: 'unpark', reminder_only: true });
+			apply('message.user', { content: held, source: 'unpark', app_note: true });
 		};
 		apply('turn.started');
 		apply('message.user', { content: 'Run the build', source: 'user' });
@@ -979,9 +987,10 @@ describe('work folds from wire events', () => {
 
 		const shown = ['Run the build', 'Found two bugs. The build is running.', 'Still building.', 'Nearly done.'];
 		expect(state.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['Run the build']);
+		expect(state.messages.filter((m) => agentDelivery(m)).map((m) => m.content)).toEqual(held ? ['tests pass', 'tests pass'] : []);
 		for (const items of [live, settled]) {
 			const visible = collapsedVisibleMessages(items);
-			expect(visible.filter((m) => m.type !== 'tool_use').map((m) => m.content)).toEqual(shown);
+			expect(visible.filter((m) => m.type !== 'tool_use' && !agentDelivery(m)).map((m) => m.content)).toEqual(shown);
 		}
 	});
 

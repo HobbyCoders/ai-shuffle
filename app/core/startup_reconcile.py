@@ -889,10 +889,6 @@ def _describe_rows(session_id: str, rows: list) -> Dict[str, str]:
     return described
 
 
-# First words of the check-in; harness_reminders hides it from client reads.
-CHECK_IN_OPENER = "This chat has waited "
-
-
 async def _check_in(
     session_id: str, commands: list, working: list, quiet: list, parked_seconds: int,
 ) -> bool:
@@ -907,6 +903,7 @@ async def _check_in(
     A result that arrives while it is queued takes its place.
     """
     from app.core import turn_scheduler
+    from app.core.harness_reminders import CHECK_IN_OPENER
     from app.core.task_registry import task_registry
     from fluid.tools.hardening import defang_harness_markers
 

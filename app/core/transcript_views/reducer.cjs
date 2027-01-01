@@ -1224,7 +1224,7 @@ function reduceInternal(state, event, observe) {
         let recorded = false;
         for (let i = msgs.length - 1; i >= 0; i--) {
           const m = msgs[i];
-          if (m.role === "user" && !m.metadata?.not_sent) break;
+          if (m.role === "user" && !m.metadata?.not_sent || m.metadata?.before_app_note) break;
           if (m.role === "system" && m.systemSubtype === "info" && m.content === STOPPED_BEFORE_REPLY) {
             recorded = true;
           }
@@ -1332,8 +1332,9 @@ function reduceInternal(state, event, observe) {
       if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
       if (event.ends_reply === true) state = closeOpen(state);
       const content = str(event.content);
-      if (event.reminder_only === true) {
-        return { ...state, messages: keepReplyBeforeNote(state.messages), pendingPumpAck: null, pumpAckBuffer: "" };
+      if (event.app_note === true) {
+        state = { ...state, messages: keepReplyBeforeNote(state.messages) };
+        if (!content) return { ...state, pendingPumpAck: null, pumpAckBuffer: "" };
       }
       if (content.includes("<task-notification>")) {
         const { blocks, outside } = splitTaggedBlocks(content, "task-notification");
@@ -2545,7 +2546,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "061153083b7e07060d53bd01cc4c0522c420187fcd114464d1285f42bc14d4ad";
+var REDUCER_FINGERPRINT = "79aa01344e9f0f2660dd266843093ef6a0af9d470a9041d6aff47d05f806e20c";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

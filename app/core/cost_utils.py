@@ -449,7 +449,8 @@ def attach_cost_metadata(
         return
 
     # Find final assistant text messages per turn using a single reverse pass O(N)
-    # A "final" message is the last assistant text before a user message or end of list
+    # A "final" message is the last assistant text before a user message, before a
+    # check-in with no row of its own (mark_reply_before_note), or at the end of the list
     final_indices: List[int] = []
     last_assistant_text_idx: Optional[int] = None
 
@@ -463,6 +464,9 @@ def attach_cost_metadata(
                 last_assistant_text_idx = None
         elif role == "assistant" and msg.get("type") in ("text", None):
             content = msg.get("content", "")
+            if (msg.get("metadata") or {}).get("before_app_note") and last_assistant_text_idx is not None:
+                final_indices.append(last_assistant_text_idx)
+                last_assistant_text_idx = None
             if isinstance(content, str) and content.strip() and last_assistant_text_idx is None:
                 last_assistant_text_idx = i
 

@@ -1767,6 +1767,7 @@ def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
     import re
     from urllib.parse import quote
     from app.api.events import _wire
+    from app.core.harness_reminders import mark_reply_before_note
     from app.db.session_questions import is_transcript_only_turn
 
     messages: list[dict] = []
@@ -1836,7 +1837,9 @@ def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
             # not relabel the assistant already executing this turn.
             if current_profile is None or event.get("turn_id") in (None, "backfill"):
                 current_profile = event.get("profile_id")
-            if not event.get("reminder_only"):
+            if event.get("app_note"):
+                mark_reply_before_note(messages)
+            if event.get("content") or not event.get("app_note"):
                 append(event, role="user", content=event.get("content") or "")
         elif kind in ("assistant.text_delta", "assistant.thinking_delta"):
             msg_type = "thinking" if kind == "assistant.thinking_delta" else "text"

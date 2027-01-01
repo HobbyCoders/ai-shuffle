@@ -30,7 +30,7 @@ from typing import List, Dict, Any, Optional, Generator, Tuple
 from datetime import datetime
 
 from app.core.config import settings
-from app.core.harness_reminders import strip_harness_reminders
+from app.core.harness_reminders import mark_reply_before_note, opens_with_check_in, strip_harness_reminders
 from app.core.query_streaming import bound_card_result, extract_mcp_image, is_card_result_tool
 from app.core.session_title import derive_session_title
 from app.core.transcript_tags import first_tagged_text
@@ -1272,6 +1272,8 @@ def _transform_entries(
             if isinstance(content, str):
                 # Harness-injected reminders (memory snapshot, env facts) are
                 # model context, not what the person typed: never show them.
+                if opens_with_check_in(content):
+                    mark_reply_before_note(messages)
                 content = strip_harness_reminders(content)
                 # Check for slash command (e.g., /commit, /ralph-loop)
                 slash_cmd = _parse_slash_command(content)
@@ -1498,6 +1500,8 @@ def _transform_entries(
                                 })
                         elif block.get("type") == "text":
                             # Text block in user content array
+                            if opens_with_check_in(block.get("text")):
+                                mark_reply_before_note(messages)
                             text = strip_harness_reminders(block.get("text", ""))
                             if text and not _is_system_content(text) and not _is_task_notification(text):
                                 has_text_content = True

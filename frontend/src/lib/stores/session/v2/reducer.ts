@@ -1895,7 +1895,8 @@ function reduceInternal(
 				let recorded = false;
 				for (let i = msgs.length - 1; i >= 0; i--) {
 					const m = msgs[i];
-					if (m.role === 'user' && !m.metadata?.not_sent) break;
+					// A reply an app note followed was complete too (keepReplyBeforeNote).
+					if ((m.role === 'user' && !m.metadata?.not_sent) || m.metadata?.before_app_note) break;
 					if (m.role === 'system' && m.systemSubtype === 'info' && m.content === STOPPED_BEFORE_REPLY) {
 						recorded = true;
 					}
@@ -2055,9 +2056,11 @@ function reduceInternal(
 			const content = str(event.content);
 
 			// The app's own note to the agent (a check-in on long background work),
-			// which the server blanked (transcript_replay._wire): no row at all.
-			if (event.reminder_only === true) {
-				return { ...state, messages: keepReplyBeforeNote(state.messages), pendingPumpAck: null, pumpAckBuffer: '' };
+			// which the server cut out (transcript_replay._wire): no row for it.
+			// Agent messages that rode the same prompt still show below.
+			if (event.app_note === true) {
+				state = { ...state, messages: keepReplyBeforeNote(state.messages) };
+				if (!content) return { ...state, pendingPumpAck: null, pumpAckBuffer: '' };
 			}
 
 			// Background-task wake turns persist their synthesized prompt as a
