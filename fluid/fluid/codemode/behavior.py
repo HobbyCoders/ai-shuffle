@@ -9,6 +9,8 @@ to every replica like any memory, keyed ``behavior.<family>.<digest>``:
 * ``family`` is ``all`` or the model family whose behaviour the rule fixes
   (:data:`FAMILIES`). A session renders the ``all`` rules plus its own
   family's, in full, as the ``# Learned behaviour`` section.
+* its scope is the project it was learned in, or ``global`` when the owner's
+  own words say so or the chat had no project (``Synthesizer._lesson_scope``).
 * the learner writes rules at the agent tier (they retire to the archive
   after ``facts.AGENT_TTL`` without a delivery, Recall or re-learning); a
   rule the owner edits becomes
@@ -54,8 +56,8 @@ _FAMILY_PATTERNS = (
 MAX_RULE_CHARS = 300
 MIN_QUOTE_CHARS = 3
 MAX_QUOTE_CHARS = 200
-# Learner-written rules live at once in one store (user-kept rules are not
-# counted). At the cap a new rule is refused and the learner is told to merge.
+# Learner-written rules live at once in one scope, a project or global
+# (user-kept rules are not counted). At the cap a new rule is refused and the learner is told to merge.
 MAX_LEARNED_RULES = 24
 # What one session's ``# Learned behaviour`` section may hold.
 RULES_PROMPT_CHARS = 4_000
@@ -194,6 +196,100 @@ def quote_families(quote: Any, entries: Iterable[dict], *, default: str = "other
             if wanted in _normal(strip_reminders(str(entry.get("text", "")))):
                 found.add(family_for(entry["model"]) if entry.get("model") else default)
     return found
+
+
+# The words that widen a lesson, each a whole phrase: "in every project", "for
+# all of my repos I work on", "no matter which project it is". Not "everywhere"
+# (often all over this app), "every chat" (often this project's) or "any
+# project" (mostly said with a "not").
+_EVERY_PROJECT = re.compile(
+    r"\b(?:(?:in|for|on|across|to) (?:every|all|each)(?: (?:single|one|of|my|our|the)){0,3} (?:projects?|repos?|repositor(?:y|ies))"
+    r"(?: (?:that )?(?:i|we|you) (?:work on|have|own)(?: with you)?)?"
+    r"|no matter (?:what|which) (?:project|repo)(?: it is)?)\b")
+_CLOSING = re.compile(r"(?:,? (?:please|too|as well|always|thanks|from now on|going forward))*[\s.!)\"']*$")
+_NOT_JUST_THIS = re.compile(r",? not (?:just|only) (?:(?:in|for|on) )?(?:here|this(?: (?:one|project|repo))?)\b")
+# What takes the words back.
+_NOT = re.compile(r"\b(?:no|not|nor|none|cannot|never|stop|skip|without|instead of|rather than)\b|n['’]t\b"
+                  r"|\b(?:do|does|did|is|are|was|wo|ca|should|would|could|need)nt\b")
+_ORDER = re.compile(r"\W*(?:(?:ok|please|and|so|also)\b\W*)*(?P<never>(?:no(?! (?:need|reason|point)\b)|never|stop|do not|don['’]?t)\b)?")
+# The "no" that opens a message: "no, ...", "no you ...". Not "no pnpm on the
+# website"; any later "no" is one of _NOT.
+_REPLY = re.compile(r"^\W*no(?=[,.!;:]|$| (?:you|i|we|it|that|the)\b)", re.I)
+# What went wrong, not what the lesson leaves out: "stop guessing", "stop using
+# npm", "stop giving me essays", full stop: any other word may name a project.
+_COMPLAINT = re.compile(
+    r"\W*stop (?:\w+ing|using \w+|(?:giving|sending|showing|telling|asking|writing) me (?:(?:so many|such|these|long|huge) )*"
+    r"(?:essays?|novels?|walls? of text|paragraphs?|summar(?:y|ies)|reports?|lists?|options?|questions?|details?|logs?))[.!]+")
+# An exception or this project named anywhere in the message, before or after.
+_EXCEPT = re.compile(r"\b(?:except|exceptions?|exclud\w+|exempt\w*|however|(?:al)?though|unless|apart from"
+                     r"|aside from|other than|besides|but|only|here|the (?:rest|others?)|otherwise|else"
+                     r"|this (?:one|project|repo|repository|app|site|codebase))\b")
+# Words that add nothing to the lesson: "no, ... and do that in every project".
+_BARE = frozenset("a also always and applies apply as do from goes i it mean now ok please rule same so that this "
+                  "use want yes".split())
+
+
+def _bare(text: str) -> bool:
+    return set(re.findall(r"\w+", text)) <= _BARE
+
+
+def _limited(text: str) -> bool:
+    """Whether an instruction may leave something out: it has a "not" that is
+    more than its first word ("never push to main"), or goes on after that
+    ("don't do this on the website: use pnpm")."""
+    order = _ORDER.match(text)
+    rest = text[order.end():]
+    return bool(_NOT.search(rest) or order["never"] and re.search(r"[,:;]", rest))
+
+
+def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
+    """Whether the user wrote ``words`` in the message ``quote`` is from, and
+    they say the quoted lesson counts in every project. Only the plain ways to
+    say it do, as the last words of the message: "Read the log first in every
+    project", "In every project, read the log first" and "Read the log first.
+    Do that in every project". After any other wording, or with more to come
+    that might take it back, the lesson stays in its project: that costs the
+    user saying it once more, while a wrong yes changes every project."""
+    from fluid.codemode.journal import strip_reminders
+
+    said, lesson = _normal(words), _REPLY.sub("", _normal(quote)).strip(" ,.;:!")
+    for entry in entries:
+        if not (lesson and quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
+            continue
+        text = _REPLY.sub("", strip_reminders(str(entry.get("text", ""))))
+        *earlier, last = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n", text)))]
+        scope = _EVERY_PROJECT.search(last)
+        if (scope and (said in scope[0] or scope[0] in said)
+                and not _EXCEPT.search(_NOT_JUST_THIS.sub("", _normal(text)))
+                and _widens(scope, earlier, last, lesson)):
+            return True
+    return False
+
+
+def _widens(scope: re.Match, earlier: list[str], sentence: str, lesson: str) -> bool:
+    """Whether ``sentence``, by its ``scope``, says that ``lesson``, in it or
+    in the sentence before, counts in every project."""
+    before, after = sentence[:scope.start()], _NOT_JUST_THIS.sub("", sentence[scope.end():])
+    # The one instruction before the scope with nothing in between, or none and
+    # the last sentence has it: of two, the scope may be about the other.
+    told = [part for part in re.split(r"[,;:]|\b(?:and|but|then|while|so)\b", before) if not _bare(part)]
+    closes = bool(_CLOSING.match(after))
+    if closes and not told:
+        # "Do that in every project": the sentence before is the instruction.
+        *earlier, previous = earlier
+        both = _NOT_JUST_THIS.sub("", f"{previous} {sentence}")
+        if lesson not in both or _limited(previous):
+            return False
+        earlier.append(both.replace(lesson, "", 1))
+    # A "not" in any other sentence may be what the lesson leaves out.
+    if sentence.endswith("?") or any(_NOT.search(other) and not _COMPLAINT.fullmatch(other) for other in earlier):
+        return False
+    if not closes:
+        return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence and not _limited(after)
+    if not told:
+        return True
+    between = "" if scope[0] in lesson else before.rpartition(lesson)[2]
+    return len(told) == 1 and lesson in sentence and _bare(between) and not _NOT.search(told[0])
 
 
 # ── frustration ─────────────────────────────────────────────────────────

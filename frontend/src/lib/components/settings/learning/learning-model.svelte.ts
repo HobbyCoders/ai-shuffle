@@ -113,7 +113,8 @@ export function capText(s: LearnerSetup): string {
 export function ruleMeta(r: LearnedRule): string {
 	const who = r.kept ? 'Kept by you' : 'Learned';
 	const ago = agoText(r.updated_at);
-	return [r.applies_label, who, ago].filter(Boolean).join(' · ');
+	const where = r.scope_label === 'All projects' ? null : r.scope_label;
+	return [where, r.applies_label, who, ago].filter(Boolean).join(' · ');
 }
 
 const SKIP_REASONS: Record<string, string> = {

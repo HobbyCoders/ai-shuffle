@@ -868,6 +868,12 @@ def _in_pool(entry):
     return not entry.get("protected") and not _is_rule_key(entry.get("key"))
 
 
+def _learned_rules(doc, scope):
+    """How many of the rules live in ``scope`` were learned, not the owner's own."""
+    return sum(1 for e in doc["entries"] if _is_rule_key(e.get("key")) and not e.get("protected")
+               and e.get("scope", "global") == scope)
+
+
 def _created(entry):
     try:
         return float(entry.get("created_at") or entry.get("updated_at") or 0)
@@ -1263,6 +1269,7 @@ class FactStore:
         their predecessors keep links and age out on their own. Read paths
         repair legacy links too. Text and lifetime are never renewed here.
         """
+        from fluid.codemode.behavior import MAX_LEARNED_RULES
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         records = doc["entries"] + doc["archived"]
@@ -1357,8 +1364,9 @@ class FactStore:
                 else:
                     old.pop("superseded_by", None)
                     old.pop("supersession_confirmed", None)
-                    room = old.get("protected") or _is_rule_key(old.get("key")) or sum(
-                        _in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE
+                    room = old.get("protected") or (
+                        _learned_rules(doc, old.get("scope", "global")) < MAX_LEARNED_RULES if _is_rule_key(old.get("key"))
+                        else sum(_in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE)
                     if (old.get("retired_reason") == "superseded" and room
                             and (old.get("protected") or old.get("expires_at", now + 1) > now)):
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
@@ -1441,7 +1449,7 @@ class FactStore:
     @staticmethod
     def _bound_learned_rules(doc):
         """Hold the learned rules a merge brought together at their own limit
-        (behavior.MAX_LEARNED_RULES), newest first: an older worker's archive
+        in each scope (behavior.MAX_LEARNED_RULES), newest first: an older worker's archive
         can carry many it only moved for room, and those come back live here.
         The owner's own rules always stay, and the order is the one
         every worker picks."""
@@ -1451,7 +1459,10 @@ class FactStore:
                           if _is_rule_key(e.get("key")) and not e.get("protected")),
                          key=lambda e: (float(e.get("updated_at") or _created(e)), _created(e), global_id(e)),
                          reverse=True)
-        gone = {id(e) for e in learned[MAX_LEARNED_RULES:]}
+        scopes: dict[str, list] = {}
+        for e in learned:
+            scopes.setdefault(e.get("scope", "global"), []).append(e)
+        gone = {id(e) for rules in scopes.values() for e in rules[MAX_LEARNED_RULES:]}
         if gone:
             doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
@@ -1853,7 +1864,11 @@ class FactStore:
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but
             # changes its key: that is a revision, not a repeat of the same save.
-            rekey = bool(old) and _is_rule_key(key) and old.get("key") != key
+            # So is one moved by its ID to another scope. Any other memory keeps
+            # its scope in a save that changes nothing else: in the new scope
+            # its words could read as replacing a memory there.
+            rekey = bool(old) and _is_rule_key(key) and (old.get("key") != key or bool(
+                addressed and scope and old.get("scope", "global") != scope))
             if rekey:
                 # Two rows on one rule key replicate as a conflict and drop out
                 # of prompts: a move onto a slot another rule holds is refused,
@@ -2037,6 +2052,7 @@ class FactStore:
                     # family back and a deletion fences each text for the
                     # family it was held under.
                     previous["key"] = old["key"]
+                    previous["scope"] = old.get("scope", "global")
                 history.append(previous)
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
             # Wordings that lost to this one in a sync stay fenced ahead of
@@ -2992,7 +3008,11 @@ class FactStore:
                         entries[entry["id"]] = winner
                         continue
                     # Two edits of one fact that did not know of each other.
-                    first, second = sorted((old, entry), key=standing_order, reverse=True)
+                    # Of two archived copies every worker takes the same: one that
+                    # lost to a newer version, which nothing brings back, then by
+                    # what replaced it.
+                    first, second = sorted((old, entry), reverse=True, key=lambda e: (
+                        standing_order(e), e.get("retired_reason") == NOT_STANDING, str(e.get("superseded_by") or "")))
                     if (second.get("retired_reason") == NOT_STANDING and not first.get("retired_at")
                             and {_edit_key(t) for t in _tips(first)} <= {_edit_key(t) for t in _tips(second)}
                             - {_edit_key(first.get("lost_as") or "")}):

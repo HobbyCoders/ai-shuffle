@@ -187,10 +187,12 @@ def _reflection_outcome(row: dict, error: str) -> str:
 
 
 # ── rules ────────────────────────────────────────────────────────────────
-def _previous_text(previous: dict, family: str) -> str | None:
-    """What Undo restores, naming the earlier family when the learner moved
-    the rule to another one."""
+def _previous_text(previous: dict, family: str, scope: str) -> str | None:
+    """What Undo restores, naming the earlier family or reach when the
+    learner changed it."""
     text = previous.get("text")
+    if text and previous.get("scope") not in (None, scope):
+        text = f"{'All projects' if previous['scope'] == 'global' else 'One project only'}: {text}"
     was = behavior.rule_family(previous.get("key")) if previous.get("key") else None
     if text and was and was != family:
         return f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"
@@ -212,10 +214,10 @@ def _rule_item(entry, project_names, now) -> dict[str, Any]:
         "kept": kept,
         "new": not kept and now - float(entry.get("updated_at") or 0) < NEW_FOR_SECONDS,
         # What an undo brings back; None means undo deletes the rule.
-        "previous_text": None if kept or not history else _previous_text(history[-1], family),
+        "previous_text": None if kept or not history else _previous_text(history[-1], family, scope),
         "scope_label": ("All projects" if scope == "global" else
-                        project_names.get(scope[8:], "Other project") if scope.startswith("project:")
-                        else "Other project"),
+                        project_names.get(scope[8:], "One project") if scope.startswith("project:")
+                        else "One project"),
         "created_at": entry.get("created_at") or None,
         "updated_at": entry.get("updated_at") or None,
         "expires_at": None if kept else entry.get("expires_at") or None,
@@ -337,13 +339,14 @@ def _find_rule(store, rule_id):
     raise HTTPException(404, _NOT_FOUND)
 
 
-def _require_free_key(store, old, key) -> None:
+def _require_free_key(store, old, key, scope=None) -> None:
     """Refuse to move a rule onto a key another rule already holds in its
     scope: of two rows sharing one key only one stands. (The fact store
     refuses it too; this gives the owner a clear message.)"""
-    if old.get("key") == key:
+    rule_id, held = old["id"], old.get("scope", "global")
+    scope = scope or held
+    if old.get("key") == key and scope == held:
         return
-    rule_id, scope = old["id"], old.get("scope", "global")
     doc = store._facts.snapshot(read_only=True)
     for entry in doc["entries"]:
         if (entry["id"] != rule_id and entry.get("key") == key
@@ -410,12 +413,16 @@ def _undo(rule_id, body: RuleVersion):
             raise HTTPException(409, "Undo is only available for three days after the learner changes a rule. Edit or delete it instead.")
         history = old.get("history") or []
         if history and history[-1].get("text"):
-            # A family move recorded the rule's previous key: restore both.
-            key = history[-1].get("key") or old["key"]
-            _require_free_key(store, old, key)
+            # The models and the projects it counted for come back with it.
+            key, scope = history[-1].get("key") or old["key"], history[-1].get("scope")
+            _require_free_key(store, old, key, scope)
             store.save_memory(history[-1]["text"], memory_id=rule_id,
                               expected_revision=body.expected_revision, provenance=old.get("provenance"),
-                              durable=True, key=key, when=old.get("when") or _RULE_WHEN)
+                              durable=True, key=key, scope=scope, when=old.get("when") or _RULE_WHEN)
+            if scope and scope != old.get("scope", "global"):
+                from fluid.codemode.continual import make_room_for_rules
+
+                make_room_for_rules(store, scope, {rule_id})  # it is one more there
             return {"restored": _saved(store, rule_id)}
         if not _forget_rule(store, rule_id, body.expected_revision):
             raise HTTPException(404, _NOT_FOUND)

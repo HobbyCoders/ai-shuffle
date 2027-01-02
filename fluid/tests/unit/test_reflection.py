@@ -766,7 +766,7 @@ async def test_a_quoted_project_preference_is_a_rule_in_that_project_only(tmp_pa
     from fluid.codemode import behavior
 
     store = SkillStore(tmp_path)
-    store.journal_context(session_id="ses_r", project="proj-api")
+    store.journal_context(session_id="ses_r", project="project:api")
     for kind, text in [("user", "Write the migration."), ("assistant", "One migration adds and fills it."),
                        ("user", "No, in this repo I prefer schema and backfill migrations split.")]:
         store.journal_append({"kind": kind, "text": text, "by": "owner"})
@@ -777,9 +777,9 @@ async def test_a_quoted_project_preference_is_a_rule_in_that_project_only(tmp_pa
     await learner(store, provider, "ses_r").drain()
     entries = store._facts.snapshot()["entries"]
     [rule] = [e for e in entries if str(e.get("key") or "").startswith("behavior.")]
-    assert rule["scope"] == "proj-api"
-    assert [e["id"] for e in behavior.rules_for(entries, project="proj-api")] == [rule["id"]]
-    assert behavior.rules_for(entries, project="proj-web") == []  # another repo never gets it
+    assert rule["scope"] == "project:api"
+    assert [e["id"] for e in behavior.rules_for(entries, project="project:api")] == [rule["id"]]
+    assert behavior.rules_for(entries, project="project:web") == []  # another repo never gets it
 
 
 async def test_a_retry_after_a_partial_write_saves_nothing_twice(tmp_path, monkeypatch):

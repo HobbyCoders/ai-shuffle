@@ -655,15 +655,20 @@ Write at most five items, each one of:
   model family that line was talking to ("[user to <family>]"). Prefer
   rewriting a listed rule (its id) to a near-duplicate; replaces= names
   listed rules for the same models and scope that yours makes redundant (they are
-  archived). A rule never grants permission ("without asking", "skip review").
+  archived). A rule counts in the project of this chat. Add everywhere= only
+  when the same [user] line says it holds in every project, those words copied
+  word for word, and quote only the sentence that says so.
+  A rule never grants permission ("without asking", "skip review").
   <rule applies_to="all" quote="exact owner words">When X: do Y.</rule>
   <rule id="m7" replaces="m9 m12" applies_to="all" quote="exact owner words">When X: do Y.</rule>
+  <rule applies_to="all" quote="exact owner words" everywhere="in every project">When X: do Y.</rule>
 - a fact, for something TRUE worth remembering, one fact per item, at most
   500 characters. It is saved as written and nobody reviews it first, so
   write only what this chat clearly establishes and what will still hold in
   a later chat; when unsure, leave it out:
   <fact kind="KIND" scope="global|project" quote="exact owner words" when="When ...">the fact</fact>
-  KIND is owner_preference (how the owner likes things done), owner_fact
+  KIND is owner_preference (how the owner likes things done: it counts in this
+  project, with everywhere= as for a rule), owner_fact
   (about the owner, their machines or accounts) or project (this project's
   code, layout or conventions: scope="project"). The first two need a quote
   copied word for word from a [user] line and are refused without one; for
@@ -805,7 +810,8 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
     from fluid.codemode import behavior, facts
 
     store = synth._store
-    changed = list(synth._apply_rules(text, entries, errors))
+    written: set[str] = set()  # by this chat: none of it makes room for the rest
+    changed = list(synth._apply_rules(text, entries, errors, written))
     # A rule write also names the rules it archived ("merged-rule:<id>",
     # "retired-rule:<id>"); only the rules count as rules.
     counts = {"rules": sum(c.startswith("rule:") for c in changed), "facts": 0}
@@ -845,18 +851,16 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
             # read as the owner's, they became most of the learned rules.
             errors.append(f"{label}: {kind} needs a quote from a [user] line")
             continue
-        scope_attr = "project" if (attrs.get("scope") or
-                                   ("project" if kind == PROJECT else "global")) == "project" else "global"
-        if (kind == OWNER_PREFERENCE and quote and "<" not in body
-                and (scope_attr == "global" or synth._project)):
+        scope_attr = attrs.get("scope") or ("project" if kind == PROJECT else "global")
+        if kind == OWNER_PREFERENCE and quote and "<" not in body:
             # The owner said it: a learned behaviour rule, with the same
-            # quote, permission, injection and cap checks as any rule, and
-            # the fact's scope: a preference about one repository is a rule
-            # there only. One those checks refuse is saved as a fact instead.
-            tag = (f'<rule applies_to="all" scope="{scope_attr}" quote="{quote}">'
+            # quote, permission, injection, scope and cap checks as any rule.
+            # One those checks refuse is saved as a fact instead.
+            tag = (f'<rule applies_to="all" scope="{scope_attr}" quote="{quote}" '
+                   f'everywhere="{attrs.get("everywhere") or ""}">'
                    f"{_preference_rule(body, when)}</rule>")
             refused: list[str] = []
-            rules = synth._apply_rules(tag, entries, refused)
+            rules = synth._apply_rules(tag, entries, refused, written)
             if rules:
                 changed.extend(rules)
                 counts["rules"] += sum(c.startswith("rule:") for c in rules)
@@ -864,7 +868,8 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
             errors.extend(f"{label}: {reason}" for reason in refused)
             if any(behavior.ALREADY_SAID in reason for reason in refused):
                 continue  # the owner's own rule says it: nothing to save
-        scope = synth._resolve_scope(scope_attr) or "global"
+        scope = (synth._lesson_scope(attrs, entries) if kind == OWNER_PREFERENCE
+                 else synth._resolve_scope(scope_attr) or "global")
         row = {"id": proposal_id(kind, scope, body), "kind": kind, "text": body, "scope": scope,
                "sessions": [session], "quote": quote, "when": when,
                **({"summary": summary} if summary else {})}

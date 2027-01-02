@@ -13,7 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from app.api.auth import require_admin
 from app.core.fluid_memory import store_for_owner
 from app.db.async_database import run_sync
-from app.db.projects import get_projects_by_ids
+from app.core.project_resolver import origin_for_legacy_project
+from app.db.projects import get_all_projects, get_projects_by_ids
+from app.db.projects_v2 import get_projects_v2_by_ids
 from fluid.codemode import behavior, facts, standing, triggers
 from fluid.codemode.skills import MAX_MEMORY_CHARS
 from fluid.codemode.transactions import file_transaction
@@ -95,7 +97,13 @@ def _require_metadata_version(entry, expected):
 def _project_names(entries):
     ids = {entry.get("scope", "global")[8:] for entry in entries
            if entry.get("scope", "global").startswith("project:")}
-    return {pid: row["name"] for pid, row in get_projects_by_ids(ids).items()}
+    # A chat's memories are keyed by its project_v2 id, older ones by its first.
+    # A rename changes only this worker's own project, so its name comes first.
+    shared = get_projects_v2_by_ids(ids)
+    mine = {origin_for_legacy_project(p): p["name"] for p in get_all_projects()} if shared else {}
+    names = {pid: row["name"] for pid, row in get_projects_by_ids(ids).items()}
+    names.update((pid, mine.get(row["origin"]) or row["name"]) for pid, row in shared.items())
+    return {pid: name for pid, name in names.items() if name}
 
 
 def _item(entry, status, project_names):

@@ -91,7 +91,7 @@
 				category={CATEGORY}
 			/>
 			</div>
-			<RowGroup title="Rules" count={model.data ? `${rules.length} / ${model.data.limits.learned_rules} learned max` : undefined}>
+			<RowGroup title="Rules" count={model.data ? `${rules.length}` : undefined}>
 			{#if model.loading && !model.data}
 				<p class="st-empty" role="status">Loading rules…</p>
 			{:else if model.data}

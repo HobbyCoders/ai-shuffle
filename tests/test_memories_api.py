@@ -28,6 +28,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(memories, "get_projects_by_ids", lambda ids: {
         pid: {"name": "Garden"} for pid in ids if pid == "garden"
     })
+    monkeypatch.setattr(memories, "get_projects_v2_by_ids", lambda ids: {})
     app = FastAPI()
     app.include_router(memories.router)
     with suppress_changes(), TestClient(app) as client:

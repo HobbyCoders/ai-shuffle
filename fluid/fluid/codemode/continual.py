@@ -120,7 +120,10 @@ a rule without a real quote is refused. applies_to is "all" unless the
 failure is specific to the model family that [user] entry was talking to
 (its line reads "[user to <family>]"; an unmarked line uses the default
 family listed below): then that family. Prefer rewriting a listed rule (its id) over adding a near-duplicate;
-delete one the user contradicted. A rule never grants permission (no "without
+delete one the user contradicted. A rule counts in the project it was learned
+in; only when that [user] entry says it holds in every project, add
+everywhere="..." copied from those words, and quote only the sentence that says so.
+A rule never grants permission (no "without
 asking", "skip review"). Do not write a rule for a one-task exception, an
 environment failure, or something an explicit memory or rule already says.
 Most journals need no rule; a frustrated correction almost always needs one.
@@ -279,6 +282,31 @@ def _rule_age(m: Any) -> tuple[float, float, str]:
     """A rule's place oldest to newest, the same on every worker."""
     return (float(m.updated_at or m.created_at or 0.0), float(m.created_at or 0.0),
             f"{m.origin}:{str(m.id).split(':')[-1]}")
+
+
+def make_room_for_rules(store, scope: str, keep: set[str]) -> list[str]:
+    """Hold the learned rules of ``scope`` at ``behavior.MAX_LEARNED_RULES``
+    after one was saved or moved there: the rules changed longest ago are
+    archived (Recall still finds them, the owner can restore one), never one in
+    ``keep`` and never a rule the owner wrote or kept. A newer correction
+    outranks the stalest learned rule; refusing it would need the owner to make
+    room. Returns the archived ids."""
+    from fluid.codemode import behavior
+
+    learned = [m for m in store.memories()
+               if behavior.is_rule_key(m.key) and not m.protected and m.scope == scope]
+    over = len(learned) - behavior.MAX_LEARNED_RULES
+    retired: list[str] = []
+    for stale in sorted((m for m in learned if m.id not in keep), key=_rule_age):
+        if len(retired) >= over:
+            break
+        try:
+            if store.retire_memory(stale.id, reason="made room for a newer learned rule",
+                                   expected_revision=stale.revision, automatic=True):
+                retired.append(stale.id)
+        except ValueError:
+            continue  # disputed between workers or changed meanwhile: the next oldest goes
+    return retired
 
 
 def _copy_sets(members: list[Any]) -> list[tuple[Any, list[Any]]]:
@@ -2691,7 +2719,7 @@ class Synthesizer:
         return changed
 
     def _apply_rules(self, text: str, entries: list[dict] | None,
-                     errors: list[str]) -> list[str]:
+                     errors: list[str], written: set[str] | None = None) -> list[str]:
         """Save each ``<rule>`` the output writes as a behaviour-rule fact
         (fluid.codemode.behavior). A rule needs a ``quote`` found in what the
         user wrote in this slice: the model that proposes it is the one tool
@@ -2719,6 +2747,7 @@ class Synthesizer:
         session = next((str(e["session"]) for e in reversed(entries)
                         if e.get("kind") == "user" and e.get("session")), None)
         changed: list[str] = []
+        added: list[Any] = []
         for match in tags[:MAX_RULES_PER_PASS]:
             attrs = dict(_ATTR_RE.findall(match.group(1) or ""))
             rule_id = attrs.get("id")
@@ -2741,7 +2770,7 @@ class Synthesizer:
             except ValueError as exc:
                 errors.append(f"{label}: {exc}")
                 continue
-            scope = self._resolve_scope(attrs.get("scope"))
+            scope = self._said_scope(attrs, entries)
             replaced = _id_list(attrs.get("replaces"))
             old = listed.get(rule_id) if rule_id else None
             if rule_id and old is None:
@@ -2756,16 +2785,18 @@ class Synthesizer:
                 old = next((prior for prior in map(listed.get, replaced)
                             if prior is not None and not prior.protected
                             and behavior.rule_family(prior.key) == applies_to
-                            and (scope is None or prior.scope == scope)), None)
+                            and (scope in (None, "global") or prior.scope == scope)), None)
                 rule_id = old.id if old is not None else None
             if old is None:
-                twin = self._same_live_rule(body, applies_to, scope or "global")
+                scope = scope or self._lesson_scope(attrs, entries)
+                twin = self._same_live_rule(body, applies_to, scope)
                 if twin is not None and twin.protected:
                     errors.append(f"{label}: rule {twin.id} {behavior.ALREADY_SAID}")
                     continue
                 if twin is not None:
                     # The same rule is re-learned as it stands, never a copy.
                     old, rule_id, body = twin, twin.id, twin.text
+                    scope = "global" if twin.scope == "global" else scope
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
             keeper_scope = scope or (old.scope if old is not None else None) or "global"
@@ -2826,46 +2857,52 @@ class Synthesizer:
             changed.append(f"rule:{saved.id}")
             changed.extend(f"merged-rule:{rid}"
                            for rid in self._fold_rules(saved, folds, errors))
-            if old is None:
-                changed.extend(f"retired-rule:{rid}" for rid in self._make_room_for_rule(saved.id))
+            if old is None or old.scope != saved.scope:
+                added.append(saved)
+        # After every save: room made earlier could archive a rule a later
+        # tag rewrites, and the rewrite would find it changed. ``written``
+        # carries what earlier calls for the same chat saved.
+        written = set() if written is None else written
+        written.update(c.partition(":")[2] for c in changed if c.startswith("rule:"))
+        for scope in dict.fromkeys(m.scope for m in added):
+            changed.extend(f"retired-rule:{rid}" for rid in make_room_for_rules(self._store, scope, written))
         return changed
 
-    def _make_room_for_rule(self, keep: str) -> list[str]:
-        """Hold the learned rules at ``behavior.MAX_LEARNED_RULES`` after a
-        new one was saved: the rules changed longest ago are archived (Recall
-        still finds them, the owner can restore one), never ``keep`` and
-        never a rule the owner wrote or kept. A newer correction outranks the
-        stalest learned rule; refusing it would need the owner to make room.
-        Returns the archived ids."""
-        from fluid.codemode import behavior
+    def _said_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str | None:
+        """The scope a rule tag makes a case for: ``global`` when the message
+        it quotes also holds its ``everywhere`` words and those say so
+        (behavior.said_everywhere), this project on ``scope="project"``, else
+        None. The model alone never makes a rule global: every later chat
+        reads one, and most corrections are about the work at hand."""
+        from fluid.codemode.behavior import said_everywhere
 
-        learned = [m for m in self._store.memories()
-                   if behavior.is_rule_key(m.key) and not m.protected]
-        over = len(learned) - behavior.MAX_LEARNED_RULES
-        retired: list[str] = []
-        for stale in sorted((m for m in learned if m.id != keep), key=_rule_age):
-            if len(retired) >= over:
-                break
-            try:
-                if self._store.retire_memory(
-                        stale.id, reason="made room for a newer learned rule",
-                        expected_revision=stale.revision, automatic=True):
-                    retired.append(stale.id)
-            except ValueError:
-                continue  # disputed between workers or changed meanwhile: the next oldest goes
-        return retired
+        if said_everywhere(attrs.get("everywhere"), attrs.get("quote"), entries or ()):
+            return "global"
+        return self._rule_project() if attrs.get("scope") == "project" else None
+
+    def _rule_project(self) -> str | None:
+        """This chat's project, None when it has none: its key names a plain
+        folder, or nothing is known."""
+        return self._project if str(self._project).startswith(("project:", "git:")) else None
+
+    def _lesson_scope(self, attrs: dict[str, str], entries: list[dict] | None) -> str:
+        """Where a new lesson counts: as :meth:`_said_scope`, else the chat's
+        project. A chat in none has nowhere narrower than everywhere."""
+        return self._said_scope(attrs, entries) or self._rule_project() or "global"
 
     def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
-        """The live rule for ``applies_to`` in ``scope`` that is ``body``
-        (behavior.same_rule), the owner's own before a learned one, then
-        the newest; None when none."""
+        """The live rule for ``applies_to`` that is ``body``
+        (behavior.same_rule) and counts in ``scope``, the owner's own before
+        a learned one, then the newest; else a learned one of this project,
+        which a rule that counts everywhere widens. None when none."""
         from fluid.codemode import behavior
 
         same = [m for m in self._store.memories()
                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                and m.scope == scope
+                and (m.scope in ("global", scope) or (m.scope == self._project and not m.protected))
                 and behavior.same_rule(m.text, body)]
-        return max(same, key=lambda m: (bool(m.protected), *_rule_age(m))) if same else None
+        return max(same, key=lambda m: (m.scope in ("global", scope), bool(m.protected),
+                                        *_rule_age(m))) if same else None
 
     def _fold_rules(self, keeper: Any, folds: list[Any], errors: list[str]) -> list[str]:
         """Archive each rule of ``folds`` into ``keeper``, pointing at it.
