@@ -381,7 +381,7 @@ Widening what was learned keeps the place in its history, and Undo brings that
 back. A fact with a key is never sorted, and a sorted one takes no key unless
 the save says it holds everywhere: a name holds one value for every project. Nor
 is a rule sorted into a project that has its own version of it. A correction for
-the project alone replaces nothing told outside it.
+the project alone is stored as that project's, like any other.
 
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word
