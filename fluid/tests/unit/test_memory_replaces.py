@@ -375,9 +375,10 @@ async def test_a_memory_in_the_same_words_is_no_way_to_a_name_the_owner_replaced
     await named(store, "The deploy target is alpha.", False, key="deploy.target")
     await named(store, "Deploys go to beta now.", True, replaces=["m1"])
     store.save_memory("The deploy target is gamma.", provenance="session", automatic=not durable, durable=durable)
-    before = store._facts.snapshot()
     out = await named(store, "The deploy target is gamma.", False, key="deploy.target")
-    assert out.is_error and "was itself replaced by" in out.text and store._facts.snapshot() == before
+    # Its own save already says it, so that one is renewed as it is.
+    assert durable or (out.is_error and "was itself replaced by" in out.text)
+    assert [m.key for m in store.memories()] == [None, None]
 
 
 async def test_archived_words_can_be_saved_under_a_free_name(tmp_path):
@@ -436,3 +437,100 @@ async def test_saving_a_replaced_value_again_names_the_one_that_stands(tmp_path)
     await named(store, "Deploys go to beta now.", True, replaces=["m1"])
     out = await named(store, "The deploy target is alpha.", False, key="deploy.target")
     assert out.is_error and "[m2 r1] stays the current fact" in out.text
+
+
+async def test_an_archived_memory_does_not_come_back_under_another_name_than_asked(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    gamma = "The deploy target is gamma."
+    await named(a, gamma, False, key="deploy.target")
+    a.retire_memory("m1", reason="low-value", expected_revision=1)
+    await named(b, "The deploy target is alpha.", False, key="deploy.target")
+    await named(b, "Deploys go to beta now.", True, replaces=["m1"])
+    sync(a, b)
+    assert not (await named(a, gamma, False, key="deploy.backup")).is_error
+    assert {m.text: m.key for m in a.memories()} == {"Deploys go to beta now.": None, gamma: "deploy.backup"}
+
+
+@pytest.mark.parametrize("key", [{}, {"key": "deploy.target"}])
+async def test_a_memory_does_not_move_to_where_another_of_the_owners_has_its_name(tmp_path, key):
+    store = SkillStore(tmp_path)
+    store.save_memory("Here deploys go to one.", key="deploy.target", scope="project:one", protected=True)
+    await named(store, "The deploy target is alpha.", True, key="deploy.target", scope="global")
+    before = store._facts.snapshot()
+    call = {"memory_id": "m1", "expected_revision": 1, "scope": "global"}
+    out = await named(store, "Deploys go to one everywhere.", True, **call, **key)
+    assert out.is_error and "deploy.target exists as [m2 r1]" in out.text and store._facts.snapshot() == before
+
+
+async def test_an_agent_moves_no_memory_onto_a_name_whose_value_the_owner_replaced(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", True, replaces=["m1"])
+    await named(store, "The cache lives in tmp.", False)
+    before, call = store._facts.snapshot(), {"memory_id": "m3", "expected_revision": 1, "key": "deploy.target"}
+    out = await named(store, "The deploy target is gamma.", False, **call)
+    assert out.is_error and "was itself replaced by" in out.text and store._facts.snapshot() == before
+    assert not (await named(store, "The deploy target is gamma.", True, **call)).is_error
+
+
+async def test_a_revision_alone_names_no_memory_of_the_owners(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The user's preferred name is Alex.", True)
+    before = store._facts.snapshot()
+    out = await named(store, "The user's preferred name is Pat.", True, expected_revision=1)
+    assert out.is_error and "profile.name exists as [m1 r1]" in out.text and store._facts.snapshot() == before
+
+
+async def test_a_memory_moves_onto_a_name_whose_value_it_replaces_or_an_agent_gave(tmp_path):
+    for owners in (True, False):
+        store = SkillStore(tmp_path / str(owners))
+        await named(store, "The cache lives in tmp.", True)
+        await named(store, "The deploy target is alpha.", owners, key="deploy.target")
+        call = {"memory_id": "m1", "expected_revision": 1, **({"replaces": ["m2"]} if owners else {})}
+        assert not (await named(store, "Deploys go to beta now.", True, key="deploy.target", **call)).is_error
+        assert [(m.text, m.key) for m in store.memories()] == [("Deploys go to beta now.", "deploy.target")]
+
+
+async def test_an_agent_corrects_its_own_value_under_a_name_once_replaced(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    await named(a, "The deploy target is alpha.", False, key="deploy.target")
+    await named(a, "Deploys go to beta now.", True, replaces=["m1"])
+    await named(b, "The deploy target is gamma.", False, key="deploy.target")
+    sync(a, b)
+    call = {"memory_id": "m1", "expected_revision": 1, "key": "deploy.target"}
+    assert not (await named(b, "The deploy target is delta.", False, **call)).is_error
+
+
+async def test_an_archived_memory_without_a_name_comes_back_as_itself(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False)
+    store.retire_memory("m1", reason="low-value", expected_revision=1)
+    assert not (await named(store, "The deploy target is alpha.", True, key="deploy.target")).is_error
+    assert [(m.id, m.key) for m in store.memories()] == [("m1", "deploy.target")]
+
+
+async def test_repeating_what_is_saved_changes_no_name(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    alpha = "The deploy target is alpha."
+    await named(a, alpha, False, key="deploy.target")
+    await named(b, alpha, True, key="deploy.target")
+    sync(a, b)
+    for store in (a, b):
+        ids = {m.id for m in store.memories()}
+        for key in ("deploy.target", "deploy.backup"):
+            assert not (await named(store, alpha, False, key=key)).is_error
+        assert {m.id for m in store.memories()} == ids and {m.key for m in store.memories()} == {"deploy.target"}
+
+
+async def test_an_agent_brings_no_old_value_back_under_a_new_name(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    await named(a, "The deploy target is alpha.", False, key="deploy.target")
+    await named(a, "Deploys go to beta now.", True, replaces=["m1"])
+    out = await named(a, "The deploy target is alpha.", False, key="deploy.backup")
+    assert out.is_error and "[m2 r1] stays the current fact" in out.text
+    await named(b, "The cache lives in tmp.", False, key="cache.place")
+    c = SkillStore(tmp_path / "c")
+    await named(c, "The cache lives in run.", True, key="cache.place")
+    sync(b, c)
+    out = await named(b, "The cache lives in tmp.", False, key="cache.old")
+    assert out.is_error and "an older version of" in out.text

@@ -426,15 +426,44 @@ def _contending(doc: dict, now: float) -> list[dict]:
             if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
 
 
-def _wording(key, text: str) -> str:
-    """What two values of one key are compared by. Two copies of one behaviour
-    rule that differ only in spacing, letter case or a closing full stop
-    (behavior.same_rule, what the rule key already treats as one rule) are the
-    same rule, not a dispute: the learner's copy fold archives one of them."""
-    if _is_rule_key(key):
-        from fluid.codemode.behavior import rule_identity
-        return rule_identity(text) or text
-    return text
+def _slot(e: dict) -> tuple:
+    """Where one value of a key stands. Two copies of a rule told in different
+    places are no dispute."""
+    return e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or ""
+
+
+def _keep_names(before: dict, doc: dict, saved: str, named: set, automatic: bool) -> None:
+    """Refuse a save, done in ``doc`` but not written, that gave the memory
+    ``saved`` a key it may not have. Settlement archives what loses a key, so a
+    save takes none from the owner's words in a memory it did not name by ID
+    (``named``). And a key whose value was replaced is free only for the
+    owner's words: the learner has none to put there, nor has an agent where
+    the owner's words did the replacing."""
+    entry = next((e for e in doc["entries"] + doc["archived"] if e["id"] == saved), None)
+    if not (entry or {}).get("key"):
+        return
+    slot = _slot(entry)
+    held = [e for e in _contending(before, time.time()) if e.get("key") and _slot(e) == slot]
+    for e in held:
+        if (e.get("protected") and e["id"] != saved and e["id"] not in named
+                and e["text"] != entry["text"]):
+            revision = e.get("revision", 1)
+            raise ValueError(f"{e['key']} exists as [{e['id']} r{revision}]; pass memory_id={e['id']} "
+                             f"expected_revision={revision} to update it, folding in what still holds")
+    if held or entry.get("protected"):
+        return
+    rows = before["entries"] + before["archived"]
+    by_id = {global_id(e): e for e in rows}
+    for e in rows:
+        node, seen = e, set()
+        if not e.get("superseded_by") or not e.get("key") or _slot(e) != slot:
+            continue
+        while node is not None and id(node) not in seen:
+            seen.add(id(node))
+            node = by_id.get(node.get("superseded_by"))
+            if automatic or (node or {}).get("protected"):
+                raise ValueError(f"[{e['id']}] was itself replaced by [{e['superseded_by']}]; "
+                                 "correct that fact instead")
 
 
 def always_applies(entry: "dict | Any") -> bool:
@@ -1571,16 +1600,24 @@ class FactStore:
 
         def places(e):
             family = [("family", named(global_id(e)))]
-            # Two copies of a rule told in different places are no dispute.
-            return family + ([("key", e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or "")]
-                             if e.get("key") else [])
+            return family + ([("key", *_slot(e))] if e.get("key") else [])
+
+        def wording(e):
+            # Two copies of one behaviour rule that differ only in spacing,
+            # letter case or a closing full stop (behavior.same_rule, what
+            # the rule key already treats as one rule) are the same rule,
+            # not a dispute: the learner's copy fold archives one of them.
+            if _is_rule_key(e.get("key")):
+                from fluid.codemode.behavior import rule_identity
+                return rule_identity(e["text"]) or e["text"]
+            return e["text"]
 
         held = {}
         for e in live:
             for place in places(e):
                 held.setdefault(place, []).append(e)
         disputed = {place for place, group in held.items()
-                    if len(group) > 1 and (place[0] == "family" or len({_wording(e["key"], e["text"]) for e in group}) > 1)}
+                    if len(group) > 1 and (place[0] == "family" or len({wording(e) for e in group}) > 1)}
         if not disputed:
             return
         stands = {}
@@ -1772,10 +1809,20 @@ class FactStore:
         with file_transaction(self.lock) if _document is None else nullcontext():
             doc = self._prepare() if _document is None else _document
             all_entries = doc["entries"] + doc["archived"]
+            before = {k: [dict(e) for e in doc[k]] for k in ("entries", "archived")} if _document is None else None
             local = doc["store_id"]
             old = next((e for e in all_entries if e["id"] == memory_id), None) if memory_id else None
             if memory_id and (old is None or not visible_on(old, local)):
                 raise ValueError("Unknown memory ID; a rewrite cannot insert a new fact")
+
+            def commit(saved):
+                if _document is None:
+                    # Putting an earlier version back is a choice of its own (see ``past``).
+                    if past is None and not undo:
+                        _keep_names(before, doc, saved, {e["id"] for e in targets}, automatic)
+                    self._write(doc)
+
+            targets = []
             if automatic and memory_id and expected_revision is None:
                 raise ValueError("Background learning rewrites a fact only at the revision "
                                  "it was shown; nothing was saved")
@@ -1907,29 +1954,6 @@ class FactStore:
                 if holder is not None and holder.get("protected") and not protected:
                     raise ValueError(f"{key} is held by [{holder['id']}], saved at the user's request; an agent "
                                      "cannot replace it unless the user asked for the change")
-            # As _settle_conflicts sees them: it archives what loses a key.
-            live = {id(e): e for e in _contending(doc, time.time())}
-
-            def holds(e, name):
-                return (bool(name) and e.get("key") == name and e.get("scope", "global") == (scope or "global")
-                        and visible_on(e, local))
-
-            def owners(name):
-                """The owner's current value under ``name``, in other words."""
-                return next((e for e in live.values() if holds(e, name) and e.get("protected")
-                             and _wording(name, e["text"]) != _wording(name, text)), None)
-
-            def keep_owners(name, mine):
-                """Refuse a save that would take ``name`` from the owner's
-                words in a memory it did not name by ID."""
-                holder = owners(name)
-                if holder is not None and holder is not mine:
-                    ref = f"memory_id={holder['id']} expected_revision={holder.get('revision', 1)}"
-                    raise ValueError(f"{name} exists as [{holder['id']} r{holder.get('revision', 1)}]; pass {ref} "
-                                     "to update it, folding in what still holds")
-
-            if old is not None and past is None and not undo and is_named(key) and old.get("key") != key:
-                keep_owners(key, old)
             if old is None and past is None:
                 # Another worker's environment fact is never this save's
                 # target. A per-worker save matches this worker's copy, or a
@@ -1947,36 +1971,16 @@ class FactStore:
                                 and not (_is_rule_key(key) or _is_rule_key(e.get("key")))
                                 and fingerprint(e["text"]) == fp))]
 
-                def replaced(e):
-                    return bool(e.get("superseded_by")) and id(e) not in live
-
+                live = {id(e) for e in _contending(doc, time.time())}
                 # Written over a replaced value, other words would stay as
-                # hidden as it is. An archived one whose own name the owner's
-                # value has by now stays there when the save names another.
-                matches = [e for e in matches if (fingerprint(e["text"]) == fp or not replaced(e)) and not (
+                # hidden as it is. And an archived memory in the same words
+                # would come back under the name it had, not the one asked for.
+                matches = [e for e in matches if (fingerprint(e["text"]) == fp or not e.get("superseded_by")) and not (
                     key and id(e) not in live and not e.get("superseded_by") and e.get("retired_reason") != NOT_STANDING
-                    and e.get("key") != key and owners(e.get("key")))]
+                    and e.get("key") not in (None, key))]
                 # A name is its current value's, before any memory in the same words.
-                matches.sort(key=lambda e: not (id(e) in live and holds(e, key)))
+                matches.sort(key=lambda e: not (id(e) in live and key and e.get("key") == key))
                 old = next((e for e in matches if e.get("retired_reason") != NOT_STANDING), None)
-                # However it was found, the save ends up under this name, and
-                # without an ID it takes none from the owner's words.
-                found = old or next(iter(matches), None)
-                name = key or (found or {}).get("key")
-                keep_owners(name, found)
-                if not protected and not any(holds(e, name) for e in live.values()):
-                    # A name whose value was replaced is free for the owner's
-                    # words. The learner has none to put there, nor has an
-                    # agent where the owner's words replaced it.
-                    by_id = {global_id(e): e for e in all_entries}
-                    for e in all_entries:
-                        node, seen = e if holds(e, name) and replaced(e) and e is not found else None, set()
-                        while node is not None and id(node) not in seen:
-                            seen.add(id(node))
-                            node = by_id.get(node.get("superseded_by"))
-                            if automatic or (node or {}).get("protected"):
-                                raise ValueError(f"[{e['id']}] was itself replaced by [{e['superseded_by']}]; "
-                                                 "correct that fact instead")
                 if old is None and matches:
                     # Its words are an older version of a memory: only a save
                     # that names it puts it in the place of the one that stands.
@@ -1992,8 +1996,7 @@ class FactStore:
                         restore=restore, per_worker=per_worker, correction_project=correction_project,
                         replaces=replaces, receipt=receipt, when=when, always=always, require_when=require_when,
                         automatic=automatic, triggers=triggers, summary=summary, check=check, _document=doc)
-                    if _document is None:
-                        self._write(doc)
+                    commit(entry.id)
                     return entry
             if check is not None:
                 # The fact as it will be saved, once the target is resolved and
@@ -2049,8 +2052,6 @@ class FactStore:
                 targets = self._replacement_targets(
                     doc, replaces, text=text, protected=protected, scope=new_scope,
                     worker=new_worker, self_id=old["id"] if old else None, receipt=receipt)
-            else:
-                targets = []
             if stale and (archived_old or is_superseded(old)) and not rekey:
                 # Before anything about it, or what it would replace, is written.
                 if expected_revision is not None and old.get("revision", 1) != expected_revision:
@@ -2068,8 +2069,7 @@ class FactStore:
                         self._supersede(doc, old, targets)
                         self._maintain(doc, keep=old["id"])
                         receipt["replaced"] = self._replaced(old, targets)
-                        if _document is None:
-                            self._write(doc)
+                        commit(old["id"])
                     return self._entry(old)  # already saved at the user's request
                 if durable:
                     raise ValueError("This fact was saved at the user's request; an agent cannot "
@@ -2127,8 +2127,7 @@ class FactStore:
                 if replaced_place:
                     _set_metadata(old, "about", about, doc["store_id"])
                 self._maintain(doc, keep=old["id"])
-                if _document is None:
-                    self._write(doc)
+                commit(old["id"])
                 return self._entry(old)
             if (old and past is None and not rekey and not relocated and not resolves and old["text"] == text
                     and same_authority and old.get("protected", False) == protected and bool(old.get("durable")) == is_durable):
@@ -2140,8 +2139,7 @@ class FactStore:
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
                         doc["entries"].append(old)
                         self._maintain(doc, keep=old["id"])
-                        if _document is None:
-                            self._write(doc)
+                        commit(old["id"])
                     return self._entry(old)
                 if old.get("superseded_by"):
                     if targets:
@@ -2188,10 +2186,10 @@ class FactStore:
                     self._supersede(doc, old, targets)
                 self._maintain(doc, keep=old["id"])
                 receipt["replaced"] = self._replaced(old, targets)
-                if _document is None:
-                    self._write(doc)
+                commit(old["id"])
                 return self._entry(old)
-            if old and old.get("protected") and expected_revision is None:
+            # A bare revision names no memory.
+            if old and old.get("protected") and (expected_revision is None or not memory_id):
                 ref = f"[{old['id']} r{old.get('revision', 1)}]"
                 fix = f"pass memory_id={old['id']} expected_revision={old.get('revision', 1)}"
                 if key and old.get("key") == key:
@@ -2339,8 +2337,7 @@ class FactStore:
                                                        correction_project)
                 except Exception:  # noqa: BLE001 — a hint never fails the save
                     _log.debug("similar-facts hint failed", exc_info=True)
-            if _document is None:
-                self._write(doc)
+            commit(entry["id"])
             return self._entry(entry)
 
     @staticmethod
