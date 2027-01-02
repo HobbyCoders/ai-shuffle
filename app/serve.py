@@ -166,6 +166,7 @@ class IngressApplication:
         if scope["type"] in {"http", "websocket"}:
             scope = dict(scope)
             scope["shuffle.http_shutdown"] = self.shutdown_event
+            scope["shuffle.trusted_proxy_https"] = False
             server = scope.get("server")
             port = server[1] if server else None
             # Unknown sockets are deliberately treated as remote.
@@ -186,17 +187,26 @@ class IngressApplication:
                 await self.app(scope, receive, send)
                 return
             scope["shuffle.ingress"] = "local" if port == self.local_port else "remote"
-            # TLS terminates at the managed tunnel (or the owner's HTTPS
-            # proxy). Only its dedicated loopback listener may attest HTTPS.
-            # Keep the real scheme/peer and owner authority unchanged; headers
-            # on the LAN listener or unknown sockets cannot confer this flag.
+            # Require one unambiguous scheme assertion from the nearest proxy.
+            # Never rewrite the actual scheme or client, or grant owner authority.
+            forwarded_https = [value for name, value in scope.get("headers", [])
+                               if name.lower() == b"x-forwarded-proto"] == [b"https"]
+            # Keep the managed tunnel's dedicated attestation separate: its
+            # account sign-in and return-origin rules depend on this exact flag.
             scope["shuffle.forwarded_https"] = (
                 port == self.remote_port
                 and _loopback_endpoint(server)
                 and _loopback_endpoint(scope.get("client"))
-                and [value for name, value in scope.get("headers", [])
-                     if name.lower() == b"x-forwarded-proto"] == [b"https"]
+                and forwarded_https
             )
+            # An operator may terminate TLS at another proxy on the local
+            # listener. Only explicitly configured direct peers can attest it;
+            # never infer trust from X-Forwarded-For or implicit loopback trust.
+            peer = scope.get("client")
+            if port == self.local_port and forwarded_https and peer:
+                from app.core.request_identity import is_configured_proxy
+
+                scope["shuffle.trusted_proxy_https"] = is_configured_proxy(peer[0])
         await self.app(scope, receive, send)
 
 

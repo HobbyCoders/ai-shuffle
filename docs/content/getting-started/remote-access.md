@@ -120,11 +120,12 @@ When an agent asks for a folder, a machine or a web service, a Vault card appear
 - the AI Shuffle desktop app window;
 - the Android app, signed in to the same HobbyCoders account as the worker;
 - any browser at your worker's remote access address, [signed in with that account and approved](#use-a-browser-away-from-home), Safari on an iPhone included;
-- a browser on the same computer, at `localhost`, when the worker runs without Docker and without the desktop app.
+- a browser on the same computer, at `localhost`, when the worker runs without Docker and without the desktop app;
+- a browser signed in as the owner through a private HTTPS reverse proxy explicitly listed in `TRUSTED_PROXIES` (see [Behind a reverse proxy](/docs/getting-started/install-docker-compose#behind-a-reverse-proxy-optional)).
 
 Anywhere else the Vault stays closed. A browser on your home network or Tailscale over `http://` shows "The Vault is not available on this connection", even when it is signed in as the owner. A phone or browser connected with a pairing code cannot open it either.
 
-**With only a Docker worker,** open its remote access address in a browser, at home too, and sign in with your HobbyCoders account. Approve that browser from one signed in with the owner password. After that you can use **Settings › Vault** and answer Vault cards there. No other computer has to be on.
+**With only a Docker worker,** unless you configured a trusted private HTTPS reverse proxy, open its remote access address in a browser, at home too, and sign in with your HobbyCoders account. Approve that browser from one signed in with the owner password. After that you can use **Settings › Vault** and answer Vault cards there. No other computer has to be on.
 
 **Without a HobbyCoders account,** use the desktop app on another computer: install it (see [Installation](/docs/getting-started/installation)) and join it to the Docker worker's [worker network](/docs/features/worker-network) with an invite. Sign-ins you add there under **Settings › Vault** sync to the Docker worker. When an agent asks for access, open that chat in the desktop app and answer the card with a saved sign-in. That computer must be on when you answer.
 

@@ -53,7 +53,7 @@ UNSUPPORTED_OWNER = "Unknown control action"
 
 _WHERE = ("in the desktop app window, in the Android app signed in to the worker's HobbyCoders account, or in "
           "any browser at this worker's remote access address (Settings > Devices > Shuffle account), signed in "
-          "with that account.")
+          "with that account, or at an HTTPS address served by an explicitly trusted reverse proxy.")
 INSECURE_TRANSPORT = "The Vault is not available on this connection. Open this chat " + _WHERE
 INSECURE_SETTINGS = "The Vault is not available on this connection. Open Settings " + _WHERE
 
@@ -64,14 +64,16 @@ def private_transport(request: Request, message: str = INSECURE_TRANSPORT) -> No
     Accepted: the local listener from loopback (with the desktop's per-launch
     token when the desktop started the worker), a TLS socket, or the managed
     remote listener, whose ``shuffle.forwarded_https`` flag is derived from the
-    accepting socket in app.serve and cannot be set by a request header on any
-    other listener. A browser tab on localhost beside the desktop app, plain
-    HTTP from the LAN, and forwarded-proto headers on the local listener are
-    refused.
+    accepting socket in app.serve. The local listener can also accept an HTTPS
+    assertion from an explicitly configured direct reverse proxy, via a
+    separate socket-derived flag. A browser tab on localhost beside the desktop
+    app, plain HTTP from the LAN and untrusted forwarded-proto headers are
+    refused. None of these transport checks confer owner authority.
     """
     from app.core.owner_auth import loopback_request
     if (request.url.scheme != "https"
             and request.scope.get("shuffle.forwarded_https") is not True
+            and request.scope.get("shuffle.trusted_proxy_https") is not True
             and not loopback_request(request)):
         raise HTTPException(403, message)
     if getattr(request.state, "preview_grant", None) is not None:
