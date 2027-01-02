@@ -789,11 +789,12 @@ def after_this_run(
             "Bash started, after this run ends. Fluid's own Bash, where "
             "listed, says how to leave a server running."
         )
+    warning = "Do not rely on a background task after this run ends"
     if "Bash" not in tools:
-        return None
+        return warning + "." if "Monitor" in tools else None
     from fluid.tools.builtins.bash import DETACHED_SERVER
 
-    return "Do not rely on a background task after this run ends: " + (
+    return warning + ": " + (
         "a server that must stay up is started with Bash, detached, as its "
         "description says." if tool_docs else
         "start a server that must stay up with Bash as " + DETACHED_SERVER
@@ -843,7 +844,6 @@ def _tools_section(p: PromptProfile) -> str | None:
         bullets.append(
             "- Run slow shell work (test suites, builds, servers, watchers) in "
             "Monitor and keep working meanwhile."
-            + ("" if p.attended else " Do not rely on them after this run ends.")
         )
     if not p.attended:
         after = after_this_run(t, delegated=p.delegated, tool_docs=p.tool_docs)
