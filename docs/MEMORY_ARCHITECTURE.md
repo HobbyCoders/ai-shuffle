@@ -376,9 +376,10 @@ Whatever picks memories for a chat asks `facts.counts_in`, never the scope.
 Settings > Memory shows it as New with Undo, which clears the note; the newest
 stamp wins on every worker, whoever wrote the words it is beside. Saving the
 memory for another place, or having it replace one that is told elsewhere,
-clears it too; an update from its own project that names no place does not, and
-one from another project under its key is refused. Widening what was learned
-keeps the place in its history, and Undo brings that back.
+clears it too; an update from its own project that names no place does not.
+Widening what was learned keeps the place in its history, and Undo brings that
+back. A fact with a key is never sorted, and giving one a key clears the note:
+a name holds one value for every project.
 
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word

@@ -135,8 +135,9 @@ ALWAYS_CHARS = 3000
 # is a fourth, merged and passed on the same way. ``about`` (the one project a
 # memory saved for every project is about, see FactStore.place) is a fifth: it
 # decides who is told, and nothing else. The memory keeps its scope, so its
-# slot, what it replaced and how its copies sync are as if it were not there,
-# and a worker that predates it goes on telling every chat.
+# what it replaced and how its copies sync are as if it were not there, and a
+# worker that predates it goes on telling every chat. A named fact (one with a
+# key) has none: its name holds one value wherever its scope counts.
 METADATA_FIELDS = ("when", "always", "triggers", "summary", "about")
 #: Those about a memory's words; the others are about the memory itself.
 WORDING_FIELDS = tuple(f for f in METADATA_FIELDS if f not in ("always", "about"))
@@ -355,11 +356,16 @@ def metadata_stamp(entry: dict, field: str) -> tuple[float, str]:
     return _NO_STAMP
 
 
+def is_named(key) -> bool:
+    """Whether ``key`` names a fact's slot, as against a behaviour rule's key."""
+    return bool(key) and not _is_rule_key(key)
+
+
 def counts_in(entry: dict) -> str:
     """Where ``entry`` counts, so whose chats are told it: its scope, or the
     one project a memory for every project is ``about``."""
     scope = entry.get("scope") or "global"
-    return entry.get("about") or scope if scope == "global" else scope
+    return entry.get("about") or scope if scope == "global" and not is_named(entry.get("key")) else scope
 
 
 def _stand_in(new: dict, old: dict, store_id: str) -> None:
@@ -1549,7 +1555,8 @@ class FactStore:
 
         def places(e):
             family = [("family", named(global_id(e)))]
-            return family + ([("key", e.get("scope", "global"), e["key"], e.get("worker") or "")]
+            # Two copies of a rule told in different places are no dispute.
+            return family + ([("key", counts_in(e), e["key"], e.get("worker") or "")]
                              if e.get("key") else [])
 
         def wording(e):
@@ -1799,12 +1806,9 @@ class FactStore:
                 # exists, rather than guessing a correction's target scope.
                 scopes = {scope} if scope is not None else {"global", correction_project}
                 scopes.discard(None)
-                # A past version is corrected only by its ID, above, and so is
-                # a memory about a project this one is not.
+                # A past version is corrected only by its ID, above.
                 candidates = [e for e in all_entries if e.get("key") == key and not _past_version(e)
-                              and {e.get("scope", "global"), counts_in(e)} & scopes
-                              and (not e.get("about") or counts_in(e) in (scope, correction_project))
-                              and visible_on(e, local)]
+                              and e.get("scope", "global") in scopes and visible_on(e, local)]
                 # A slot's confirmed predecessors keep their key in the
                 # archive; the current value is the one to correct.
                 current = [e for e in candidates
@@ -1823,7 +1827,7 @@ class FactStore:
                 if candidates:
                     old = candidates[0]
                     memory_id = old["id"]
-            if old is not None and (scope is None or scope == old.get("about")):
+            if old is not None and (scope is None or (scope == old.get("about") and not is_named(key))):
                 scope = old.get("scope", "global")
             # Scope-sensitive canonical keys and tombstones must use the
             # resolved correction scope, not the new-fact global default.
@@ -1919,16 +1923,6 @@ class FactStore:
                     if _document is None:
                         self._write(doc)
                     return entry
-            if key and not per_worker and any(
-                    e.get("key") == key and e.get("about") and e.get("scope", "global") == (scope or "global")
-                    and counts_in(e) not in (place, correction_project) and fingerprint(e["text"]) != fp
-                    and visible_on(e, local) and not (addressed and e is old)
-                    for e in [*doc["entries"], *([old] if old else [])]):
-                # Whatever this save matched, it would take the slot from a
-                # memory its project is not told, which it cannot mean to
-                # correct.
-                raise ValueError(f"{key} is held by a memory about another project; save this one under "
-                                 "another key or for this project only; nothing was saved")
             if check is not None:
                 # The fact as it will be saved, once the target is resolved and
                 # before any write: a correction keeps its when-line unless it
@@ -1983,6 +1977,14 @@ class FactStore:
                     worker=new_worker, self_id=old["id"] if old else None, receipt=receipt)
             else:
                 targets = []
+            if stale and archived_old and not rekey:
+                # Before anything about it, or what it would replace, is written.
+                if expected_revision is not None and old.get("revision", 1) != expected_revision:
+                    raise ValueError("Memory changed since it was read; recall it before retrying")
+                if targets:
+                    raise ValueError(f"[{old['id']}] was itself replaced by "
+                                     f"[{old['superseded_by']}]; correct that fact instead")
+                return self._entry(old)
             if old and old.get("protected") and not protected:
                 if (durable and old["text"] == text
                         and not self._metadata_differs(old, when, always, triggers, summary)):
@@ -2016,12 +2018,6 @@ class FactStore:
             # resolved above; an unkeyed new save has no slot to compare.
             if expected_revision is not None and old and old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before retrying")
-            if stale and archived_old and not rekey:
-                # Before its tier, words or anything else could be written.
-                if targets:
-                    raise ValueError(f"[{old['id']}] was itself replaced by "
-                                     f"[{old['superseded_by']}]; correct that fact instead")
-                return self._entry(old)
             if automatic and not addressed and key:
                 # Nor does repeating one value take the slot of another.
                 holder = next((e for e in doc["entries"] if e is not old and e.get("key") == key and e["text"] != text
@@ -2175,8 +2171,8 @@ class FactStore:
                          **_rule_fences(entry, key, text, history, reserve),
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
-            if replaced_place:
-                _set_metadata(entry, "about", about, local, at=now)
+            if replaced_place or (entry.get("about") and is_named(key)):
+                _set_metadata(entry, "about", "" if is_named(key) else about, local, at=now)
             entry.pop("contested", None)  # fenced above
             entry.pop("learned", None)
             if automatic and not undo:
@@ -2587,7 +2583,8 @@ class FactStore:
         with file_transaction(self.lock):
             doc = self._prepare()
             old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
-            if old is None or old.get("scope", "global") != "global" or (old.get("about") or "") == project:
+            if (old is None or old.get("scope", "global") != "global" or (old.get("about") or "") == project
+                    or (project and is_named(old.get("key")))):
                 return False
             if old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before retrying")

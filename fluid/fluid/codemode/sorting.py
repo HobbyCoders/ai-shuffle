@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from fluid.codemode.facts import _NO_STAMP, MemoryStorageError, metadata_stamp
+from fluid.codemode.facts import _NO_STAMP, MemoryStorageError, is_named, metadata_stamp
 
 SORT_VERSION = 1
 SORT_KIND = "memory-sort"
@@ -59,11 +59,11 @@ def sortable(entry: dict) -> bool:
     (another's ID carries its store), counts everywhere, and no one chose
     that. What the owner wrote on the Memory page is as he wants it, and
     one that was placed before, or counted in a project, was put back or widened
-    on purpose."""
+    on purpose. One with a name holds it for every project."""
     return (":" not in str(entry["id"]) and entry.get("scope", "global") == "global"
             and metadata_stamp(entry, "about") == _NO_STAMP
             and not entry.get("superseded_by") and not entry.get("worker")
-            and not str(entry.get("key") or "").startswith("memory.coexist.")
+            and not is_named(entry.get("key"))
             and not (entry.get("saved_by") == "user" and not entry.get("source_session"))
             and all(h.get("scope", "global") == "global" for h in entry.get("history") or []))
 

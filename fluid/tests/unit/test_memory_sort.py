@@ -378,26 +378,6 @@ async def test_a_refused_save_leaves_it_where_it_was(tmp_path):
         assert entry(store, kept.id) == before
 
 
-@pytest.mark.parametrize("scope", [None, "global", "own"])
-async def test_a_keyed_correction_finds_only_what_its_project_is_told(tmp_path, scope):
-    store = SkillStore(tmp_path)
-    kept = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
-    await sort(store, about(website="Website"))
-    before = entry(store, kept.id)
-
-    def correct(project):
-        return save(store, "It deploys to beta.", asked=False, key="deploy.target", expected_revision=1,
-                    scope=project if scope == "own" else scope, correction_project=project)
-    if scope == "own":
-        assert correct(SHOP).id != kept.id  # a slot of its own
-    else:
-        with pytest.raises(ValueError, match="memory_id"):
-            correct(SHOP)
-    assert entry(store, kept.id) == before
-    assert correct(SITE).id == kept.id
-    assert where(store, kept.id) == ("global" if scope == "global" else SITE)
-
-
 async def test_tidying_does_not_drop_the_copy_other_projects_are_told(tmp_path):
     store = SkillStore(tmp_path)
     text = "The website deploys with make release."
@@ -450,24 +430,6 @@ async def test_remember_says_where_a_corrected_memory_counts(tmp_path):
     assert not out.is_error and f"({SITE}; " in out.text
 
 
-@pytest.mark.parametrize("project", [SHOP, None])
-@pytest.mark.parametrize("scope", [{}, {"scope": "global"}])
-async def test_remember_does_not_overwrite_what_its_chat_is_not_told(tmp_path, project, scope):
-    store = SkillStore(tmp_path)
-    kept = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
-    await sort(store, about(website="Website"))
-    before = store._facts.snapshot()["entries"]
-    call = {"text": "It deploys to beta.", "when": "When deploying", "key": "deploy.target", **scope}
-    for revision in ({}, {"expected_revision": kept.revision}):
-        out = await remember({**call, **revision}, ctx(store, project))
-        assert out.is_error and store._facts.snapshot()["entries"] == before
-    # In the project itself it is an update, and stays there unless told otherwise.
-    for text in (call["text"], call["text"], "It deploys to gamma."):
-        out = await remember({**call, "text": text}, ctx(store, SITE))
-        assert not out.is_error
-        assert [(m.id, m.text, m.counts_in) for m in store.memories()] == [(kept.id, text, scope.get("scope", SITE))]
-
-
 async def test_tidying_does_not_bring_back_what_a_sorted_memory_replaced(tmp_path):
     store = SkillStore(tmp_path)
     old = save(store, "The website deploys by hand.", asked=False)
@@ -517,19 +479,67 @@ async def test_remembering_what_was_replaced_changes_nothing(tmp_path, words, le
         assert (after["entries"], after["archived"]) == (before["entries"], before["archived"])
 
 
-async def test_a_memory_matched_by_its_words_does_not_take_another_projects_key(tmp_path):
+async def test_a_fact_with_a_name_is_not_sorted(tmp_path):
+    """A name holds one value for every project, whoever corrects it."""
     store = SkillStore(tmp_path)
-    shop = save(store, "The shop deploys to beta.", asked=False, durable=False)
-    site = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
-    await sort(store, about(shop="Shop", website="Website"))
+    kept = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
+    assert not sorting.sortable(entry(store, kept.id))
+    await sort(store, about(website="Website"))
+    assert where(store, kept.id) == "global" and not store.place_memory(kept.id, SITE, expected_revision=kept.revision)
+    for project, text in ((SHOP, "The website deploys to beta."), (None, "The website deploys to gamma.")):
+        out = await remember({"text": text, "when": "When deploying", "key": "deploy.target"}, ctx(store, project))
+        assert not out.is_error and [(m.id, m.text, m.counts_in) for m in store.memories()] == [(kept.id, text, "global")]
+
+
+@pytest.mark.parametrize("scope", ["global", SITE])
+async def test_naming_a_sorted_memory_ends_the_note(tmp_path, scope):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys to alpha.", asked=False)
+    await sort(store, about(website="Website"))
+    save(store, "The website deploys to beta.", asked=False, memory_id=kept.id, expected_revision=kept.revision,
+         key="deploy.target", scope=scope)
+    only, = store._facts.snapshot()["entries"]
+    assert (only["scope"], only.get("about"), facts.counts_in(only)) == (scope, None, scope)
+    # Named on a worker that had not heard of the move: the name decides.
+    assert facts.counts_in({**only, "scope": "global", "about": SHOP}) == "global"
+
+
+@pytest.mark.parametrize("scope", [{}, {"scope": "global"}])
+async def test_an_update_from_its_own_project_leaves_it_there(tmp_path, scope):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys to alpha.", asked=False)
+    await sort(store, about(website="Website"))
+    for text in ("The website deploys to alpha.", "the website  deploys to Alpha."):
+        out = await remember({"text": text, "when": "When deploying", **scope}, ctx(store, SITE))
+        assert not out.is_error
+        assert [(m.id, m.counts_in) for m in store.memories()] == [(kept.id, scope.get("scope", SITE))]
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_editing_a_sorted_rule_leaves_the_copy_other_projects_are_told(tmp_path, first):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    text = "When changing the website: check it on a phone."
+    here, there = (s.save_memory(text, provenance="user", protected=True, key=behavior.rule_key("all", text),
+                                 when="When working with the owner", source_session="chat") for s in (a, b))
+    await sort(a, about(website="Website"))
+    sync(a, b)
+    a.save_memory("When changing the website: check it on a tablet.", memory_id=here.id, expected_revision=here.revision,
+                  provenance="user", protected=True)
+    for _ in range(3):
+        sync(*((a, b) if first == "a" else (b, a)))
+    for store in (a, b):
+        assert {(e["text"], facts.counts_in(e)) for e in store._facts.snapshot()["entries"]} == {
+            (text, "global"), ("When changing the website: check it on a tablet.", SITE)}
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_replaced_memory_keeps_its_place_when_an_agent_says_it_replaces_another(tmp_path, asked):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deploys by hand.", asked=asked)
+    other = save(store, "Write short commit messages.", asked=False)
+    await sort(store, about(website="Website"))
+    save(store, "The website deploys with make release.", asked=asked, replaces=[old.id])
     before = store._facts.snapshot()
-    call = {"text": shop.text, "when": "When deploying", "key": "deploy.target"}
-    for named in ({}, {"memory_id": shop.id, "expected_revision": shop.revision}):
-        out = await remember({**call, **named}, ctx(store, SHOP))
-        after = store._facts.snapshot()
-        assert out.is_error and "another project" in out.text
-        assert (after["entries"], after["archived"]) == (before["entries"], before["archived"])
-    # Named by its ID, the one that holds it is still corrected from anywhere.
-    out = await remember({"text": "The website deploys to gamma.", "memory_id": site.id, "key": "deploy.target",
-                          "expected_revision": site.revision}, ctx(store, SHOP))
-    assert not out.is_error and where(store, site.id) == SITE
+    out = await remember({"text": old.text, "when": "When deploying", "replaces": [other.id]}, ctx(store, SHOP))
+    after = store._facts.snapshot()
+    assert out.is_error and (after["entries"], after["archived"]) == (before["entries"], before["archived"])
