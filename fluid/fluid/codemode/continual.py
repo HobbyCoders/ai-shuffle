@@ -337,7 +337,8 @@ def _rule_merge_listing(groups: dict[tuple[str, str], list[Any]]
     """One merge call's input: whole groups, each rule under its group's
     heading, while they fit in RULE_MERGE_PROMPT_CHARS. A first group past it
     is listed in parts, a call each: a request cut short would leave rules
-    unread and yet recorded as checked. Returns the text, the groups listed
+    unread and yet recorded as checked. No part is a single rule, which has
+    nothing to be compared with: one left over goes with the part before it. Returns the text, the groups listed
     (only their rules can be merged) and what is left for further calls."""
     from fluid.codemode.behavior import FAMILY_LABELS
 
@@ -350,10 +351,10 @@ def _rule_merge_listing(groups: dict[tuple[str, str], list[Any]]
         room, part = RULE_MERGE_PROMPT_CHARS - 100, []
         for m in members:
             room -= len(m.id) + len(m.text) + 4
-            if room < 0 and not shown:
+            if room < 0 and not shown and len(part) >= 2 and len(members) - len(part) >= 2:
                 break
             part.append(m)
-        if len(members) - len(part) >= 2:
+        if len(members) > len(part):
             left[(family, scope)] = members[len(part):]
         members = part
         block = [f"## {FAMILY_LABELS.get(family, family)}, {where}",

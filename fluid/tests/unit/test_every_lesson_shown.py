@@ -438,9 +438,10 @@ def test_a_group_too_long_for_one_merge_call_is_listed_in_parts(tmp_path):
         text, shown, left = continual._rule_merge_listing(left)
         assert len(text) <= continual.RULE_MERGE_PROMPT_CHARS
         for group in shown.values():
+            assert len(group) >= 2  # one alone has nothing to be compared with
             assert all(f"[{m.id}] {m.text}" in text for m in group)
             seen += [m.id for m in group]
-    assert len(seen) == len(set(seen)) >= 149
+    assert sorted(seen) == sorted(m.id for m in members)
 
 
 def test_an_expired_date_neither_ends_a_lesson_nor_wears_out_the_copy_kept_of_the_list(tmp_path, monkeypatch):
