@@ -80,13 +80,16 @@ _FULL_TOOLSET = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
 # announced by name in the deferred-tool catalog and loadable with ToolSearch,
 # but their schemas stay out of every request until the run asks for one.
 # Delegation, messaging, memory, session and usage tools serve a person or a
-# long-lived session; a piped run starts with the core coding tools only. The
-# prompt leaves out prose about them the same way. Which of them a given run
+# long-lived session; a piped run starts with the core coding tools only.
+# Monitor, Plan, Note and AskUser were sent with every request of such a run
+# and used in few or none of 240 measured ones. The prompt leaves out prose
+# about all of these the same way. Which of them a given run
 # defers is unattended_deferrals' decision.
 UNATTENDED_DEFERRED_TOOLS = frozenset({
     "Task", "Swarm", "ListAgents", "SendMessage",
     "Remember", "Recall", "Forget", "Ledger", "GetUsage",
     "SessionSearch", "SessionView", *HOST_ONLY_TOOL_NAMES,
+    "Monitor", "Plan", "Note", "AskUser",
 })
 
 # Builtins only the native loop can serve. Each needs a host capability that
@@ -770,6 +773,34 @@ plain line, never buried.
 needs them."""
 
 
+def after_this_run(
+    tools: frozenset[str], *, delegated: bool, tool_docs: bool,
+) -> str | None:
+    """What a one-shot run, or a subagent of one, may count on after it ends.
+
+    Its process takes every monitored command with it. Bash's description says
+    how to leave a server up, so the recipe is here only when the request lacks
+    that description. The ``claude`` CLI's own Bash cannot leave one up, and
+    the session may list no other.
+    """
+    if delegated:
+        return (
+            "Do not rely on a background task, or on anything the CLI's own "
+            "Bash started, after this run ends. Fluid's own Bash, where "
+            "listed, says how to leave a server running."
+        )
+    warning = "Do not rely on a background task after this run ends"
+    if "Bash" not in tools:
+        return warning + "." if "Monitor" in tools else None
+    from fluid.tools.builtins.bash import DETACHED_SERVER
+
+    return warning + ": " + (
+        "a server that must stay up is started with Bash, detached, as its "
+        "description says." if tool_docs else
+        "start a server that must stay up with Bash as " + DETACHED_SERVER
+    )
+
+
 def _tools_section(p: PromptProfile) -> str | None:
     t = p.tools
     bullets: list[str] = []
@@ -800,21 +831,24 @@ def _tools_section(p: PromptProfile) -> str | None:
             "tools keep their plain names; where both offer one, either works, "
             "and the prefixed one runs under this harness's permission rules."
         )
-    if "Monitor" in t and "Bash" in t and not p.attended:
+    if "Bash" in t and not p.attended:
         # Nobody needs the turn back early, and a parked build is a turn ended
         # on work whose result the next step needs. Monitor's description
         # says the same (mark_unattended), on either engine leg. Without Bash
         # there is no foreground to run in, so the Monitor advice below stays.
         bullets.append(
             "- Run builds, downloads, installs and test suites as foreground "
-            "Bash with a generous timeout: the next step needs their result. "
-            "Monitor is for servers, watchers and jobs that outlast a Bash call."
+            "Bash with a generous timeout: the next step needs their result."
         )
     elif "Monitor" in t:
         bullets.append(
             "- Run slow shell work (test suites, builds, servers, watchers) in "
             "Monitor and keep working meanwhile."
         )
+    if not p.attended:
+        after = after_this_run(t, delegated=p.delegated, tool_docs=p.tool_docs)
+        if after:
+            bullets.append("- " + after)
     if "Task" in t:
         bullets.append(
             "- Use Task to delegate self-contained, context-heavy work when "

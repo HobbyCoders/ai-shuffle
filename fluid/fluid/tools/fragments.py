@@ -36,6 +36,10 @@ CI_WAIT_GUIDANCE = (
     "immediate 'no checks reported' means not started yet, never success."
 )
 
+# ``ctx.extra`` key: this engine serves a one-shot run, whose process ends with
+# its answer (``fluid.cli.config.mark_unattended``).
+ONE_SHOT_RUN_KEY = "one_shot_run"
+
 # Bash/Monitor — process isolation between calls.
 FRESH_PROCESS = (
     "Each call is a fresh process: environment variables, shell functions and "

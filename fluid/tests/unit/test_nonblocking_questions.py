@@ -250,7 +250,10 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
 
     monkeypatch.setattr(sys, "stdin", io.StringIO())  # not a terminal
     config = HarnessConfig.from_dict(BUILTIN_DEFAULTS)
-    provider = ScriptedProvider([ask(), _text("Went with eu-west (assumed).")])
+    provider = ScriptedProvider([
+        _tool("t0", "ToolSearch", '{"query": "select:AskUser"}'),
+        ask(), _text("Went with eu-west (assumed)."),
+    ])
     store = MemoryStore()
     sid = (await store.create_session()).session_id
     out = io.StringIO()
@@ -258,7 +261,7 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
     rc = await run_once(config, store, "deploy it", provider=provider, out=out, session_id=sid)
 
     assert rc == 0
-    assert provider.calls == 2  # the model continued in the same turn
+    assert provider.calls == 3  # the model continued in the same turn
     result_block = provider.requests[-1].messages[-1].content[-1]
     answer = "".join(part.text for part in result_block.content)
     assert answer == ask_user.NO_USER_ANSWER
@@ -268,8 +271,10 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
     events = await store.events_since(sid, 0)
     assert not any(isinstance(e, QuestionRequest) for e in events)
 
-    # What the model was shown never promises an answer.
-    request = provider.requests[0]
+    # What the model was shown never promises an answer. The schema is there
+    # once asked for: nobody can answer, so it is not sent unasked.
+    assert "AskUser" not in {t["name"] for t in provider.requests[0].tools}
+    request = provider.requests[1]
     system = request.system if isinstance(request.system, str) else "\n".join(
         str(b.get("text", "")) for b in request.system)
     description = next(t["description"] for t in request.tools if t["name"] == "AskUser")

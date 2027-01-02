@@ -53,6 +53,7 @@ from fluid.tools.fragments import (
     DONT_PREDICT_PENDING,
     END_TURN_ON_BACKGROUND,
     FRESH_PROCESS,
+    ONE_SHOT_RUN_KEY,
 )
 from fluid.tools.registry import (
     BackgroundTaskReceipt,
@@ -89,15 +90,27 @@ USE_FOR_ATTENDED = (
     "webpack/vite/cargo builds, full suites and installs. "
 )
 USE_FOR_UNATTENDED = (
-    "Use for servers, watchers and jobs that outlast a foreground Bash call. Run "
+    "Use for watchers, jobs that outlast a foreground Bash call and servers needed "
+    "only during this run. Run "
     "builds, downloads, installs and test suites as foreground Bash with a generous "
     "timeout instead: the next step needs their result. "
 )
 
 
-def unattended_description(text: str) -> str:
-    """``text`` (a :func:`describe` result) with the unattended when-to-use advice."""
-    return text.replace(USE_FOR_ATTENDED, USE_FOR_UNATTENDED)
+_MUST_EXIT = "The command must exit unless serves=true;"
+# A one-shot run's process ends with its answer, and its host ends with it.
+NOT_AFTER_THE_RUN = (
+    "Nothing started here can be relied on after this run ends, so it cannot "
+    "provide a server that must stay up. "
+)
+
+
+def unattended_description(text: str, *, foreground: bool) -> str:
+    """``text`` (a :func:`describe` result) for a one-shot run. ``foreground``
+    says the session has Bash, to run a build or install in instead."""
+    if foreground:
+        text = text.replace(USE_FOR_ATTENDED, USE_FOR_UNATTENDED)
+    return text.replace(_MUST_EXIT, NOT_AFTER_THE_RUN + _MUST_EXIT)
 
 
 def describe(
@@ -149,7 +162,7 @@ def describe(
         "Start every known independent job before ending the turn (one park "
         "covers several); do not start a Monitor then wait yourself: end the "
         "turn." + park + "\n\n"
-        "The command must exit unless serves=true; completion fires only on "
+        + _MUST_EXIT + " completion fires only on "
         "exit: an unbounded tail -f, inotifywait -m or while true keeps the "
         "session parked. For 'tell me when X is ready', use a self-terminating "
         "job wait subcommand when available, not a custom loop; otherwise bound "
@@ -239,6 +252,15 @@ def serving_text(task_id: str) -> str:
         "notified if it stops or dies. Do not sleep or poll waiting on it; "
         "reading its output when you actually need it is fine."
     )
+
+
+# Added to that receipt in a one-shot run, whose final message would otherwise
+# report a server that is gone when the user reads it.
+ONLY_THIS_RUN = (
+    "This is a one-shot run: do not rely on a Monitor process after it ends. If "
+    "the task wants the server left running, stop this one and start it "
+    "detached from a shell command instead."
+)
 
 
 # ─── Spawn-time lint ─────────────────────────────────────────────────────────
@@ -349,6 +371,7 @@ def spawn_warning(
     *,
     serves: bool = False,
     budget_seconds: int | None = None,
+    one_shot: bool = False,
 ) -> str | None:
     """A pointed warning to staple onto the receipt, or None when clean.
 
@@ -375,6 +398,7 @@ def spawn_warning(
                 "session ends. If it is meant to stay up, re-run it with "
                 "`serves: true`; if you want a result, run the thing that "
                 "produces one."
+                + (" Stop this one first. " + ONLY_THIS_RUN if one_shot else "")
             )
         else:
             reason = unbounded_reason(command)
@@ -488,12 +512,15 @@ async def _spawn_detached(spawn: Any, input: dict[str, Any], ctx: ToolCtx) -> To
         notified = started(receipt)
         if inspect.isawaitable(notified):
             await notified
+    if receipt.serves and (ctx.extra or {}).get(ONE_SHOT_RUN_KEY):
+        outcome = _with_warning(outcome, ONLY_THIS_RUN)
     return _with_warning(
         outcome,
         spawn_warning(
             str(input.get("command") or ""),
             serves=receipt.serves,
             budget_seconds=budget_seconds_of((ctx.extra or {}).get(BUDGET_EXTRA_KEY)),
+            one_shot=bool((ctx.extra or {}).get(ONE_SHOT_RUN_KEY)),
         ),
     )
 

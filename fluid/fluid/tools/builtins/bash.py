@@ -18,7 +18,7 @@ from fluid.tools.builtins._util import _TRUNCATE_LIMIT, strip_ansi, truncate
 from fluid.tools.builtins.bash_risk import classify as classify_bash_risk
 from fluid.tools.builtins.bash_risk import session_scope as bash_session_scope
 from fluid.tools.child_env import shell_env
-from fluid.tools.fragments import CWD_PARAM, FRESH_PROCESS
+from fluid.tools.fragments import CWD_PARAM, FRESH_PROCESS, ONE_SHOT_RUN_KEY
 from fluid.tools.hardening import fence_shell_output
 from fluid.tools.priority import (
     lower_process_group_priority,
@@ -66,6 +66,37 @@ _HEAD_SHARE = 1 / 3
 HOST_IS_WINDOWS = sys.platform == "win32"
 
 
+_USE_MONITOR = " Use Monitor so completion wakes the session."
+NO_DETACHED_WORK = (
+    "- Never start background work with a trailing `&`, nohup or setsid; "
+    "it outlives the call untracked."
+)
+# A one-shot run ends its own background tasks with itself, so detaching is the
+# only way to leave something running. The parentheses matter: in
+# `a && b && nohup c > log &` the shell that runs the chain goes to the
+# background with the call's output open, and the call waits until its timeout.
+DETACHED_SERVER = (
+    "`(nohup COMMAND > LOG 2>&1 < /dev/null &)` in a POSIX shell or Git Bash, "
+    "then check that it answers."
+)
+NO_DETACHED_WORK_UNATTENDED = (
+    NO_DETACHED_WORK + " The one exception is a server that must stay up after "
+    "this run ends: " + DETACHED_SERVER
+)
+# Closing the ``claude`` CLI ends its process group, detached commands included.
+NOT_THE_CLI_BASH = (
+    " Only this tool can do that: what the CLI's own Bash starts ends with the run."
+)
+
+
+def unattended_description(text: str, *, delegated: bool = False) -> str:
+    """``text`` (a :func:`describe` result) for a one-shot run. It travels with
+    the tool, so a subagent and a restricted session read it too."""
+    return text.replace(NO_DETACHED_WORK + _USE_MONITOR, NO_DETACHED_WORK).replace(
+        NO_DETACHED_WORK,
+        NO_DETACHED_WORK_UNATTENDED + (NOT_THE_CLI_BASH if delegated else ""))
+
+
 def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None) -> str:
     """Bash's description, specialized to the session's tool surface.
 
@@ -95,9 +126,8 @@ def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None
         else ""
     )
     background_bullet = (
-        "- Never start background work with a trailing `&`, nohup or setsid; "
-        "it outlives the call untracked."
-        + (" Use Monitor so completion wakes the session.\n" if has("Monitor") else "\n")
+        NO_DETACHED_WORK
+        + (f"{_USE_MONITOR}\n" if has("Monitor") else "\n")
     )
     readers = " or ".join(name for name in ("Read", "Grep") if has(name))
     read_back = f"; {readers} that file" if readers else "; read that file"
@@ -411,8 +441,13 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             f"command timed out after {timeout:g}s{held}{ended} Raise "
             "the timeout parameter for a genuinely long command, narrow "
             "the command's scope, or use Monitor for a long-running job "
-            "(serves=true only for a service meant to stay up). Do not "
-            "append & or poll for completion. Inspect any partial effects "
+            + ("(not for a server that must stay up after this run ends: only "
+               "that one is started detached). Do not append & to anything else, "
+               "or poll for completion. "
+               if ctx.extra.get(ONE_SHOT_RUN_KEY) else
+               "(serves=true only for a service meant to stay up). Do not "
+               "append & or poll for completion. ")
+            + "Inspect any partial effects "
             "before retrying a command that may have changed state."
         )
         partial = _render(capture, ctx, timed_out=True)
