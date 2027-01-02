@@ -833,19 +833,26 @@ def _still_out(one, other):
     return out
 
 
+def _version_kept(entry, now):
+    """``entry`` as its history remembers it: its words, and what an undo
+    brings back with them (where it counted, who saved it on what evidence).
+    Every rule version names its family, so undo brings the family back and a
+    deletion fences each text for the family it was held under."""
+    past = {"text": entry["text"], "at": now, "revision": entry.get("revision", 1)}
+    for field in ("when", "scope", "provenance", "saved_by"):
+        if entry.get(field):
+            past[field] = entry[field]
+    if _is_rule_key(entry.get("key")):
+        past["key"] = entry["key"]
+    return past
+
+
 def _keep_version(winner, loser, now):
     """Put a wording an older worker recorded beside ``winner`` in its history."""
     if loser.get("text") == winner.get("text"):
         return
-    past = {"text": loser["text"], "at": now, "revision": loser.get("revision", 1)}
-    if loser.get("when"):
-        past["when"] = loser["when"]
-    if loser.get("scope"):
-        past["scope"] = loser["scope"]
-    if _is_rule_key(loser.get("key")):
-        past["key"] = loser["key"]
     held = [h for h in winner.get("history") or [] if h.get("text") != loser["text"]]
-    winner["history"] = (held + [past])[-MAX_HISTORY:]
+    winner["history"] = (held + [_version_kept(loser, now)])[-MAX_HISTORY:]
 
 
 def canonical_key(text):
@@ -1999,6 +2006,11 @@ class FactStore:
                 relearned = archived_old and _is_rule_key(old.get("key")) and not old.get("protected")
                 if old.pop("retired_at", None) or relearned:
                     old["updated_at"] = self._write_time(doc, now)
+                    if automatic and archived_old and (
+                            _is_rule_key(old.get("key")) or old.get("saved_by") in ("learner", "undo")):
+                        # Its words came back, not the ones before them: an
+                        # undo takes it away instead of restoring those.
+                        old["saved_by"] = "relearned"
                     # Undoing a retirement is an edit replicas must see, or
                     # their retired copy would win the next merge.
                     old.pop("retired_reason", None)
@@ -2049,19 +2061,7 @@ class FactStore:
             key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
             if old and (old["text"] != text or rekey):
-                # Where it counted and who saved it come back with the words.
-                previous = {"text": old["text"], "at": now, "revision": old.get("revision", 1),
-                            "scope": old.get("scope", "global")}
-                if old.get("saved_by"):
-                    previous["saved_by"] = old["saved_by"]
-                if old.get("when"):
-                    previous["when"] = old["when"]
-                if _is_rule_key(old.get("key")):
-                    # Every rule revision names its family, so undo brings the
-                    # family back and a deletion fences each text for the
-                    # family it was held under.
-                    previous["key"] = old["key"]
-                history.append(previous)
+                history.append(_version_kept(old, now))
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
             # Wordings that lost to this one in a sync stay fenced ahead of
             # older history, so deleting it later stops them coming back. Each

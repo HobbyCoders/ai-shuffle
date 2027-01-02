@@ -441,6 +441,8 @@ export class MemoryModel {
 			// Typing that happened while the save ran is still the owner's draft.
 			this.forms[id] = { ...formFromMemory(saved), ...typed };
 			delete this.remote[id];
+			// What it says can archive another.
+			void this.load();
 			return id;
 		} catch (e) {
 			this.#fail(id, e, 'change', 'Could not save this memory.');
@@ -465,6 +467,7 @@ export class MemoryModel {
 			delete this.forms[NEW_MEMORY];
 			// It may be one already listed, with a draft of its own: that stays.
 			this.#reconcile();
+			void this.load();
 			return made.id;
 		} catch (e) {
 			this.#fail(NEW_MEMORY, e, 'change', 'Could not add this memory.');

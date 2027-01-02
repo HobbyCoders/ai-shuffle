@@ -376,3 +376,39 @@ def test_adding_what_another_memory_already_says_names_the_problem(world):
     again = client.post(MEMORIES, json={**first, "when": "When booking travel"})
     assert again.status_code == 409 and "already says this" in again.json()["detail"]
     assert [m["when"] for m in active(client)] == [first["when"]]
+
+
+def test_adding_an_older_version_points_to_the_archive(world, tmp_path):
+    client, store = world
+    other = SkillStore(tmp_path / "other")
+    fact = store.save_memory("Deploys go to staging.", durable=True)
+    other._facts.merge(store._facts.export())
+    for side, text in ((store, "Deploys go to Alpha."), (other, "Deploys go to Beta.")):
+        side.save_memory(text, memory_id=side.memories()[0].id, expected_revision=fact.revision, durable=True)
+    store._facts.merge(other._facts.export())
+    past = next(m for m in client.get(MEMORIES).json()["items"] if m["status"] == "archived")
+    added = client.post(MEMORIES, json={"text": past["text"], "when": "When deploying"})
+    assert added.status_code == 409 and "Archived" in added.json()["detail"]
+
+
+def test_undo_brings_back_what_the_words_rest_on(world):
+    client, store = world
+    fact = store.save_memory("The cache lives in tmp.", provenance="tool", automatic=True)
+    store.save_memory("The cache lives in var.", memory_id=fact.id, expected_revision=fact.revision,
+                      provenance="user", automatic=True)
+    assert undo(client, rule(client, fact.id)).json()["restored"]["source"] == "tool"
+
+
+def test_a_rule_learned_again_from_the_archive_is_new_and_undo_removes_it(world):
+    client, store = world
+    entry = learned(store, "When done: say so.")
+    key = entry.key
+    store.save_memory("When done: list everything.", memory_id=entry.id, expected_revision=entry.revision,
+                      provenance="user", durable=True, automatic=True, key=key)
+    back = undo(client, rule(client, entry.id)).json()["restored"]
+    assert store.retire_memory(entry.id, reason="test", expected_revision=back["revision"])
+    store.save_memory("When done: say so.", provenance="user", durable=True, automatic=True, key=key)
+    item = rule(client, entry.id)
+    assert (item["status"], item["new"], item["previous_text"]) == ("active", True, None)
+    assert undo(client, item).json() == {"deleted": entry.id}
+    assert store.memories() == []

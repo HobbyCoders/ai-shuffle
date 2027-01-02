@@ -36,6 +36,7 @@ _CHANGED = "This memory changed since you opened it. Refresh it and try again."
 # What was learned counts as new, and can be undone, for this long.
 NEW_FOR_SECONDS = 3 * 86400
 _UNDONE = "undo"  # saved_by of words an Undo put back: learned once, but not news
+_RELEARNED = "relearned"  # of an archived memory the learner brought back as it was
 _RULE_WHEN = "When working with the owner (behaviour rule)"
 
 
@@ -138,7 +139,7 @@ def _project_names(entries):
 def _tier(entry):
     if entry.get("protected"):
         return "user"
-    learned = _is_rule(entry) or not entry.get("durable") or entry.get("saved_by") in ("learner", _UNDONE)
+    learned = _is_rule(entry) or not entry.get("durable") or entry.get("saved_by") in ("learner", _UNDONE, _RELEARNED)
     return "learned" if learned else "agent"
 
 
@@ -148,10 +149,15 @@ def _scope_label(scope, project_names):
     return (project_names.get(scope[8:]) if scope.startswith("project:") else None) or "Other project"
 
 
+def _before(entry):
+    """The version the learner's last change replaced; empty when it replaced none."""
+    return {} if entry.get("saved_by") == _RELEARNED else (entry.get("history") or [{}])[-1]
+
+
 def _previous_text(entry, project_names):
     """What Undo brings back, None when it deletes: where it counted and a
     rule's earlier models are named when they changed."""
-    past = (entry.get("history") or [{}])[-1]
+    past = _before(entry)
     text = past.get("text")
     if not text:
         return None
@@ -344,12 +350,12 @@ def _undo(memory_id, body):
             raise HTTPException(409, "This wasn't learned automatically, so there is nothing to undo. Edit or delete it instead.")
         if not _is_new(old):
             raise HTTPException(409, "Undo is only available for three days after something is learned. Edit or delete it instead.")
-        past = (old.get("history") or [{}])[-1]
+        past = _before(old)
         if not past.get("text"):
             if not _forget_learned(store, memory_id, body.expected_revision):
                 raise HTTPException(404, _NOT_FOUND)
             return {"deleted": memory_id}
-        # Where it counted comes back with it, and for a rule its models.
+        # Where it counted and its evidence come back with it, and for a rule its models.
         scope = past.get("scope")
         fields = {"when": past.get("when") or old.get("when"),
                   "saved_by": "agent" if past.get("saved_by") == "agent" else _UNDONE}
@@ -358,7 +364,7 @@ def _undo(memory_id, body):
             _require_free_key(store, old, key, scope)
             fields = {"key": key, "when": old.get("when") or _RULE_WHEN, "saved_by": _UNDONE}
         store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision, scope=scope,
-                          provenance=old.get("provenance"), durable=bool(old.get("durable")), automatic=True, **fields)
+                          provenance=past.get("provenance") or old.get("provenance"), durable=bool(old.get("durable")), automatic=True, **fields)
         if _is_rule(old) and scope and scope != old.get("scope", "global"):
             from fluid.codemode.continual import make_room_for_rules
 
@@ -389,7 +395,10 @@ def _store_error(exc):
         return HTTPException(404, _NOT_FOUND)
     if message.startswith("Memory changed since it was read;"):
         return HTTPException(409, _CHANGED)
-    if message.startswith("Recall the existing fact and supply its revision") or " exists as [" in message:
+    if "says this, an older version of" in message:
+        return HTTPException(409, "An archived memory already says this. Find it under Archived and restore it.")
+    if (message.startswith(("Recall the existing fact and supply its revision", "another rule already holds"))
+            or " exists as [" in message):
         return HTTPException(409, "Another memory already says this. Edit that one instead.")
     if message in (
         "This fact matches a deletion barrier; an explicit restore request is required",

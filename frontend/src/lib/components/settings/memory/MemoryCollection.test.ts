@@ -434,6 +434,32 @@ describe('what agents learned, on the same page', () => {
 		expect(model.items.filter((m) => m.id === 'm1')).toHaveLength(1);
 	});
 
+	it('shows at once what an added or saved memory pushed into the archive', async () => {
+		const other = memory({ id: 'm9', text: 'Use yarn for installs' });
+		serve([memory(), other]);
+		const model = new MemoryModel();
+		await model.load();
+		model.ensure(NEW_MEMORY);
+		model.forms[NEW_MEMORY].text = 'Use pnpm; it replaces yarn';
+		const added = memory({ id: 'm10', text: 'Use pnpm; it replaces yarn' });
+		http.post.mockImplementationOnce(async () => {
+			serve([added, memory(), { ...other, status: 'archived' }]);
+			return added;
+		});
+		expect(await model.save(NEW_MEMORY)).toBe('m10');
+		await waitFor(() => expect(model.item('m9')?.status).toBe('archived'));
+
+		model.ensure('m1');
+		model.forms.m1.text = 'Alex prefers long updates';
+		const saved = memory({ text: 'Alex prefers long updates', revision: 4 });
+		http.put.mockImplementationOnce(async () => {
+			serve([saved, { ...added, status: 'archived' }]);
+			return saved;
+		});
+		expect(await model.save('m1')).toBe('m1');
+		await waitFor(() => expect(model.item('m10')?.status).toBe('archived'));
+	});
+
 	it('restores an archived memory without an edit', async () => {
 		serve([learnedRule({ status: 'archived', new: false })]);
 		http.put.mockResolvedValueOnce(learnedRule({ tier: 'user', new: false }));
