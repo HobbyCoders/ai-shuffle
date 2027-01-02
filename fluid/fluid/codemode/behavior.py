@@ -379,7 +379,7 @@ def rules_for(entries: Iterable[Any], *, project: str | None = None,
     ``project`` on ``model`` (or ``family``): ``all`` plus that family's,
     user-kept first, then newest."""
     wanted = family or family_for(model)
-    from fluid.codemode.facts import is_superseded
+    from fluid.codemode.facts import counts_in, is_superseded
 
     def get(entry, name, default=None):
         return entry.get(name, default) if isinstance(entry, dict) else getattr(entry, name, default)
@@ -389,7 +389,7 @@ def rules_for(entries: Iterable[Any], *, project: str | None = None,
         applies = rule_family(get(entry, "key"))
         if applies not in (ALL, wanted):
             continue
-        scope = get(entry, "scope", "global")
+        scope = counts_in(entry if isinstance(entry, dict) else vars(entry))
         if project is not None and scope not in ("global", project):
             continue
         if is_superseded(entry):

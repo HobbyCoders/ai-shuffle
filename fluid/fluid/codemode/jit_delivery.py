@@ -110,7 +110,7 @@ def _stamp(store: Any) -> tuple:
 
 
 def _build(store: Any, project: str | None, checkout: str | None, stamp: tuple) -> _Prepared:
-    from fluid.codemode.facts import visible_on
+    from fluid.codemode.facts import counts_in, visible_on
     from fluid.codemode.skills import other_checkout_receipt
     from fluid.context.screening import screen_findings
     # Writers replace the document atomically: no lock for a read.
@@ -122,7 +122,7 @@ def _build(store: Any, project: str | None, checkout: str | None, stamp: tuple) 
     for e in doc["entries"]:
         if not isinstance(e, dict) or not e.get("id") or not visible_on(e, local):
             continue
-        if project is not None and e.get("scope", "global") not in ("global", project):
+        if project is not None and counts_in(e) not in ("global", project):
             continue
         expires = e.get("expires_at") or 0
         if not e.get("protected") and expires:

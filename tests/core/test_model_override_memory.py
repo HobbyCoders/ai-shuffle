@@ -191,6 +191,13 @@ async def test_only_global_or_this_projects_memories_count(world, scope, accepte
     assert len(prompts) == (0 if accepted else 1)
 
 
+@pytest.mark.parametrize("place, accepted", [("project:task-project", True), ("project:other-project", False)])
+async def test_one_sorted_to_the_project_it_is_about_counts_there_only(world, place, accepted):
+    saved = _save("Bounded backend work runs on GPT 6.1 Sol", scope="global")
+    assert store_for_owner("local").place_memory(saved.id, place, expected_revision=saved.revision)
+    assert (await _task("gpt 6.1 sol"))["ok"] is accepted
+
+
 @pytest.mark.parametrize("kwargs", [
     {"protected": False, "durable": True},   # the agent's own Remember save
     {"protected": False, "durable": False},  # a learned / inferred fact

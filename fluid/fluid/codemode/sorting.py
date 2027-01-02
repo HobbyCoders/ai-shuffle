@@ -3,9 +3,13 @@
 Before a lesson counted where it was learned, agents and the learner saved
 most things for every project, also what is about one of them. This reads each
 such memory once and has the ones about a single project count there
-(:meth:`FactStore.move`): by what the memory says, never by the chat it came
+(:meth:`FactStore.place`): by what the memory says, never by the chat it came
 from, since a note about one project is often taught in another's chat. In
 doubt it stays. A moved memory shows as new, so the owner can undo it.
+
+Only who is told changes. The memory keeps its scope, and the project it is
+about is noted beside it, so neither its slot, nor what it replaced, nor how
+its copies sync is touched.
 
 Runs after a learner pass, on the closing chat's own model. Every chat is
 already told the memories it lists; the host adds the projects' names
@@ -21,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from fluid.codemode.facts import MemoryStorageError
+from fluid.codemode.facts import _NO_STAMP, MemoryStorageError, metadata_stamp
 
 SORT_VERSION = 1
 SORT_KIND = "memory-sort"
@@ -54,8 +58,10 @@ def sortable(entry: dict) -> bool:
     """Whether the sort here may move ``entry``: it was made on this worker
     (another's ID carries its store), counts everywhere, and no one chose
     that. What the owner wrote on the Memory page is as he wants it, and
-    one that counted elsewhere before was widened, or put back, on purpose."""
+    one that was placed before, or counted in a project, was put back or widened
+    on purpose."""
     return (":" not in str(entry["id"]) and entry.get("scope", "global") == "global"
+            and metadata_stamp(entry, "about") == _NO_STAMP
             and not entry.get("superseded_by") and not entry.get("worker")
             and not str(entry.get("key") or "").startswith("memory.coexist.")
             and not (entry.get("saved_by") == "user" and not entry.get("source_session"))
@@ -137,7 +143,7 @@ async def sort_memories(synth: Any, projects: dict[str, str], run: SortRun) -> N
             if len(about) != 1 or not 1 <= (n := next(iter(about))) <= len(places):
                 continue  # two projects are not one
             try:
-                if store.move_memory(entry["id"], places[n - 1][0], expected_revision=entry.get("revision", 1)):
+                if store.place_memory(entry["id"], places[n - 1][0], expected_revision=entry.get("revision", 1)):
                     run.moved.append(f"moved-memory:{entry['id']}")
             except MemoryStorageError:
                 raise  # not written: this call's memories are read again

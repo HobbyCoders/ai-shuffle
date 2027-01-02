@@ -144,7 +144,7 @@ def test_undo_brings_a_rule_back_to_the_project_it_was_learned_in(world):
     entry = store.save_memory(text, scope="project:api", provenance="user", durable=True, automatic=True, key=key)
     store.save_memory(text, memory_id=entry.id, expected_revision=entry.revision, scope="global", provenance="user", durable=True, automatic=True, key=key)
     item = rule(client, entry.id)
-    assert item["scope_label"] == "All projects" and item["moved_from"] == "Other project"
+    assert item["scope_label"] == "All projects" and item["previous_text"] == f"Other project: {text}"
     assert client.post(f"{MEMORIES}/{entry.id}/undo", json=version(item)).status_code == 200
     assert [(m.text, m.scope) for m in store.memories()] == [(text, "project:api")]
 
@@ -534,7 +534,7 @@ def test_a_memory_sorted_to_its_project_is_new_and_goes_back_as_it_was(world, as
     saved = store.save_memory("The website deploys with make release.", when="When deploying", source_session="chat",
                               protected=asked, durable=not asked)
     was = rule(client, saved.id)
-    assert store.move_memory(saved.id, "project:pv2-web", expected_revision=saved.revision)
+    assert store.place_memory(saved.id, "project:pv2-web", expected_revision=saved.revision)
     moved = rule(client, saved.id)
     assert moved["new"] and moved["scope_label"] == "Website" and moved["tier"] == was["tier"]
     assert moved["moved_from"] == "All projects" and moved["previous_text"] is None
@@ -549,18 +549,8 @@ def test_an_edit_keeps_a_sorted_memory_in_its_project_and_ends_undo(world):
     client, store = world
     saved = store.save_memory("The website deploys with make release.", when="When deploying", protected=True,
                               source_session="chat")
-    store.move_memory(saved.id, "project:pv2-web", expected_revision=saved.revision)
+    store.place_memory(saved.id, "project:pv2-web", expected_revision=saved.revision)
     edited = client.put(f"{MEMORIES}/{saved.id}", json={
         "text": "The website deploys with make ship.", "when": "When deploying", **version(rule(client, saved.id))})
     assert edited.status_code == 200, edited.text
     assert edited.json()["scope_label"] == "Website" and edited.json()["new"] is False
-
-
-def test_a_sorted_rule_goes_back_only_to_a_free_place(world):
-    client, store = world
-    entry = learned(store)
-    store.move_memory(entry.id, "project:pv2-web", expected_revision=entry.revision)
-    learned(store)  # learned again for every project meanwhile
-    moved = rule(client, entry.id)
-    assert moved["new"] and undo(client, moved).status_code == 409
-    assert rule(client, entry.id)["scope_label"] == "Website"

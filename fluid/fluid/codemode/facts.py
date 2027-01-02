@@ -132,10 +132,14 @@ ALWAYS_CHARS = 3000
 # validate_triggers) is a third such field; a worker that predates it keeps
 # the keys on the entry untouched and merges them with the text's winner.
 # ``summary`` (an act-time rule's one-line imperative, see validate_summary)
-# is a fourth, merged and passed on the same way.
-METADATA_FIELDS = ("when", "always", "triggers", "summary")
-#: Those about a memory's words; ``always`` is about the memory itself.
-WORDING_FIELDS = tuple(f for f in METADATA_FIELDS if f != "always")
+# is a fourth, merged and passed on the same way. ``about`` (the one project a
+# memory saved for every project is about, see FactStore.place) is a fifth: it
+# decides who is told, and nothing else. The memory keeps its scope, so its
+# slot, what it replaced and how its copies sync are as if it were not there,
+# and a worker that predates it goes on telling every chat.
+METADATA_FIELDS = ("when", "always", "triggers", "summary", "about")
+#: Those about a memory's words; the others are about the memory itself.
+WORDING_FIELDS = tuple(f for f in METADATA_FIELDS if f not in ("always", "about"))
 # An act-time rule's index line: ``When <when>: <summary>``, one imperative
 # line of at most MAX_SUMMARY_CHARS. A fact saved without one is listed by a
 # line derived from its text at render time (:func:`derived_summary`).
@@ -146,6 +150,7 @@ TRIGGER_KINDS = ("command", "paths", "tools")
 MAX_TRIGGERS_PER_KIND = 8
 MAX_TRIGGER_CHARS = 120
 _NO_STAMP = (0.0, "")
+_PROJECT_KEY = re.compile(r"project:[A-Za-z0-9_.:-]{1,192}")
 MAX_INFERENCE_CALLS_PER_DAY = 48
 HISTORY_TTL = 30 * 86400
 MAX_HISTORY = 2
@@ -348,6 +353,21 @@ def metadata_stamp(entry: dict, field: str) -> tuple[float, str]:
             and isinstance(raw[1], str) and re.fullmatch(r"[A-Za-z0-9_.-]{0,128}", raw[1])):
         return (float(raw[0]), raw[1])
     return _NO_STAMP
+
+
+def counts_in(entry: dict) -> str:
+    """Where ``entry`` counts, so whose chats are told it: its scope, or the
+    one project a memory for every project is ``about``."""
+    scope = entry.get("scope") or "global"
+    return entry.get("about") or scope if scope == "global" else scope
+
+
+def _stand_in(new: dict, old: dict, store_id: str) -> None:
+    """``new`` is about to replace ``old``: one placed in a project (``about``)
+    counts everywhere again if ``old`` was told to other chats too, or they
+    would be left with neither."""
+    if new.get("about") and counts_in(old) != counts_in(new):
+        _set_metadata(new, "about", "", store_id)
 
 
 def _set_metadata(entry: dict, field: str, value: object, store_id: str) -> None:
@@ -801,7 +821,7 @@ def learned_change(entry):
     words two workers wrote apart: each replaced something else, and both must
     offer the same."""
     note = entry.get("learned")
-    if not note:
+    if not note or entry.get("protected"):
         return None
     tips = _tips(entry)
     if len(tips) > 1 or _edit_key(note["edit"]) != _edit_key(tips[0]):
@@ -1382,10 +1402,6 @@ class FactStore:
                         break
                     old_scope, target_scope = old.get("scope", "global"), target.get("scope", "global")
                     compatible_scope = old_scope == target_scope or (target_scope == "global" and old_scope.startswith("project:"))
-                    # What took its place counts in one project since: the move
-                    # says where the newer one applies, not that this stands again.
-                    if old_scope == "global" and old.get("retired_reason") == "superseded":
-                        compatible_scope = True
                     if (not compatible_scope or old.get("worker") != target.get("worker")
                             or target.get("provenance") == "tool"
                             or (old.get("protected") and not target.get("protected"))
@@ -1735,6 +1751,7 @@ class FactStore:
                 raise ValueError("replaces must list memory IDs from Recall")
         receipt = receipt if isinstance(receipt, dict) else {}
         receipt.update(replaced=[], skipped=[], similar=[])
+        place = scope  # as asked: below, a save without one takes the memory's
         fp = fingerprint(text)
         with file_transaction(self.lock) if _document is None else nullcontext():
             doc = self._prepare() if _document is None else _document
@@ -1800,7 +1817,7 @@ class FactStore:
                 if candidates:
                     old = candidates[0]
                     memory_id = old["id"]
-            if old is not None and scope is None:
+            if old is not None and (scope is None or scope == old.get("about")):
                 scope = old.get("scope", "global")
             # Scope-sensitive canonical keys and tombstones must use the
             # resolved correction scope, not the new-fact global default.
@@ -1910,6 +1927,11 @@ class FactStore:
                         "when": when if when is not None else written_when(old or {})}
                 if screen_findings(act_line(rule)) or screen_findings(act_line(rule, bare=True)):
                     raise ValueError("summary matches an injection pattern")
+            if old and old.get("about") and place not in (None, old["about"]) and not undo:
+                # Saved for another place: it is not about that project alone.
+                _set_metadata(old, "about", "", doc["store_id"])
+                if old["text"] == text and _document is None:
+                    self._write(doc)  # a repeat may change nothing else
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but
             # changes its key: that is a revision, not a repeat of the same save.
@@ -2259,6 +2281,7 @@ class FactStore:
                 if ((old.get("protected") and not new.get("protected"))
                         or not replacement_evidence(old, new)):
                     continue
+                _stand_in(new, old, doc["store_id"])
                 old["superseded_by"] = global_id(new)
                 # Both are owner-saved and the successor explicitly replaces
                 # the old value: no need to ask the owner the same question.
@@ -2328,6 +2351,7 @@ class FactStore:
             new.pop("superseded_by", None)  # the new save is current; no cycle
             new.pop("supersession_confirmed", None)
         for old in targets:
+            _stand_in(new, old, doc["store_id"])
             old.update(superseded_by=gid, supersession_confirmed=True)
             self._retire_entry(doc, old, "superseded")
 
@@ -2511,6 +2535,24 @@ class FactStore:
                 self._write(doc)
             return self._entry(old)
 
+    def place(self, memory_id, project, *, expected_revision):
+        """Have a live memory that counts in every project count in
+        ``project`` (its key) alone, or in every one again (``""``). Only who
+        is told changes: not its words, tier, revision, clock or scope (see
+        METADATA_FIELDS). False when it is not there or nothing changes."""
+        if project and not _PROJECT_KEY.fullmatch(project):
+            raise ValueError("Invalid memory project")
+        with file_transaction(self.lock):
+            doc = self._prepare()
+            old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
+            if old is None or old.get("scope", "global") != "global" or (old.get("about") or "") == project:
+                return False
+            if old.get("revision", 1) != expected_revision:
+                raise ValueError("Memory changed since it was read; recall it before retrying")
+            _set_metadata(old, "about", project, doc["store_id"])
+            self._write(doc)
+            return True
+
     def propose_supersession(self, old_id, new_id, *, old_revision, new_revision,
                              protected_conflict=False, merged_rule=False):
         """Apply a learner/curator proposal only against its exact fact snapshot.
@@ -2550,6 +2592,7 @@ class FactStore:
             if (new.get("superseded_by")
                     or screen_findings(new["text"]) or not evidence):
                 return False
+            _stand_in(new, old, doc["store_id"])
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
             if old.get("protected"):
@@ -2666,50 +2709,6 @@ class FactStore:
                 # again, and unread evidence of other lessons stays.
                 doc["forgotten_before"] = time.time()
             self._maintain(doc)
-            self._write(doc)
-            return True
-
-    def move(self, memory_id, scope, *, expected_revision, undo=False):
-        """Have one live memory count in ``scope`` instead of where it did,
-        and change nothing else about it: not its words, who said them or
-        when, so a move never outranks a newer correction on another worker.
-        The sort of what was saved as global uses it (fluid.codemode.sorting):
-        the move is noted as learned, so the owner can undo it, also for a
-        memory saved at the user's request. ``undo`` moves it back, and notes
-        nothing. False when it cannot count there: it is gone or replaced, or
-        its slot there is taken, forgotten or full. What it replaced stays
-        replaced (:meth:`_repair_supersession_links`)."""
-        with file_transaction(self.lock):
-            doc = self._prepare()
-            old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
-            if old is None or old.get("superseded_by") or old.get("scope", "global") == scope:
-                return False
-            if old.get("revision", 1) != expected_revision:
-                raise ValueError("Memory changed since it was read; recall it before retrying")
-            key = old.get("key")
-            fence, barrier = _fence_fingerprint(old["text"], key), doc.get("forgotten", "")
-            if (any(fence in t.get("fingerprints", []) or (key and t.get("key") == key and t.get("scope") == scope)
-                    for t in doc["tombstones"])
-                    or barrier_contains(barrier, "text:" + fence) or (key and barrier_contains(barrier, f"key:{scope}:{key}"))):
-                if undo:
-                    raise ValueError("This fact was forgotten; an explicit restore request is required")
-                return False
-            if key and any(e.get("key") == key and e.get("scope", "global") == scope for e in doc["entries"]):
-                return False
-            from fluid.codemode.behavior import MAX_LEARNED_RULES
-            if not undo and _is_rule_key(key) and not old.get("protected") and _learned_rules(doc, scope) >= MAX_LEARNED_RULES:
-                return False
-            now = time.time()
-            before = {**_version_kept(old, now), "scope": old.get("scope", "global")}
-            self._bump_metadata(doc, old)
-            edit = _edit_id(old, old["text"], old.get("protected"), old["revision"], doc["store_id"])
-            old.update(scope=scope, edits=[*_edits(old), edit][-MAX_EDITS:],
-                       history=[*(old.get("history") or []), before][-MAX_HISTORY:])
-            old.pop("twins", None)
-            old.pop("learned", None)
-            if not undo:
-                _note_learned(old, now, True)
-            self._maintain(doc, keep=old["id"])
             self._write(doc)
             return True
 
@@ -2989,6 +2988,10 @@ class FactStore:
                     # replica, so it can never pass as an explicit one.
                     for k in ("when", "when_at", "when_basis"):
                         entry.pop(k, None)
+                if entry.get("about") is not None and not (
+                        isinstance(entry["about"], str) and _PROJECT_KEY.fullmatch(entry["about"])):
+                    entry.pop("about")
+                    entry.pop("about_at", None)
                 for field in METADATA_FIELDS:
                     # An unusable stamp is the oldest one, not a refusal.
                     if field + "_at" in entry and metadata_stamp(entry, field) == _NO_STAMP:

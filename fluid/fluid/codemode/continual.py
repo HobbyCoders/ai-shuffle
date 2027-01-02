@@ -2186,7 +2186,9 @@ class Synthesizer:
 
         groups: dict[tuple[str, str], list[Any]] = {}
         for m in self._store.memories():
-            if is_rule_key(m.key) and not m.protected:
+            # One the sort placed in a project keeps to itself: folded into it,
+            # a rule for every project would count in that one alone.
+            if is_rule_key(m.key) and not m.protected and not m.about:
                 groups.setdefault((behavior.rule_family(m.key) or "", m.scope), []).append(m)
         return {k: sorted(v, key=lambda m: m.id) for k, v in sorted(groups.items()) if len(v) >= 2}
 
@@ -2274,7 +2276,7 @@ class Synthesizer:
         # could supersede it, and read from a rotating offset so a store too
         # large for one pass is reviewed in full over successive passes
         # instead of only its newest entries every time.
-        everything.sort(key=lambda m: (m.scope, (m.key or "~").split(".")[0].casefold(),
+        everything.sort(key=lambda m: (m.counts_in, (m.key or "~").split(".")[0].casefold(),
                                        (m.key or "").casefold(), m.text.casefold(), m.id))
         start = self._store.consolidation_offset() % len(everything) if everything else 0
         ordered = everything[start:] + everything[:start]
@@ -2286,7 +2288,7 @@ class Synthesizer:
             label = "read-only" if m.protected else ("agent-saved" if m.durable else "learned")
             line = (
                 f"[{m.id}] recalls={m.uses} age={age_days:.0f}d "
-                f"scope={m.scope} {label}: {m.text}"
+                f"scope={m.counts_in} {label}: {m.text}"
             )
             if len(line) + 1 > budget:
                 break  # a contiguous window keeps topic groups together
@@ -2442,7 +2444,7 @@ class Synthesizer:
         project = self._project
         memories = [
             m for m in self._store.memories()
-            if (m.scope == "global" or (project is not None and m.scope == project))
+            if (m.counts_in == "global" or (project is not None and m.counts_in == project))
             and not is_rule_key(m.key) and not _historical_answer(m)
         ]
         if not memories:
@@ -2453,7 +2455,7 @@ class Synthesizer:
         omitted = 0
         for m in memories:
             flag = " explicit" if m.protected else (" agent-saved" if m.durable else "")
-            line = f"[{m.id}] recalls={m.uses} scope={m.scope}{flag}: {m.text}"
+            line = f"[{m.id}] recalls={m.uses} scope={m.counts_in}{flag}: {m.text}"
             if len(line) + 1 > budget:
                 omitted += 1
                 continue
@@ -2604,7 +2606,7 @@ class Synthesizer:
         project = self._project
         rules = [m for m in self._store.memories()
                  if is_rule_key(m.key)
-                 and (m.scope == "global" or (project is not None and m.scope == project))]
+                 and (m.counts_in == "global" or (project is not None and m.counts_in == project))]
         rules.sort(key=lambda m: -(m.updated_at or m.created_at or 0.0))
         self._rule_revisions = {}
         if not rules:
@@ -2615,7 +2617,7 @@ class Synthesizer:
         budget = RULES_PROMPT_CHARS
         for m in rules:
             flag = " user-kept" if m.protected else ""
-            where = "global" if m.scope == "global" else "project"
+            where = "global" if m.counts_in == "global" else "project"
             line = f"[{m.id}] applies_to={rule_family(m.key)} scope={where}{flag}: {m.text}"
             if len(line) + 1 > budget:
                 break
@@ -2815,7 +2817,7 @@ class Synthesizer:
                 old = next((prior for prior in map(listed.get, replaced)
                             if prior is not None and not prior.protected
                             and behavior.rule_family(prior.key) == applies_to
-                            and (scope in (None, "global") or prior.scope == scope)), None)
+                            and (scope in (None, "global") or prior.counts_in == scope)), None)
                 rule_id = old.id if old is not None else None
             if old is None:
                 scope = scope or self._lesson_scope(attrs, entries)
@@ -2826,17 +2828,17 @@ class Synthesizer:
                 if twin is not None:
                     # The same rule is re-learned as it stands, never a copy.
                     old, rule_id, body = twin, twin.id, twin.text
-                    scope = "global" if twin.scope == "global" else scope
+                    scope = "global" if twin.counts_in == "global" else scope
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
-            keeper_scope = scope or (old.scope if old is not None else None) or "global"
+            keeper_scope = scope or (old.counts_in if old is not None else None) or "global"
             # Every listed operand's scope is checked first, the owner's own
             # and other models' rules too: whatever the merge then skips, a
             # keeper that says another scope's rule must not be saved here.
             other_scope = [other for other in replaced if other != rule_id
                            and listed.get(other) is not None
-                           and (listed[other].scope or "global") != keeper_scope]
-            if (old is not None and (old.scope or "global") != keeper_scope
+                           and listed[other].counts_in != keeper_scope]
+            if (old is not None and old.counts_in != keeper_scope
                     and any(other != rule_id and listed.get(other) is not None
                             for other in replaced)):
                 # Moving a rule to another scope while folding rules into it
@@ -2929,9 +2931,9 @@ class Synthesizer:
 
         same = [m for m in self._store.memories()
                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                and (m.scope in ("global", scope) or (m.scope == self._project and not m.protected))
+                and (m.counts_in in ("global", scope) or (m.counts_in == self._project and not m.protected))
                 and behavior.same_rule(m.text, body)]
-        return max(same, key=lambda m: (m.scope in ("global", scope), bool(m.protected),
+        return max(same, key=lambda m: (m.counts_in in ("global", scope), bool(m.protected),
                                         *_rule_age(m))) if same else None
 
     def _fold_rules(self, keeper: Any, folds: list[Any], errors: list[str]) -> list[str]:

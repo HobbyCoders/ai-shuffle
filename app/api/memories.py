@@ -123,7 +123,7 @@ def _require_metadata_version(entry, expected):
 def _project_names(entries):
     # Undo may bring a rule back to the project it was learned in.
     scopes = {scope for entry in entries for scope in
-              (entry.get("scope"), (entry.get("history") or [{}])[-1].get("scope"))}
+              (facts.counts_in(entry), (entry.get("history") or [{}])[-1].get("scope"))}
     ids = {scope[8:] for scope in scopes if scope and scope.startswith("project:")}
     # A chat's memories are keyed by its project_v2 id, older ones by its first.
     # A rename changes only this worker's own project, so its name comes first.
@@ -153,10 +153,12 @@ def _news(entry):
     return change if change and time.time() - change["at"] < NEW_FOR_SECONDS else None
 
 
-def _only_moved(entry, past):
-    """Whether only where ``entry`` counts changed since ``past``."""
-    return bool(past) and past["text"] == entry["text"] and past.get("key", entry.get("key")) == entry.get("key") and (
-        past.get("scope") not in (None, entry.get("scope", "global")))
+def _moved(entry):
+    """Whether the sort had ``entry`` count in the project it is about in the
+    last days (fluid.codemode.sorting), and it was not written since."""
+    at = facts.metadata_stamp(entry, "about")[0]
+    return (facts.counts_in(entry) != entry.get("scope", "global") and time.time() - at < NEW_FOR_SECONDS
+            and at >= (entry.get("updated_at") or 0))
 
 
 def _previous_text(entry, past, project_names):
@@ -181,11 +183,11 @@ def _rule_fields(entry):
 
 
 def _item(entry, status, project_names):
-    scope = entry.get("scope", "global")
+    scope = facts.counts_in(entry)
     protected = bool(entry.get("protected"))
     rule = _rule_fields(entry)
     news = _news(entry) if status == "active" else None
-    moved = bool(news) and _only_moved(entry, news["before"])
+    moved = status == "active" and _moved(entry)
     return {
         "id": entry["id"],
         "revision": entry.get("revision", 1),
@@ -198,9 +200,9 @@ def _item(entry, status, project_names):
         "rule": rule,
         # A lasting permission in the owner's own words: listed and deleted, never edited.
         "permission": standing.is_key(entry["id"]),
-        "new": bool(news),
+        "new": bool(news) or moved,
         "previous_text": None if moved or not news else _previous_text(entry, news["before"], project_names),
-        "moved_from": _scope_label(news["before"]["scope"], project_names) if moved else None,
+        "moved_from": _scope_label("global", project_names) if moved else None,
         "source": entry.get("provenance", "session"),
         "scope": scope,
         "scope_label": _scope_label(scope, project_names),
@@ -348,6 +350,10 @@ def _undo(memory_id, body):
     with file_transaction(store._facts.lock):
         old = _find(store, memory_id)
         _require_metadata_version(old, body.expected_metadata_version)
+        if _moved(old):
+            # Only who is told it changed: the rest stays as it is.
+            store.place_memory(memory_id, "", expected_revision=body.expected_revision)
+            return {"restored": _saved(store, memory_id)}
         news = _news(old)
         if news is None:
             raise HTTPException(409, "Undo is only for what was learned in the last three days. Edit or delete it instead.")
@@ -358,12 +364,6 @@ def _undo(memory_id, body):
             return {"deleted": memory_id}
         # Where it counted and its evidence come back with it, and for a rule its models.
         scope = past.get("scope")
-        if _only_moved(old, past) and all(past.get(k) == old.get(k) for k in ("provenance", "saved_by")):
-            # Only where it counts changed: the words, and whose they are, stay.
-            if not store.move_memory(memory_id, scope, expected_revision=body.expected_revision, undo=True):
-                raise HTTPException(409, "Another memory already has its place there. Edit or delete that one instead.")
-            _make_room(store, old, scope, memory_id)
-            return {"restored": _saved(store, memory_id)}
         fields = {"when": past.get("when") or old.get("when")}
         if _is_rule(old):
             key = past.get("key") or old["key"]
@@ -372,16 +372,11 @@ def _undo(memory_id, body):
         store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision, scope=scope,
                           provenance=past.get("provenance") or old.get("provenance"), durable=bool(old.get("durable")), automatic=True, undo=past,
                           **fields)
-        _make_room(store, old, scope, memory_id)
+        if _is_rule(old) and scope and scope != old.get("scope", "global"):
+            from fluid.codemode.continual import make_room_for_rules
+
+            make_room_for_rules(store, scope, {memory_id})  # it is one more there
         return {"restored": _saved(store, memory_id)}
-
-
-def _make_room(store, old, scope, memory_id):
-    """A learned rule that went back to another place is one more there."""
-    if _is_rule(old) and scope and scope != old.get("scope", "global"):
-        from fluid.codemode.continual import make_room_for_rules
-
-        make_room_for_rules(store, scope, {memory_id})
 
 
 def _forget_learned(store, memory_id, expected_revision):

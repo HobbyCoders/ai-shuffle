@@ -174,8 +174,8 @@ def _tags(entry: Any, archived: bool, successor: dict[str, str]) -> list[str]:
             tags.append(f"superseded by [{shown}]; not current")
     if archived:
         tags.append("archived")
-    if entry.scope != "global":
-        tags.append(f"scope: {entry.scope}")
+    if entry.counts_in != "global":
+        tags.append(f"scope: {entry.counts_in}")
     return tags
 
 
