@@ -113,10 +113,10 @@ TURN_STATE_HEADER = "x-codex-turn-state"
 # credits), which Codex parses into its rate-limit snapshot, and the public
 # API's x-ratelimit-* family. Logged at debug level for experiment E1.
 _QUOTA_HEADER_PREFIXES = ("x-codex-", "x-ratelimit-")
-# Seconds an accepted response may send nothing but heartbeats (after its own
-# response.created) before it is abandoned and re-sent. The backend has been
-# seen holding such a request for ~180 s and then failing it with
-# server_error, after which the re-sent request answered at once (#1992).
+# Seconds an accepted response may send nothing, or nothing but heartbeats
+# (after its own response.created), before it is abandoned and re-sent. The
+# backend has been seen holding such a request for ~180 s and then failing it
+# with server_error, after which the re-sent request answered at once (#1992).
 DEFAULT_PRE_CONTENT_HEARTBEAT_BUDGET_S = 90.0
 # Data events that only restate that the response exists; they are not a sign
 # the model started work, so they leave the heartbeat-only budget running.
@@ -215,7 +215,7 @@ class OpenAIResponsesClient(InjectedClientMixin):
             timeout if event_silence_timeout is None else event_silence_timeout
         )
         # Wall clock from the headers during which a response that has sent
-        # only its own start and heartbeats (no reasoning item, no output) is
+        # at most its own start and heartbeats (no reasoning item, no output) is
         # left alone. Past it the stream is closed and the request re-sent,
         # on the same retry budget as a retriable in-stream error. Any other
         # event (a reasoning item opening, output) ends the bound for that
@@ -503,6 +503,7 @@ class OpenAIResponsesClient(InjectedClientMixin):
                             # frame, not a limit on later reasoning).
                             silence_limit = self._event_silence_timeout
                             headers_at = time.monotonic()
+                            frame_seen = False
                             data_seen = False
                             heartbeats_only = False
                             # Pre-content budget: the response exists but has
@@ -510,7 +511,28 @@ class OpenAIResponsesClient(InjectedClientMixin):
                             idle_budget = self._pre_content_heartbeat_budget
                             started_work = False
                             no_content_cut = False
-                            async for event_name, data in events:
+                            while True:
+                                # The same budget on a clock: a server that
+                                # sends no heartbeats either gives the checks
+                                # below nothing to run on. Until the first
+                                # frame the first-byte timeout is the limit.
+                                silence_left = (
+                                    max(idle_budget - (time.monotonic() - headers_at), 0)
+                                    if frame_seen and not started_work and not native_image
+                                    and idle_budget and idle_budget > 0
+                                    and attempt < retry_budget else None
+                                )
+                                try:
+                                    async with asyncio.timeout(silence_left) as silence:
+                                        event_name, data = await anext(events)
+                                except StopAsyncIteration:
+                                    break
+                                except TimeoutError:
+                                    if not silence.expired():
+                                        raise
+                                    no_content_cut = True
+                                    break
+                                frame_seen = True
                                 if event_name != KEEPALIVE_EVENT:
                                     data_seen = True
                                     if event_name not in _PRE_CONTENT_IDLE_EVENTS:
@@ -606,8 +628,8 @@ class OpenAIResponsesClient(InjectedClientMixin):
                                     reason = f"no content for {elapsed:.0f}s"
                                     cause = "no_content"
                                     log.warning(
-                                        "Retrying openai_responses call: only "
-                                        "heartbeats for %.0fs before content "
+                                        "Retrying openai_responses call: no "
+                                        "reasoning or output for %.0fs "
                                         "(budget %gs, attempt %d of %d)",
                                         elapsed, idle_budget, attempt + 1,
                                         retry_budget,
