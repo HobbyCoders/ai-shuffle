@@ -96,6 +96,26 @@ def test_a_lesson_replaced_long_after_it_was_taught_can_still_be_brought_back(tm
     assert store.memories_by_id([other.id]) == []
 
 
+def test_an_old_lesson_returns_when_the_one_that_replaced_it_is_taken_back(tmp_path, monkeypatch):
+    store = SkillStore(tmp_path)
+    old = teach(store, lesson(0))
+    real = time.time
+    monkeypatch.setattr(facts.time, "time", lambda: real() + 2 * facts.AGENT_TTL)
+    new = store.save_memory(lesson(1), provenance="user", durable=True, key=behavior.rule_key("all", lesson(1)),
+                            scope=HERE, replaces=[old.id])
+    assert rules_of(store) == {lesson(1)}
+    store.retire_memory(new.id, reason="no longer true", automatic=True)
+    assert rules_of(store) == {lesson(0)}
+
+
+def test_only_a_lesson_in_use_is_permanent():
+    """The Memory page shows an archived one's date; a prompt is drawn again when it goes."""
+    entry = {"key": behavior.rule_key("all", lesson(0)), "text": lesson(0), "expires_at": 1.0}
+    assert facts.lasting(entry) and not facts.expired(entry, 2.0)
+    for ended in ({"retired_at": 1.0}, {"superseded_by": "other:m1"}, {"text": "When on branch feat/login: squash."}):
+        assert not facts.lasting({**entry, **ended}) and facts.expired({**entry, **ended}, 2.0)
+
+
 def owner(text):
     return {"kind": "user", "by": "owner", "text": text, "ts": time.time()}
 
