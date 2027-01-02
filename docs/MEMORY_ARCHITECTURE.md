@@ -325,7 +325,8 @@ first time, and more so before about ten messages are kept, when every word look
 rare: of 19 requests made again, 12 were noticed. In three replays each of the
 same chats, a cutoff of 0.28 noticed 15, had 19% more chats read for lessons and
 caught no more lessons. Comparing sentence by sentence noticed no more repeats. A
-message that holds a password or key keeps no words of it. A
+message that names a password, key, token or the like outside code keeps no words,
+since what stands next to the name may be the thing itself. A
 language written without spaces between words finds no matches.
 
 **Input.** The input is the session's own `user`, `assistant`, `remember` and

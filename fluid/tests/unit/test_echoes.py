@@ -54,7 +54,7 @@ async def test_a_habit_repeated_inside_two_different_tasks_is_noticed(tmp_path):
 async def test_no_message_leaves_its_chat_or_is_kept(tmp_path):
     """Another chat may run on another provider: it is told words, not text."""
     store, provider = SkillStore(tmp_path), Scripted()
-    await close(store, provider, "ses_1", f"The patient is called Rosalind. {SAID}, token sk-proj-{'a1B2' * 12}")
+    await close(store, provider, "ses_1", f"The patient is called Rosalind. {SAID}, sk-proj-{'a1B2' * 12}")
     await close(store, provider, "ses_2", f"Fix the build. {SAID}")
     (prompt,) = provider.prompts
     assert "patient" not in prompt.casefold() and "rosalind" not in prompt.casefold()
@@ -130,12 +130,24 @@ def owner(text, ago=0.0):
 @pytest.mark.parametrize("text", [
     "password: summerorchidgarden for the door panel", "my password is summerorchid on the door panel",
     "PASSWD=summerorchid opens the door panel", "door panel api_key: 'summerorchid'",
-    "door panel, \"token\": \"summerorchid\"", "door panel key sk-proj-summerorchid" + "a1B2" * 12])
+    "Use password summerorchid to open the door panel", "The password for the door panel is the word summerorchid",
+    "summerorchid is the door panel password", "The password:\n\nsummerorchid\n\nfor the door panel",
+    "DOOR_PIN summerorchid", "doorApiKey summerorchid on the panel", "door panel, \"token\": \"summerorchid\"", "door panel key sk-proj-summerorchid" + "a1B2" * 12])
 def test_no_password_or_key_is_kept(tmp_path, text):
     store = SkillStore(tmp_path)
     echoes.note(store, "ses_1", [owner(text), owner(SAID)])
     kept = (store.root / echoes.FILE).read_text()
-    assert "subag" in kept and "summer" not in kept and "orchid" not in kept
+    assert len(json.loads(kept)["said"]) == 1 and "subag" in kept and "orchid" not in kept
+
+
+@pytest.mark.parametrize("code", ["`client.login(username, password=token)`", "`password: client.login(username)`",
+                                  "```client.login(username, password=token)```"])
+def test_code_that_names_a_password_is_no_repeat(tmp_path, code):
+    store = SkillStore(tmp_path)
+    echoes.note(store, "ses_1", [owner(code), owner(f"{SAID}, as in {code}")])
+    (row,) = json.loads((store.root / echoes.FILE).read_text())["said"]
+    assert "subagent" in row["words"] and not {"client", "login", "usernam", "username"} & set(row["words"])
+    assert echoes.find(store, "ses_2", [owner(code)]) == []
 
 
 @pytest.mark.parametrize("end", ["\n```", ""])

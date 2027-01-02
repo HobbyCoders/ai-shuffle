@@ -42,11 +42,12 @@ more my need no not now of off ok okay on one only or our out over please really
 that thats the their them then there these they thing think this those to too up us very want was we were what when
 where which why will with would yes you your youre
 """.split())
-_CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
-#: What follows a credential's name. Losing a harmless word costs nothing here.
-_SECRET_VALUE = re.compile(r"(?i)\b\w*(?:password|passwd|passphrase|passcode|pwd|secret|token|key|pin)\b"
-                           r"[\"'`]?\s*(?:[=:]|\bis\b)+\s*\S+")
-_NOISE = re.compile(r"<[^>]+>|`[^`]*`|https?://\S+|@\S[^@\n]*?\.\w{2,5}\b|(?:[A-Za-z]:)?[\\/]\S+"
+_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`]*`", re.DOTALL)
+#: A message that names one of these keeps no words: what was typed next to it
+#: may be the thing itself, in any phrasing.
+_CREDENTIAL = re.compile(r"(?i)(?:passwords?|passwd|passphrases?|passcodes?|pwd|secret|credentials?|token|api_?key"
+                         r"|(?:\b|_)(?:key|pin))(?![^\W_])")
+_NOISE = re.compile(r"<[^>]+>|https?://\S+|@\S[^@\n]*?\.\w{2,5}\b|(?:[A-Za-z]:)?[\\/]\S+"
                     r"|^Answer to your question:", re.DOTALL)
 _WORD = re.compile(r"[^\W\d_]\w{2,23}(?!\w)")
 
@@ -61,14 +62,13 @@ class Echo:
 
 def words_of(text: Any) -> frozenset[str]:
     """The stems of a message's subject words: none of its code, and none at
-    all when it still reads as holding a credential once redacted."""
+    all when it may hold a credential."""
     from fluid.context.screening import looks_like_secret, redact_secrets
 
-    plain = str(redact_secrets(str(text or "")))
-    if looks_like_secret(plain):
+    plain = _CODE.sub(" ", str(redact_secrets(str(text or ""))))
+    if _CREDENTIAL.search(plain) or looks_like_secret(plain):
         return frozenset()
-    plain = _SECRET_VALUE.sub(" ", _CODE.sub(" ", plain))[:MESSAGE_CHARS]
-    plain = _NOISE.sub(" ", plain).casefold()
+    plain = _NOISE.sub(" ", plain[:MESSAGE_CHARS]).casefold()
     return frozenset(stem(w) for w in _WORD.findall(re.sub(r"['’]", "", plain)) if w not in _STOP)
 
 
