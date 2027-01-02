@@ -260,6 +260,50 @@ def test_a_lesson_given_the_words_of_one_merged_into_it_takes_that_one_along(tmp
     assert not store.memories() and not store.archived_memories()
 
 
+def test_deleted_words_do_not_return_when_a_lesson_between_is_deleted_too(tmp_path):
+    store = SkillStore(tmp_path)
+    first, between, last = (told(store, lesson(n)) for n in range(3))
+    synth = Synthesizer(None, "model", store, project=HERE)
+    for keeper, merged in ((between, first), (last, between)):
+        pair = {m.id: m for m in store.memories()}
+        synth._merge_into(pair[keeper.id], [pair[merged.id]], [], {})
+    reword(store, last, lesson(0), durable=True)
+    store.delete_memory(last.id, explicit=True, purge_evidence=False)
+    assert rules_of(store) == {lesson(1)}  # in other words, so it comes back
+    store.delete_memory(between.id, explicit=True, purge_evidence=False)
+    assert not store.memories() and not store.archived_memories()
+
+
+def test_deleted_words_do_not_return_with_a_lesson_they_were_merged_into(tmp_path):
+    store = SkillStore(tmp_path)
+    merged, into = told(store, lesson(0)), told(store, lesson(1))
+    Synthesizer(None, "model", store, project=HERE)._merge_into(into, [merged], [], {})
+    again = told(store, lesson(2))
+    reword(store, again, lesson(0), durable=True)
+    store.delete_memory(again.id, explicit=True, purge_evidence=False)
+    store.delete_memory(into.id, explicit=True, purge_evidence=False)
+    assert not store.memories() and not store.archived_memories()
+
+
+@pytest.mark.parametrize("family, scope, placed", [("gpt", HERE, False), ("all", "global", False), ("all", "global", True)])
+def test_deleting_words_for_other_models_or_another_place_keeps_the_archived_ones(tmp_path, family, scope, placed):
+    store, other = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    merged, into = (told(store, lesson(n), scope="global" if placed else HERE) for n in range(2))
+    Synthesizer(None, "model", store, project=HERE)._merge_into(into, [merged], [], {})
+    if placed:  # the sort finds the one that stayed is about one project
+        [into] = store.memories()
+        assert store.place_memory(into.id, HERE, expected_revision=into.revision)
+        doc = store._facts.snapshot()
+        assert [e.get("about") for e in doc["entries"]] == [HERE]
+    told(other, lesson(0), family, scope)
+    store._facts.merge(other._facts.export())
+    [elsewhere] = [m for m in store.memories() if m.id != into.id]
+    store.delete_memory(elsewhere.id, explicit=True, purge_evidence=False)
+    store.delete_memory(into.id, explicit=True, purge_evidence=False)
+    # Told everywhere, and deleted everywhere: only then is it the same lesson.
+    assert [m.id for m in store.memories()] == ([] if placed else [merged.id])
+
+
 def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):
     one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
     gone = teach(one, lesson(0))

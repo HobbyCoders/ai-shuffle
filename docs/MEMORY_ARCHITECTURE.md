@@ -771,13 +771,14 @@ A deletion is monotonic for the deleted ID. Each Forget writes a tombstone row,
 kept and replicated for 365 days (for good when the fact was one that never
 expires) with no count limit (phase 3b replaced the fixed-size Bloom filter).
 
-A learned rule takes its word-for-word copies with it: the learner marks each
-one it archives into another (`copy_of`), so what happens to the one that stayed
-since (reworded, widened, placed in a project) doesn't matter. One merged in
-other words goes too if the deleted rule was given its words since; otherwise a
-rule in other words comes back. The same words taught for other models or
-another place are a rule of their own: no rule replaces itself, whatever its
-words say ("pnpm replaces npm").
+A rule that was replaced comes back when the one that replaced it is deleted.
+Deleting a learned rule therefore also takes the replaced ones that would say the
+same again: those in the same words for the same models and place, whichever rule
+they were merged into, and the copies the learner folded into the deleted one
+(it marks each, `copy_of`, so it doesn't matter if the one that stayed was
+reworded, widened or placed in a project since). The same words taught for other
+models or another place are a rule of their own: no rule replaces itself,
+whatever its words say ("pnpm replaces npm").
 
 A store imported from an older version keeps its
 filter read-only, so what it fenced stays fenced; it is never grown. On the

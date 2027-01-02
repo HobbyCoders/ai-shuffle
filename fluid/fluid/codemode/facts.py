@@ -2834,24 +2834,21 @@ class FactStore:
             # written and did not stand.
             gone = [old] + [e for e in versions if e is not old and (explicit or not e.get("protected")) and (
                 standing or (e.get("retired_reason") == NOT_STANDING and e["text"] == old["text"]))]
-            if explicit:
-                # Two workers can learn one lesson in the same words, and the
-                # learner archives one copy into the other (``copy_of``). Left
-                # behind, it would come back in its place, as a lesson in other
-                # words, or for another place or other models, should. So would
-                # one merged in other words, if this one was given its words.
+            if explicit and _is_rule_key(old.get("key")):
+                # An archived lesson comes back when the one that replaced it
+                # goes. Not in the words deleted here, whichever one it was
+                # merged into (the same words for other models or another
+                # place are a lesson of their own), nor as a copy the learner
+                # folded into one that goes (``copy_of``), reworded since.
                 from fluid.codemode.behavior import rule_family, same_rule
 
-                def copy(e):
-                    return e.get("copy_of") == e["superseded_by"] or (
-                        rule_family(e.get("key")) is not None and rule_family(e["key"]) == rule_family(old.get("key"))
-                        and e.get("scope", "global") == old.get("scope", "global") and counts_in(e) == counts_in(old)
-                        and same_rule(e["text"], old["text"]))
-                taken = {global_id(old)}
+                def same(e):
+                    return (_is_rule_key(e.get("key")) and rule_family(e["key"]) == rule_family(old["key"])
+                            and counts_in(e) == counts_in(old) and same_rule(e["text"], old["text"]))
                 while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
-                               and e.get("superseded_by") in taken and copy(e)]:
+                               and (same(e) or (e.get("copy_of") == e.get("superseded_by")
+                                                and e.get("copy_of") in {global_id(g) for g in gone}))]:
                     gone += more
-                    taken |= {global_id(e) for e in more}
             # The wording that still stands is not what was forgotten.
             spared = {_fence_fingerprint(stands["text"], stands.get("key"))} if stands else set()
             kept = {e["id"] for e in records if e not in gone}
