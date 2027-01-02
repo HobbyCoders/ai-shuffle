@@ -147,32 +147,24 @@ def _scope_label(scope, project_names):
     return (project_names.get(scope[8:]) if scope.startswith("project:") else None) or "Other project"
 
 
-def _before(entry):
-    """The version an Undo brings back; empty when there is none, or when the
-    last one is words an earlier Undo took away."""
-    past = (entry.get("history") or [{}])[-1]
-    return {} if past.get("undone") else past
+def _news(entry):
+    """What was learned in the last days and can be undone, or None."""
+    change = facts.learned_change(entry)
+    return change if change and time.time() - change["at"] < NEW_FOR_SECONDS else None
 
 
-def _previous_text(entry, project_names):
+def _previous_text(entry, past, project_names):
     """What Undo brings back, None when it deletes: where it counted and a
     rule's earlier models are named when they changed."""
-    past = _before(entry)
-    text = past.get("text")
-    if not text:
+    if not past:
         return None
+    text = past["text"]
     if past.get("scope") not in (None, entry.get("scope", "global")):
         text = f"{_scope_label(past['scope'], project_names)}: {text}"
     was = behavior.rule_family(past.get("key")) if _is_rule(entry) else None
     if was and was != behavior.rule_family(entry["key"]):
         text = f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"
     return text
-
-
-def _is_new(entry):
-    # What an Undo just put back is not news, until it is learned again.
-    undone = (entry.get("history") or [{}])[-1].get("undone")
-    return _tier(entry) == "learned" and undone != entry.get("revision", 1) and time.time() - float(entry.get("updated_at") or 0) < NEW_FOR_SECONDS
 
 
 def _rule_fields(entry):
@@ -186,7 +178,7 @@ def _item(entry, status, project_names):
     scope = entry.get("scope", "global")
     protected = bool(entry.get("protected"))
     rule = _rule_fields(entry)
-    new = status == "active" and _is_new(entry)
+    news = _news(entry) if status == "active" else None
     return {
         "id": entry["id"],
         "revision": entry.get("revision", 1),
@@ -199,8 +191,8 @@ def _item(entry, status, project_names):
         "rule": rule,
         # A lasting permission in the owner's own words: listed and deleted, never edited.
         "permission": standing.is_key(entry["id"]),
-        "new": new,
-        "previous_text": _previous_text(entry, project_names) if new else None,
+        "new": bool(news),
+        "previous_text": _previous_text(entry, news["before"], project_names) if news else None,
         "source": entry.get("provenance", "session"),
         "scope": scope,
         "scope_label": _scope_label(scope, project_names),
@@ -348,12 +340,11 @@ def _undo(memory_id, body):
     with file_transaction(store._facts.lock):
         old = _find(store, memory_id)
         _require_metadata_version(old, body.expected_metadata_version)
-        if _tier(old) != "learned":
-            raise HTTPException(409, "This wasn't learned automatically, so there is nothing to undo. Edit or delete it instead.")
-        if not _is_new(old):
-            raise HTTPException(409, "Undo is only available for three days after something is learned. Edit or delete it instead.")
-        past = _before(old)
-        if not past.get("text"):
+        news = _news(old)
+        if news is None:
+            raise HTTPException(409, "Undo is only for what was learned in the last three days. Edit or delete it instead.")
+        past = news["before"]
+        if past is None:
             if not _forget_learned(store, memory_id, body.expected_revision):
                 raise HTTPException(404, _NOT_FOUND)
             return {"deleted": memory_id}
@@ -365,7 +356,7 @@ def _undo(memory_id, body):
             _require_free_key(store, old, key, scope)
             fields = {"key": key, "when": old.get("when") or _RULE_WHEN}
         store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision, scope=scope,
-                          provenance=past.get("provenance") or old.get("provenance"), durable=bool(old.get("durable")), automatic=True, undo=True,
+                          provenance=past.get("provenance") or old.get("provenance"), durable=bool(old.get("durable")), automatic=True, undo=past,
                           **fields)
         if _is_rule(old) and scope and scope != old.get("scope", "global"):
             from fluid.codemode.continual import make_room_for_rules

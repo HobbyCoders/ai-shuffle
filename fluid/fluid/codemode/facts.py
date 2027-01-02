@@ -785,6 +785,33 @@ def _outdated(tombstones, records):
     return out
 
 
+def _note_learned(entry, at, replaced):
+    """Background learning wrote ``entry``'s newest edit: note which, and
+    whether it took the place of a version in use (kept in ``history`` with
+    the same time). Every other write drops the note."""
+    entry["learned"] = {"edit": entry["edits"][-1], "at": at, "replaced": replaced}
+
+
+def learned_change(entry):
+    """What background learning last did to ``entry``, while that edit is what
+    it says: ``{"at": …, "before": …}``, the version an undo brings back, or
+    None for one it added or brought back from the archive (an undo deletes
+    it). None when someone else wrote it last. Bound to the edit, not the
+    revision, which a sync moves without anything being learned."""
+    note = entry.get("learned")
+    if not note or entry.get("protected") or _edit_key(note["edit"]) not in map(_edit_key, _tips(entry)):
+        return None
+    if not note["replaced"]:
+        return {"at": note["at"], "before": None}
+    before = next((h for h in entry.get("history") or [] if h.get("at") == note["at"] and h.get("text")), None)
+    return before and {"at": note["at"], "before": before}
+
+
+def _valid_note(note):
+    return (isinstance(note, dict) and isinstance(note.get("edit"), str) and _EDIT.fullmatch(note["edit"])
+            and type(note.get("at")) in (int, float) and math.isfinite(note["at"]) and type(note.get("replaced")) is bool)
+
+
 def _not_standing(entry, edit):
     """``edit``, which wrote ``entry``'s text and lost to another of the same
     memory, as a record of its own in the archive: Recall and the Memory page
@@ -1631,12 +1658,11 @@ class FactStore:
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
              per_worker=False, correction_project=None, replaces=None, receipt=None,
              when=None, always=None, require_when=False, automatic=False, triggers=None,
-             summary=None, check=None, undo=False, _document=None):
+             summary=None, check=None, undo=None, _document=None):
         """Save one fact in a tier.
 
-        ``undo`` puts the last earlier version back: who saved that one is
-        kept, and the version it takes away is marked ``undone`` in the
-        history with the revision that did it, so no later undo revives it.
+        ``undo`` is the earlier version the owner puts back (learned_change):
+        it is its own saver's again, and nothing newly learned.
 
         ``automatic`` marks background learning (the learner, consolidation).
         Checked under the store lock, it may rewrite a fact only by
@@ -2015,6 +2041,11 @@ class FactStore:
                     clock = dict(old.get("clock") or {old["origin"]: old.get("revision", 1)})
                     clock[doc["store_id"]] = clock.get(doc["store_id"], 0) + 1
                     old.update(clock=clock, revision=old.get("revision", 1) + 1)
+                    old.pop("learned", None)
+                    if automatic and archived_old:
+                        _note_learned(old, now, False)
+                        if is_durable:
+                            old["saved_by"] = "learner"
                 if targets:
                     self._supersede(doc, old, targets)
                 self._maintain(doc, keep=old["id"])
@@ -2056,8 +2087,8 @@ class FactStore:
             # A past version that had no slot takes none from the one it replaces.
             key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
-            restored = history[-1] if undo and history else None
-            if old and (old["text"] != text or rekey):
+            replaced = bool(old and (old["text"] != text or rekey))
+            if replaced:
                 history.append(_version_kept(old, now))
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
             # Wordings that lost to this one in a sync stay fenced ahead of
@@ -2077,8 +2108,9 @@ class FactStore:
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
             entry.pop("contested", None)  # fenced above
-            if restored is not None and history[-1] is not restored:
-                history[-1]["undone"] = entry["revision"]
+            entry.pop("learned", None)
+            if automatic and not undo:
+                _note_learned(entry, now, replaced and not archived_old)
             # A rewrite is a new value: it lives again even if curation had
             # retired the old one.
             entry.pop("retired_at", None)
@@ -2109,8 +2141,8 @@ class FactStore:
                     entry["saved_by"] = "user"
                 else:
                     entry.pop("saved_by", None)
-            if is_durable and restored is not None and restored.get("saved_by"):
-                entry["saved_by"] = restored["saved_by"]
+            if is_durable and undo and undo.get("saved_by"):
+                entry["saved_by"] = undo["saved_by"]
             if past is not None:
                 # It comes back as it is listed, stamps and all, plus what this
                 # save changes: not as the one it replaces had it.
@@ -2838,6 +2870,8 @@ class FactStore:
                     if entry.get(field) is not None and not (
                             isinstance(entry[field], str) and _EDIT.fullmatch(entry[field])):
                         entry.pop(field)
+                if not _valid_note(entry.get("learned")):
+                    entry.pop("learned", None)
                 others = entry.get("alternatives")
                 if others is not None and not (isinstance(others, list) and len(others) <= MAX_FAMILY and all(
                         isinstance(v, str) for v in others)):

@@ -40,7 +40,7 @@ def world(tmp_path, monkeypatch):
 
 def learned(store, text="When a test fails: read the log before retrying.", applies="all"):
     """A rule as the learner writes it (agent tier, fades unless re-learned)."""
-    return store.save_memory(text, provenance="user", durable=True,
+    return store.save_memory(text, provenance="user", durable=True, automatic=True,
                              key=behavior.rule_key(applies, text), when="When working with the owner")
 
 
@@ -87,8 +87,8 @@ def test_rule_validation_refuses_permission_grants_and_bad_family(world):
 def test_undo_restores_the_replaced_text_then_deletes_a_new_rule(world):
     client, store = world
     entry = learned(store, "When reporting: lead with the result.")
-    store.save_memory("When reporting: lead with the result and the blocker.", memory_id=entry.id,
-                      provenance="user", durable=True, key=entry.key)
+    store.save_memory("When reporting: lead with the result and the blocker.", memory_id=entry.id, expected_revision=entry.revision,
+                      provenance="user", durable=True, automatic=True, key=entry.key)
     item = rule(client, entry.id)
     assert item["previous_text"] == "When reporting: lead with the result."
     restored = client.post(f"{MEMORIES}/{entry.id}/undo", json=version(item)).json()
@@ -128,7 +128,7 @@ def test_undo_moves_a_rule_back_to_the_family_the_learner_moved_it_from(world):
     text = "When reporting: lead with the result."
     entry = learned(store, text)
     digest = entry.key.rsplit(".", 1)[-1]
-    store.save_memory(text, memory_id=entry.id, provenance="user", durable=True,
+    store.save_memory(text, memory_id=entry.id, expected_revision=entry.revision, provenance="user", durable=True, automatic=True,
                       key=f"{behavior.KEY_PREFIX}gpt.{digest}")
     item = rule(client, entry.id)
     assert item["rule"]["applies_to"] == "gpt"
@@ -141,8 +141,8 @@ def test_undo_brings_a_rule_back_to_the_project_it_was_learned_in(world):
     client, store = world
     text = "When reporting: lead with the result."
     key = behavior.rule_key("all", text)
-    entry = store.save_memory(text, scope="project:api", provenance="user", durable=True, key=key)
-    store.save_memory(text, memory_id=entry.id, scope="global", provenance="user", durable=True, key=key)
+    entry = store.save_memory(text, scope="project:api", provenance="user", durable=True, automatic=True, key=key)
+    store.save_memory(text, memory_id=entry.id, expected_revision=entry.revision, scope="global", provenance="user", durable=True, automatic=True, key=key)
     item = rule(client, entry.id)
     assert item["scope_label"] == "All projects" and item["previous_text"] == f"Other project: {text}"
     assert client.post(f"{MEMORIES}/{entry.id}/undo", json=version(item)).status_code == 200
@@ -153,12 +153,12 @@ def test_a_rule_names_the_project_a_chat_taught_it_in(world):
     client, store = world
     for scope, label in (("project:pv2-web", "Website"), ("project:pv2-far", "Elsewhere"), ("project:gone", "Other project"), ("git:abc", "Other project")):
         text = f"When in {scope}: read the log."
-        entry = store.save_memory(text, scope=scope, provenance="user", durable=True, key=behavior.rule_key("all", text))
+        entry = store.save_memory(text, scope=scope, provenance="user", durable=True, automatic=True, key=behavior.rule_key("all", text))
         assert rule(client, entry.id)["scope_label"] == label
 
 
 def teach_in(store, scope, text):
-    return store.save_memory(text, scope=scope, provenance="user", durable=True, key=behavior.rule_key("all", text))
+    return store.save_memory(text, scope=scope, provenance="user", durable=True, automatic=True, key=behavior.rule_key("all", text))
 
 
 def test_undo_into_a_full_project_makes_room_for_the_rule(world):
@@ -166,7 +166,7 @@ def test_undo_into_a_full_project_makes_room_for_the_rule(world):
     web = "project:pv2-web"
     oldest, *_, back = [teach_in(store, web, f"When step {n} fails: stop there.")
                         for n in range(behavior.MAX_LEARNED_RULES)]
-    store.save_memory(back.text, memory_id=back.id, scope="global", provenance="user", durable=True, key=back.key)
+    store.save_memory(back.text, memory_id=back.id, expected_revision=back.revision, scope="global", provenance="user", durable=True, automatic=True, key=back.key)
     teach_in(store, web, "When a build fails: read its log.")
     response = client.post(f"{MEMORIES}/{back.id}/undo", json=version(rule(client, back.id)))
     assert response.status_code == 200 and response.json()["restored"]["scope_label"] == "Website"
@@ -182,7 +182,7 @@ def test_making_room_counts_the_rule_an_archived_one_had_replaced(world):
     assert store.propose_memory_supersession(folded.id, oldest.id, old_revision=folded.revision,
                                              new_revision=oldest.revision, merged_rule=True)
     *_, back = [teach_in(store, web, f"When step {n} fails: stop there.") for n in range(behavior.MAX_LEARNED_RULES - 1)]
-    store.save_memory(back.text, memory_id=back.id, scope="global", provenance="user", durable=True, key=back.key)
+    store.save_memory(back.text, memory_id=back.id, expected_revision=back.revision, scope="global", provenance="user", durable=True, automatic=True, key=back.key)
     teach_in(store, web, "When a build fails: read its log.")
     assert client.post(f"{MEMORIES}/{back.id}/undo", json=version(rule(client, back.id))).status_code == 200
     held = {m.id for m in store.memories() if m.scope == web}
@@ -193,7 +193,7 @@ def test_undo_says_why_when_the_same_rule_was_deleted_in_another_project(world):
     client, store = world
     text = "When a build fails: read its log."
     here, there = teach_in(store, "project:pv2-web", text), teach_in(store, "project:api", text)
-    store.save_memory(text, memory_id=here.id, scope="global", provenance="user", durable=True, key=here.key)
+    store.save_memory(text, memory_id=here.id, expected_revision=here.revision, scope="global", provenance="user", durable=True, automatic=True, key=here.key)
     assert client.request("DELETE", f"{MEMORIES}/{there.id}", params=version(rule(client, there.id))).is_success
     response = client.post(f"{MEMORIES}/{here.id}/undo", json=version(rule(client, here.id)))
     assert response.status_code == 409 and "previously deleted" in response.json()["detail"]
@@ -205,7 +205,7 @@ def test_undo_refuses_to_move_a_rule_onto_a_family_slot_another_rule_holds(world
     text = "When reporting: lead with the result."
     entry = learned(store, text)
     digest = entry.key.rsplit(".", 1)[-1]
-    store.save_memory(text, memory_id=entry.id, provenance="user", durable=True,
+    store.save_memory(text, memory_id=entry.id, expected_revision=entry.revision, provenance="user", durable=True, automatic=True,
                       key=f"{behavior.KEY_PREFIX}gpt.{digest}")
     # The owner then wrote their own All-models rule in that slot.
     kept = store.save_memory("When reporting: lead with the blocker.", provenance="user", protected=True,
@@ -223,7 +223,7 @@ def test_of_two_workers_versions_the_newest_stands_and_can_be_edited(world, tmp_
     store.save_memory("When reporting: lead with the result, then the blocker.", provenance="user",
                       durable=True, key=key, when="When working with the owner")
     peer = SkillStore(tmp_path / "peer")
-    peer.save_memory("When reporting: lead with the blocker.", provenance="user", durable=True,
+    peer.save_memory("When reporting: lead with the blocker.", provenance="user", durable=True, automatic=True,
                      key=key, when="When working with the owner")
     store._facts.merge(peer._facts.export())
     (item,) = [r for r in active(client) if r["rule"]["applies_to"] == "all"]
@@ -239,13 +239,13 @@ def test_undo_on_the_version_that_stands_leaves_the_other_archived(world, tmp_pa
     key = behavior.rule_key("all", "When reporting: lead with the result.")
     mine = store.save_memory("When reporting: lead with the result.", provenance="user",
                              durable=True, key=key, when="When working with the owner")
-    store.save_memory("When reporting: lead with the result, then the blocker.", memory_id=mine.id,
-                      provenance="user", durable=True, key=key)
+    then = store.save_memory("When reporting: lead with the result, then the blocker.", memory_id=mine.id, expected_revision=mine.revision,
+                      provenance="user", durable=True, automatic=True, key=key)
     peer = SkillStore(tmp_path / "peer")
-    peer.save_memory("When reporting: lead with the blocker.", provenance="user", durable=True,
+    peer.save_memory("When reporting: lead with the blocker.", provenance="user", durable=True, automatic=True,
                      key=key, when="When working with the owner")
-    store.save_memory("When reporting: lead with the result, and keep it short.", memory_id=mine.id,
-                      provenance="user", durable=True, key=key)
+    store.save_memory("When reporting: lead with the result, and keep it short.", memory_id=mine.id, expected_revision=then.revision,
+                      provenance="user", durable=True, automatic=True, key=key)
     store._facts.merge(peer._facts.export())
     response = client.post(f"{MEMORIES}/{mine.id}/undo", json=version(rule(client, mine.id)))
     assert response.status_code == 200, response.text
@@ -434,3 +434,53 @@ def test_no_way_back_from_the_archive_revives_words_he_undid(world, gone, durabl
     item = rule(client, fact.id)
     assert (item["status"], item["new"], item["previous_text"]) == ("active", True, None)
     assert undo(client, item).json() == {"deleted": fact.id}
+
+
+def test_learning_an_agents_words_again_from_the_archive_is_learning(world):
+    client, store = world
+    fact = store.save_memory("The cache lives in tmp.", durable=True)
+    store.save_memory("The cache lives in var.", memory_id=fact.id, expected_revision=fact.revision,
+                      durable=True, automatic=True)
+    back = undo(client, rule(client, fact.id)).json()["restored"]
+    assert (back["tier"], back["new"]) == ("agent", False)
+    assert store.retire_memory(fact.id, reason="test", expected_revision=back["revision"])
+    store.save_memory("The cache lives in tmp.", durable=True, automatic=True)
+    item = rule(client, fact.id)
+    assert (item["tier"], item["new"], item["previous_text"]) == ("learned", True, None)
+
+
+def test_undo_never_goes_back_past_the_change_it_undoes(world):
+    client, store = world
+    fact = store.save_memory("The cache lives in tmp.", durable=True, automatic=True)
+    now = store.save_memory("The cache lives in var.", memory_id=fact.id, expected_revision=fact.revision,
+                            durable=True, automatic=True)
+    assert store.retire_memory(fact.id, reason="test", expected_revision=now.revision)
+    store.save_memory("The cache lives in var.", durable=True, automatic=True)
+    item = rule(client, fact.id)
+    assert (item["new"], item["previous_text"]) == (True, None)
+    assert undo(client, item).json() == {"deleted": fact.id}
+
+
+def test_a_sync_neither_makes_an_undo_news_nor_loses_what_is(world, tmp_path):
+    client, store = world
+    peer = SkillStore(tmp_path / "peer")
+    fact = store.save_memory("The cache lives in tmp.", durable=True, automatic=True)
+    peer._facts.merge(store._facts.export())
+    there = peer.memories()[0]
+    peer.save_memory("The cache lives in opt.", memory_id=there.id, expected_revision=there.revision,
+                     durable=True, automatic=True)
+    store.save_memory("The cache lives in var.", memory_id=fact.id, expected_revision=fact.revision,
+                      durable=True, automatic=True)
+    undone = undo(client, rule(client, fact.id)).json()["restored"]
+    store._facts.merge(peer._facts.export())
+    item = rule(client, fact.id)
+    assert (item["text"], item["new"]) == ("The cache lives in tmp.", False)
+    assert item["revision"] > undone["revision"]  # the sync moved it, and taught nothing
+    # A change that was learned stays undoable on the worker it synced to.
+    there = peer.save_memory("The cache lives in run.", durable=True, automatic=True, key="project.cache")
+    peer.save_memory("The cache lives in shm.", memory_id=there.id, expected_revision=there.revision,
+                     durable=True, automatic=True, key="project.cache")
+    store._facts.merge(peer._facts.export())
+    synced = next(m for m in active(client) if m["text"] == "The cache lives in shm.")
+    assert (synced["new"], synced["previous_text"]) == (True, "The cache lives in run.")
+    assert undo(client, synced).json()["restored"]["text"] == "The cache lives in run."
