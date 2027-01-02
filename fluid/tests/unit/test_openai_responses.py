@@ -1429,8 +1429,10 @@ async def test_silence_is_not_cut_once_work_started_or_on_the_last_attempt() -> 
             return _heartbeats(head, gap=0.3, count=1, tail=_TEXT + _COMPLETED)
 
         chunks = await _run_budgeted(handler, budget=0.05, retries=retries)
+        kinds = [c.kind for c in chunks]
         assert calls == 1
-        assert "provider_retry" not in [c.kind for c in chunks]
+        assert "provider_retry" not in kinds
+        assert "text_delta" in kinds and kinds[-1] == "message_stop"
 
 
 async def test_heartbeats_after_a_reasoning_item_are_not_cut() -> None:

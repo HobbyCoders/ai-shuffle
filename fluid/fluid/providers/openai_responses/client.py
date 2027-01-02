@@ -523,12 +523,12 @@ class OpenAIResponsesClient(InjectedClientMixin):
                                     and attempt < retry_budget else None
                                 )
                                 try:
-                                    async with asyncio.timeout(silence_left):
+                                    async with asyncio.timeout(silence_left) as silence:
                                         event_name, data = await anext(events)
                                 except StopAsyncIteration:
                                     break
                                 except TimeoutError:
-                                    if silence_left is None:
+                                    if not silence.expired():
                                         raise
                                     no_content_cut = True
                                     break
@@ -628,8 +628,8 @@ class OpenAIResponsesClient(InjectedClientMixin):
                                     reason = f"no content for {elapsed:.0f}s"
                                     cause = "no_content"
                                     log.warning(
-                                        "Retrying openai_responses call: nothing "
-                                        "but heartbeats for %.0fs before content "
+                                        "Retrying openai_responses call: no "
+                                        "reasoning or output for %.0fs "
                                         "(budget %gs, attempt %d of %d)",
                                         elapsed, idle_budget, attempt + 1,
                                         retry_budget,
