@@ -324,3 +324,69 @@ async def test_the_learner_saves_nothing_under_a_replaced_ones_name(tmp_path):
     with pytest.raises(ValueError, match="was itself replaced by"):
         store.save_memory("The deploy target is gamma.", key="deploy.target", provenance="session", automatic=True)
     assert store._facts.snapshot() == before
+
+
+def sync(a, b):
+    ours, theirs = a._facts.export(), b._facts.export()
+    a._facts.merge(theirs)
+    b._facts.merge(ours)
+
+
+@pytest.mark.parametrize("owner_first", [True, False])
+async def test_the_owners_copy_of_a_name_answers_for_it_after_a_sync(tmp_path, owner_first):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    alpha, gamma = "The deploy target is alpha.", "The deploy target is gamma."
+    first, second = (b, a) if owner_first else (a, b)
+    await named(a, gamma, True)
+    await named(a, alpha, False, key="deploy.target")
+    await named(b, alpha, True, key="deploy.target")
+    first._facts.merge(second._facts.export())
+    before = first._facts.snapshot()
+    out = await named(first, gamma, True, key="deploy.target")
+    assert out.is_error and "deploy.target exists as [" in out.text and first._facts.snapshot() == before
+
+
+async def test_a_value_that_lost_a_sync_does_not_take_its_name_back(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    alpha = a.save_memory("The deploy target is alpha.", key="deploy.target", protected=True)
+    sync(a, b)
+    a.save_memory("The deploy target is alpha two.", memory_id=alpha.id, expected_revision=1, protected=True)
+    there, = b.memories()
+    b.save_memory("The deploy target is beta.", memory_id=there.id, expected_revision=1, protected=True)
+    a._facts.merge(b._facts.export())
+    assert b.delete_memory(b.memories()[0].id, explicit=True)
+    b.save_memory("Deploys are done by hand.", key="deploy.target", protected=True, restore=True)
+    sync(a, b)
+    (held,), (past,) = a.memories(), a.archived_memories()
+    assert held.text == "Deploys are done by hand." and held.protected
+    before = a._facts.snapshot()
+    with pytest.raises(ValueError, match="deploy.target exists as"):
+        a.save_memory(past.text, protected=True)
+    assert a._facts.snapshot() == before
+    # Named by its ID the owner brings it back, as before.
+    assert a.save_memory(past.text, memory_id=past.id, expected_revision=past.revision, protected=True).text == past.text
+
+
+@pytest.mark.parametrize("durable", [True, False])
+async def test_a_memory_in_the_same_words_is_no_way_to_a_name_the_owner_replaced(tmp_path, durable):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", True, replaces=["m1"])
+    store.save_memory("The deploy target is gamma.", provenance="session", automatic=not durable, durable=durable)
+    before = store._facts.snapshot()
+    out = await named(store, "The deploy target is gamma.", False, key="deploy.target")
+    assert out.is_error and "was itself replaced by" in out.text and store._facts.snapshot() == before
+
+
+async def test_archived_words_can_be_saved_under_a_free_name(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    await named(a, "The deploy target is alpha.", False, key="deploy.target")
+    a.retire_memory("m1", reason="low-value", expected_revision=1)
+    await named(b, "The deploy target is beta.", True, key="deploy.target")
+    sync(a, b)
+    refused = await named(a, "The deploy target is alpha.", True)
+    assert refused.is_error and "deploy.target exists as [" in refused.text
+    for asked in (False, True):
+        out = await named(a, "The deploy target is alpha.", asked, key="deploy.backup")
+        assert not out.is_error and told(a) == [("The deploy target is alpha.", "deploy.backup", asked),
+                                                ("The deploy target is beta.", "deploy.target", True)]

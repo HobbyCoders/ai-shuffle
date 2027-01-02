@@ -736,8 +736,8 @@ An older replica cannot overwrite a causally newer value.
 
 A save under a key goes to the value that holds the key now, before any memory in the
 same words, so the owner's value there is replaced only by its ID and revision. A value
-that was replaced takes no other words: the save is a new memory, unless the learner made
-it or the owner's words did the replacing, and then it is refused.
+that was replaced takes no other words: the save is a new memory. It is refused when the
+learner made it, or an agent on its own where the owner's words did the replacing.
 
 Environment facts the harness used to harvest from tool output (whether pytest
 is importable from the worker's Python and where, missing `node_modules`, the

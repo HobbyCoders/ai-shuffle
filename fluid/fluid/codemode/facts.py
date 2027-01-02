@@ -1918,38 +1918,45 @@ class FactStore:
                                 and not (_is_rule_key(key) or _is_rule_key(e.get("key")))
                                 and fingerprint(e["text"]) == fp))]
                 live = {id(e) for e in doc["entries"] if not is_superseded(e)}
-                by_id = {global_id(e): e for e in all_entries}
 
-                def outlived(e):
-                    """A replaced value whose name is free for other words:
-                    written over it, they would stay as hidden as it is. Not
-                    for the learner, nor for an agent where the owner's words
-                    replaced it: those are refused below."""
-                    if not e.get("superseded_by") or id(e) in live or fingerprint(e["text"]) == fp:
-                        return False
-                    seen = set()
-                    while not protected and e is not None and id(e) not in seen:
-                        seen.add(id(e))
-                        e = by_id.get(e.get("superseded_by"))
-                        if automatic or (e or {}).get("protected"):
-                            return False
-                    return True
+                def owners(name):
+                    """The owner's live value under ``name`` in other words."""
+                    return next((e for e in doc["entries"] if name and id(e) in live and e.get("key") == name
+                                 and e.get("protected") and fingerprint(e["text"]) != fp
+                                 and e.get("scope", "global") == (scope or "global") and visible_on(e, local)), None)
 
-                matches = [e for e in matches if not outlived(e)]
+                def replaced(e):
+                    return bool(e.get("superseded_by")) and id(e) not in live
+
+                if key and not any(id(e) in live and e.get("key") == key for e in matches):
+                    # A name whose value was replaced is free for the owner's
+                    # words. The learner has none to put there, nor has an
+                    # agent where the owner's words replaced it.
+                    by_id = {global_id(e): e for e in all_entries}
+                    for e in matches:
+                        seen, node = set(), e if replaced(e) and not protected and fingerprint(e["text"]) != fp else None
+                        while node is not None and id(node) not in seen:
+                            seen.add(id(node))
+                            node = by_id.get(node.get("superseded_by"))
+                            if automatic or (node or {}).get("protected"):
+                                raise ValueError(f"[{e['id']}] was itself replaced by [{e['superseded_by']}]; "
+                                                 "correct that fact instead")
+                # Written over a replaced value, other words would stay as
+                # hidden as it is. An archived one whose own name the owner's
+                # value has by now stays there when the save names another.
+                matches = [e for e in matches if (fingerprint(e["text"]) == fp or not replaced(e)) and not (
+                    key and id(e) not in live and not e.get("superseded_by") and e.get("retired_reason") != NOT_STANDING
+                    and e.get("key") != key and owners(e.get("key")))]
                 # A name is its current value's, before any memory in the same words.
                 matches.sort(key=lambda e: not (key and e.get("key") == key and id(e) in live))
                 old = next((e for e in matches if e.get("retired_reason") != NOT_STANDING), None)
-                name = (old or {}).get("key")
-                if old is not None and id(old) not in live and is_named(name):
-                    # It would come back with its name, which may be the
-                    # owner's newer value's by now.
-                    holder = next((e for e in doc["entries"] if id(e) in live and e.get("key") == name
-                                   and e.get("protected") and e.get("scope", "global") == (scope or "global")
-                                   and visible_on(e, local)), None)
-                    if holder is not None:
-                        raise ValueError(f"{name} exists as [{holder['id']} r{holder.get('revision', 1)}]; pass "
-                                         f"memory_id={holder['id']} expected_revision={holder.get('revision', 1)} "
-                                         "to update it, folding in what still holds")
+                found = old or next(iter(matches), None)
+                if found is not None and (holder := owners(key or found.get("key"))) not in (None, found):
+                    # However it was found, a save without an ID takes no name
+                    # from the owner's value.
+                    ref = f"memory_id={holder['id']} expected_revision={holder.get('revision', 1)}"
+                    raise ValueError(f"{holder['key']} exists as [{holder['id']} r{holder.get('revision', 1)}]; pass {ref} "
+                                     "to update it, folding in what still holds")
                 if old is None and matches:
                     # Its words are an older version of a memory: only a save
                     # that names it puts it in the place of the one that stands.
