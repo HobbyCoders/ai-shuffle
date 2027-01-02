@@ -1,6 +1,8 @@
 """A lesson the owner taught stays, and the chats it applies to are shown it."""
 import time
 
+import pytest
+
 from fluid.codemode import behavior, continual, facts, reflection
 from fluid.codemode.continual import Synthesizer
 from fluid.codemode.skills import SkillStore
@@ -121,10 +123,11 @@ def test_workers_that_each_withdrew_a_lesson_keep_agreeing(tmp_path, monkeypatch
         assert one.memories_by_id([here.id]) and two.memories_by_id([there.id])
 
 
-def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path):
+@pytest.mark.parametrize("placed", [False, True])
+def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path, placed):
     one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
     for store in (one, two):
-        teach(store, lesson(0))
+        store.save_memory(lesson(0), provenance="user", durable=True, key=behavior.rule_key("all", lesson(0)))
     before = two._facts.export()
     one._facts.merge(before)
     synth = Synthesizer(None, "model", one, project=HERE)
@@ -133,6 +136,8 @@ def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path):
             synth._merge_into(keeper, copies, [], {})
     [stays] = one.memories()
     assert len(one.archived_memories()) == 1
+    if placed:  # the sort found it is about one project
+        assert one.place_memory(stays.id, HERE, expected_revision=stays.revision)
     assert one.delete_memory(stays.id, explicit=True, purge_evidence=False)
     one._facts.merge(before)
     assert not one.memories() and not one.archived_memories()
@@ -140,14 +145,15 @@ def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path):
     assert not two.memories() and not two.archived_memories()
 
 
-def test_deleting_a_lesson_for_some_models_leaves_the_one_for_others(tmp_path):
+@pytest.mark.parametrize("first, second", [(("claude", HERE), ("gpt", HERE)), (("all", HERE), ("all", "global"))])
+def test_deleting_a_lesson_leaves_the_same_words_taught_for_other_models_or_another_place(tmp_path, first, second):
     store = SkillStore(tmp_path)
     words = "When deploying the dashboard: pnpm replaces npm."
-    claude, gpt = (store.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=HERE)
-                   for family in ("claude", "gpt"))
-    assert [m.id for m in store.memories()] == [gpt.id]  # "replaces" reads as a replacement
-    store.delete_memory(gpt.id, explicit=True, purge_evidence=False)
-    assert [m.id for m in store.memories()] == [claude.id]
+    stays, goes = (store.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=scope)
+                   for family, scope in (first, second))
+    assert [m.id for m in store.memories()] == [goes.id]  # "replaces" reads as a replacement
+    store.delete_memory(goes.id, explicit=True, purge_evidence=False)
+    assert [m.id for m in store.memories()] == [stays.id]
 
 
 def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):

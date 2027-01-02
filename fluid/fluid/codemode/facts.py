@@ -1003,6 +1003,16 @@ def lasting(entry):
         _is_rule_key(entry.get("key")) and not volatile(entry.get("text")))
 
 
+def _one_list(a, b):
+    """Whether two learned rules are for the same models in the same scope:
+    only then does the learner archive one into the other. Not ``counts_in``:
+    the one that stayed may have been placed in a project since."""
+    from fluid.codemode.behavior import rule_family
+    family = rule_family(a.get("key"))
+    return (family is not None and family == rule_family(b.get("key")) and a.get("worker") == b.get("worker")
+            and a.get("scope", "global") == b.get("scope", "global"))
+
+
 def expired(entry, now, kept_for=0):
     return not lasting(entry) and entry.get("expires_at", now + 1) + kept_for <= now
 
@@ -2725,7 +2735,6 @@ class FactStore:
         instead of asking the wording for replacement evidence. Neither rule
         may be user-kept; the archived rule points at the one it was merged
         into."""
-        from fluid.codemode.behavior import rule_family
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         with file_transaction(self.lock):
@@ -2739,12 +2748,8 @@ class FactStore:
             if old.get("protected") and not (protected_conflict and new.get("protected")):
                 return False
             if merged_rule:
-                family = rule_family(old.get("key"))
-                evidence = (family is not None and family == rule_family(new.get("key"))
-                            and not old.get("protected") and not new.get("protected")
-                            and old_id != new_id
-                            and old.get("scope", "global") == new.get("scope", "global")
-                            and old.get("worker") == new.get("worker"))
+                evidence = (_one_list(old, new) and old_id != new_id
+                            and not old.get("protected") and not new.get("protected"))
             else:
                 evidence = replacement_evidence(old, new, proposed=True)
             if (new.get("superseded_by")
@@ -2828,12 +2833,13 @@ class FactStore:
                 # Two workers can learn one lesson in the same words, and the
                 # learner archives one copy into the other. Left behind, it
                 # would come back in its place. Different words that this one
-                # replaced do come back, and so does a rule for other models.
-                from fluid.codemode.behavior import rule_family, same_rule
+                # replaced do come back, and so do the same ones taught for
+                # other models or another place.
+                from fluid.codemode.behavior import same_rule
                 folded = {global_id(old)}
                 while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
                                and e.get("superseded_by") in folded and same_rule(e["text"], old["text"])
-                               and rule_family(e.get("key")) == rule_family(old["key"])]:
+                               and _one_list(e, old)]:
                     gone += more
                     folded |= {global_id(e) for e in more}
             # The wording that still stands is not what was forgotten.
