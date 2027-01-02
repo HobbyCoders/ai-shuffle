@@ -1,12 +1,18 @@
 """What an unattended one-shot run puts in front of the model, and what an
 attended run keeps exactly as before."""
+import asyncio
 import io
 import json
+import os
+import signal
+import socket
 import sys
+
+import pytest
 
 from fluid.cli import __main__ as cli_main
 from fluid.cli.__main__ import run_once
-from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS
+from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS, PromptProfile, compose_base_prompt
 from fluid.config.loader import BUILTIN_DEFAULTS
 from fluid.config.model import HarnessConfig
 from fluid.store.base import MemoryStore
@@ -27,15 +33,16 @@ def _system(request) -> str:
     return "\n".join(str(b.get("text", "")) for b in request.system)
 
 
-def _config(tmp_path, allowed=None) -> HarnessConfig:
+def _config(tmp_path, allowed=None, policy="on_write") -> HarnessConfig:
     return HarnessConfig.from_dict(dict(
         BUILTIN_DEFAULTS, cwd=str(tmp_path), tools={"allowed": allowed, "disallowed": []},
+        permission={"approval_policy": policy},
     ))
 
 
-async def _run(tmp_path, script, allowed=None):
+async def _run(tmp_path, script, allowed=None, policy="on_write"):
     provider = ScriptedProvider(script)
-    rc = await run_once(_config(tmp_path, allowed), MemoryStore(), "fix the build",
+    rc = await run_once(_config(tmp_path, allowed, policy), MemoryStore(), "fix the build",
                         provider=provider, out=io.StringIO())
     assert rc == 0
     return provider
@@ -74,12 +81,21 @@ async def test_a_server_that_must_outlive_the_run_is_started_detached(tmp_path, 
 
     monkeypatch.setattr(sys, "stdin", io.StringIO())
     system, bash = rules(await _run(tmp_path, [_text("done")]))
-    assert "Background tasks stop when this run ends." in system
-    assert "nohup COMMAND > LOG 2>&1 < /dev/null &" in system
+    assert "Do not rely on a background task after this run ends." in system
+    assert "`(nohup COMMAND > LOG 2>&1 < /dev/null &)`" in system
     assert "stay up after this run ends" in bash and "Use Monitor" not in bash
-    provider = await _run(tmp_path, [_text("done")], allowed=["Bash", "Monitor"])
-    monitor = next(t for t in provider.requests[0].tools if t["name"] == "Monitor")
-    assert "stops when the run ends" in monitor["description"]
+    for allowed in (["Bash", "Monitor"], ["Monitor"]):
+        provider = await _run(tmp_path, [
+            _tool("t1", "Monitor", json.dumps({"command": "sleep 30", "serves": True})),
+            _text("done"),
+        ], allowed=allowed, policy="never_ask")
+        monitor = next(t for t in provider.requests[0].tools if t["name"] == "Monitor")
+        assert "cannot provide a server that must stay up" in monitor["description"]
+        receipt = provider.requests[1].messages[-1].content[-1].content[0].text
+        assert "do not rely on this process after it ends" in receipt
+    # The claude CLI takes down what its own Bash started, detached or not.
+    delegated = compose_base_prompt(PromptProfile(attended=False, delegated=True))
+    assert "must stay up with `mcp__fluid_bundled__Bash`" in delegated
 
     async def answer(event):
         return "eu-west"
@@ -88,6 +104,31 @@ async def test_a_server_that_must_outlive_the_run_is_started_detached(tmp_path, 
     system, bash = rules(await _run(tmp_path, [_text("done")]))
     assert "nohup" not in system
     assert "untracked. Use Monitor" in bash
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX form of the command")
+async def test_a_detached_server_answers_after_the_run(tmp_path, monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    # Chained, as models write it: the call must not wait for the server.
+    command = (f"mkdir -p www && (nohup {sys.executable} -m http.server {port} --bind "
+               "127.0.0.1 > server.log 2>&1 < /dev/null & echo $! > server.pid)")
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    await asyncio.wait_for(_run(tmp_path, [
+        _tool("t1", "Bash", json.dumps({"command": command, "cwd": str(tmp_path)})),
+        _text("done"),
+    ], allowed=["Bash"], policy="never_ask"), timeout=20)
+    try:
+        for _ in range(100):
+            with socket.socket() as client:
+                if client.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("the server is gone")
+    finally:
+        os.kill(int((tmp_path / "server.pid").read_text()), signal.SIGTERM)
 
 
 async def test_an_allowed_tool_stays_loaded_when_toolsearch_is_not_allowed(tmp_path, monkeypatch):
@@ -128,6 +169,8 @@ async def test_configured_agent_types_keep_task_loaded(tmp_path, monkeypatch):
     assert "Task" in tools
     assert tools == ATTENDED_TOOLS - (UNATTENDED_DEFERRED_TOOLS - {"Task"})
     assert "Use Task to delegate" in system
+    task = next(t for t in first.tools if t["name"] == "Task")
+    assert "Monitor's job" not in task["description"]
 
 
 async def test_attended_run_keeps_the_full_tool_list(tmp_path, monkeypatch):

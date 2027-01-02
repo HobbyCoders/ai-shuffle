@@ -55,15 +55,16 @@ from fluid.tools.registry import (
     ToolSpec,
 )
 
+MONITOR_BULLET = (
+    "- A long-running shell command — that is Monitor's job, not a "
+    "subagent's.\n"
+)
+
+
 def describe(tools: frozenset[str] | None = None) -> str:
     """Task's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
-    monitor_bullet = (
-        "- A long-running shell command — that is Monitor's job, not a "
-        "subagent's.\n"
-        if has("Monitor")
-        else ""
-    )
+    monitor_bullet = MONITOR_BULLET if has("Monitor") else ""
     return (
         "Delegate a self-contained task to a configured subagent. The subagent "
         "runs in an isolated session with its own configuration, memory, and "

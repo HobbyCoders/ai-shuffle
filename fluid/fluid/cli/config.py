@@ -274,6 +274,11 @@ def defer_unattended_tools(engine: Any, names: frozenset[str]) -> None:
         return
     for name in sorted(names):
         registry.defer_schema(name)
+    task = registry.get("Task")
+    if task is not None and "Monitor" in names:
+        from fluid.tools.builtins.task import MONITOR_BULLET
+
+        registry.amend_spec("Task", description=task.description.replace(MONITOR_BULLET, ""))
 
 
 def mark_unattended(engine: Any) -> None:
@@ -286,8 +291,10 @@ def mark_unattended(engine: Any) -> None:
     promising answers. Subagents of this engine inherit it (CliHost).
     """
     from fluid.tools.builtins import ask_user, bash, monitor
+    from fluid.tools.fragments import ONE_SHOT_RUN_KEY
 
     engine.ctx.extra["auto_answer_questions"] = ask_user.answer_unattended
+    engine.ctx.extra[ONE_SHOT_RUN_KEY] = True
     registry = getattr(engine, "registry", None)
     if registry is not None:
         registry.amend_spec("AskUser", description=ask_user.describe(attended=False))
@@ -306,10 +313,9 @@ def mark_unattended(engine: Any) -> None:
                 "Bash", description=bash.unattended_description(spec.description),
             )
         spec = registry.get("Monitor")
-        if spec is not None and has_bash:
-            registry.amend_spec(
-                "Monitor", description=monitor.unattended_description(spec.description),
-            )
+        if spec is not None:
+            registry.amend_spec("Monitor", description=monitor.unattended_description(
+                spec.description, foreground=has_bash))
 
 
 def is_unattended(engine: Any) -> bool:

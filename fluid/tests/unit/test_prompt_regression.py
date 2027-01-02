@@ -166,7 +166,8 @@ def test_each_rule_is_stated_once(attended, code_mode) -> None:
             if s.name in tools - deferred
         )
         if not attended:
-            described += monitor.unattended_description(registry.get("Monitor").description)
+            described += monitor.unattended_description(
+                registry.get("Monitor").description, foreground=True)
     sentences = _sentences(text)
     assert not {s for s in sentences if sentences.count(s) > 1}
     # AskUser's unattended description repeats this one on purpose.

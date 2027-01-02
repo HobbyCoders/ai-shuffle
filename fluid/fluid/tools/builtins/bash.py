@@ -18,7 +18,7 @@ from fluid.tools.builtins._util import _TRUNCATE_LIMIT, strip_ansi, truncate
 from fluid.tools.builtins.bash_risk import classify as classify_bash_risk
 from fluid.tools.builtins.bash_risk import session_scope as bash_session_scope
 from fluid.tools.child_env import shell_env
-from fluid.tools.fragments import CWD_PARAM, FRESH_PROCESS
+from fluid.tools.fragments import CWD_PARAM, FRESH_PROCESS, ONE_SHOT_RUN_KEY
 from fluid.tools.hardening import fence_shell_output
 from fluid.tools.priority import (
     lower_process_group_priority,
@@ -422,8 +422,13 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             f"command timed out after {timeout:g}s{held}{ended} Raise "
             "the timeout parameter for a genuinely long command, narrow "
             "the command's scope, or use Monitor for a long-running job "
-            "(serves=true only for a service meant to stay up). Do not "
-            "append & or poll for completion. Inspect any partial effects "
+            + ("(not for a server that must stay up after this run ends: only "
+               "that one is started detached). Do not append & to anything else, "
+               "or poll for completion. "
+               if ctx.extra.get(ONE_SHOT_RUN_KEY) else
+               "(serves=true only for a service meant to stay up). Do not "
+               "append & or poll for completion. ")
+            + "Inspect any partial effects "
             "before retrying a command that may have changed state."
         )
         partial = _render(capture, ctx, timed_out=True)

@@ -810,19 +810,30 @@ def _tools_section(p: PromptProfile) -> str | None:
         # there is no foreground to run in, so the Monitor advice below stays.
         # The run's process ends with its answer and takes every monitored
         # command with it, so a server the task asks for has to be detached.
+        # The parentheses matter: in `a && b && nohup c > log &` the shell that
+        # runs the chain goes to the background with the call's output open,
+        # and the call waits for it until its timeout.
+        # The ``claude`` CLI's own Bash does not do: closing the CLI ends its
+        # process group, detached commands included.
+        bash = (
+            f"`{DELEGATED_TOOL_PREFIX}Bash` (the CLI's own Bash ends with the run)"
+            if p.delegated else "Bash"
+        )
         bullets.append(
             "- Run builds, downloads, installs and test suites as foreground "
             "Bash with a generous timeout: the next step needs their result."
         )
         bullets.append(
-            "- Background tasks stop when this run ends. Start a server that "
-            "must stay up after it with Bash, as `nohup COMMAND > LOG 2>&1 "
-            "< /dev/null &`, and check that it answers."
+            "- Do not rely on a background task after this run ends. Start a "
+            f"server that must stay up with {bash}, detached (`(nohup COMMAND > "
+            "LOG 2>&1 < /dev/null &)` in a POSIX shell or Git Bash), and check "
+            "that it answers."
         )
     elif "Monitor" in t:
         bullets.append(
             "- Run slow shell work (test suites, builds, servers, watchers) in "
             "Monitor and keep working meanwhile."
+            + ("" if p.attended else " Do not rely on them after this run ends.")
         )
     if "Task" in t:
         bullets.append(
