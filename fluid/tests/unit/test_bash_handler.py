@@ -63,8 +63,9 @@ def test_timeout_is_clamped_in_both_directions() -> None:
     assert clamp_timeout(-5) == MIN_TIMEOUT_S
     assert clamp_timeout(10**9) == MAX_TIMEOUT_S
     assert clamp_timeout(30) == 30.0
-    assert clamp_timeout(3600) == MAX_TIMEOUT_S
+    assert clamp_timeout(9_999) == MAX_TIMEOUT_S
     # Milliseconds, as most other shell tools take them.
+    assert clamp_timeout(10_000) == 10.0
     assert clamp_timeout(120_000) == 120.0
     assert clamp_timeout("30000") == 30.0
     assert clamp_timeout(1_800_000) == MAX_TIMEOUT_S
