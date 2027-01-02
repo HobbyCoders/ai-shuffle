@@ -697,11 +697,6 @@ brings it back, with its scope and its when-line: a new edit of the memory that
 stands, which keeps its ID and is archived in its turn, or a new memory when none
 does. The record's words never change or go live, and only its ID reaches it: a key
 does not, `replaces` skips it, and an agent cannot put its own words over the owner's.
-
-A save under a key goes to the value that holds the key now, before any memory in the
-same words, so the owner's value there is replaced only by its ID and revision. A value
-that was replaced takes no other words: the save is a new memory, unless the learner made
-it or the owner's words did the replacing, and then it is refused.
 Whatever is listed the owner can edit, also when its words or its key were forgotten
 with another memory. Neither lists a past version that was brought back, whose words stand, or that
 repeats another (`facts.listed_archive`). `family` links the versions of one memory, whether they were
@@ -738,6 +733,11 @@ compares the versions it names; only then is the answer sent on.
 While an older worker still merges, it can put the losing edit's `summary` on the
 winning text; the text itself is right.
 An older replica cannot overwrite a causally newer value.
+
+A save under a key goes to the value that holds the key now, before any memory in the
+same words, so the owner's value there is replaced only by its ID and revision. A value
+that was replaced takes no other words: the save is a new memory, unless the learner made
+it or the owner's words did the replacing, and then it is refused.
 
 Environment facts the harness used to harvest from tool output (whether pytest
 is importable from the worker's Python and where, missing `node_modules`, the
