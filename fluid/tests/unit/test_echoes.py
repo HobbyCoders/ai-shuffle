@@ -132,7 +132,9 @@ def owner(text, ago=0.0):
     "PASSWD=summerorchid opens the door panel", "door panel api_key: 'summerorchid'",
     "Use password summerorchid to open the door panel", "The password for the door panel is the word summerorchid",
     "summerorchid is the door panel password", "The password:\n\nsummerorchid\n\nfor the door panel",
-    "DOOR_PIN summerorchid", "doorApiKey summerorchid on the panel", "door panel, \"token\": \"summerorchid\"", "door panel key sk-proj-summerorchid" + "a1B2" * 12])
+    "DOOR_PIN summerorchid", "doorApiKey summerorchid on the panel",
+    "The signingKey is summerorchid for the door panel", "door panel passkey summerorchid",
+    "password2 summerorchid, door panel", "door panel, \"token\": \"summerorchid\"", "door panel key sk-proj-summerorchid" + "a1B2" * 12])
 def test_no_password_or_key_is_kept(tmp_path, text):
     store = SkillStore(tmp_path)
     echoes.note(store, "ses_1", [owner(text), owner(SAID)])
@@ -141,7 +143,10 @@ def test_no_password_or_key_is_kept(tmp_path, text):
 
 
 @pytest.mark.parametrize("code", ["`client.login(username, password=token)`", "`password: client.login(username)`",
-                                  "```client.login(username, password=token)```"])
+                                  "```client.login(username, password=token)```", "``client.login(`username`, password)``",
+                                  "~~~python\nclient.login(username, password=token)\n~~~",
+                                  "~~~python\nclient.login(username, password=token)",
+                                  "````md\n```\nclient.login(username)\n```\npassword\n````"])
 def test_code_that_names_a_password_is_no_repeat(tmp_path, code):
     store = SkillStore(tmp_path)
     echoes.note(store, "ses_1", [owner(code), owner(f"{SAID}, as in {code}")])

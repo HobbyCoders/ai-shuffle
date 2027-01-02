@@ -42,11 +42,13 @@ more my need no not now of off ok okay on one only or our out over please really
 that thats the their them then there these they thing think this those to too up us very want was we were what when
 where which why will with would yes you your youre
 """.split())
-_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`]*`", re.DOTALL)
+#: Fenced with backticks or tildes, to the end when never closed, and inline.
+_CODE = re.compile(r"(`{3,}|~{3,}).*?(?:\1[`~]*|\Z)|(``?)(?!`).*?\2", re.DOTALL)
 #: A message that names one of these keeps no words: what was typed next to it
-#: may be the thing itself, in any phrasing.
-_CREDENTIAL = re.compile(r"(?i)(?:passwords?|passwd|passphrases?|passcodes?|pwd|secret|credentials?|token|api_?key"
-                         r"|(?:\b|_)(?:key|pin))(?![^\W_])")
+#: may be the thing itself, in any phrasing. It may end a longer name
+#: (signingKey), so "monkey" counts too.
+_CREDENTIAL = re.compile(r"(?i)(?:passwords?|passwd|passphrases?|passcodes?|pwd|secret|credentials?|token|key|pin)"
+                         r"(?![^\W\d_])")
 _NOISE = re.compile(r"<[^>]+>|https?://\S+|@\S[^@\n]*?\.\w{2,5}\b|(?:[A-Za-z]:)?[\\/]\S+"
                     r"|^Answer to your question:", re.DOTALL)
 _WORD = re.compile(r"[^\W\d_]\w{2,23}(?!\w)")
