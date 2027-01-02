@@ -349,7 +349,8 @@ async def test_the_owners_copy_of_a_name_answers_for_it_after_a_sync(tmp_path, o
     assert out.is_error and "deploy.target exists as [" in out.text and first._facts.snapshot() == before
 
 
-async def test_a_value_that_lost_a_sync_does_not_take_its_name_back(tmp_path):
+@pytest.mark.parametrize("by_id", [True, False])
+async def test_a_value_that_lost_a_sync_does_not_take_its_name_back(tmp_path, by_id):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     alpha = a.save_memory("The deploy target is alpha.", key="deploy.target", protected=True)
     sync(a, b)
@@ -366,8 +367,10 @@ async def test_a_value_that_lost_a_sync_does_not_take_its_name_back(tmp_path):
     with pytest.raises(ValueError, match="deploy.target exists as"):
         a.save_memory(past.text, protected=True)
     assert a._facts.snapshot() == before
-    # Named by its ID the owner brings it back, as before.
-    assert a.save_memory(past.text, memory_id=past.id, expected_revision=past.revision, protected=True).text == past.text
+    # Named by its ID, or naming the one it replaces, it comes back.
+    call = {"memory_id": past.id, "expected_revision": past.revision} if by_id else {"replaces": [held.id]}
+    assert a.save_memory(past.text, protected=True, **call).text == past.text
+    assert [m.text for m in a.memories()] == [past.text]
 
 
 @pytest.mark.parametrize("durable", [True, False])

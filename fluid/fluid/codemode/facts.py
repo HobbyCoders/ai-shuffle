@@ -2018,6 +2018,7 @@ class FactStore:
                         restore=restore, per_worker=per_worker, correction_project=correction_project,
                         replaces=replaces, receipt=receipt, when=when, always=always, require_when=require_when,
                         automatic=automatic, triggers=triggers, summary=summary, check=check, _document=doc)
+                    targets = [{"id": r} for r in receipt["replaced"]]  # what it named there, it named here
                     commit(entry.id)
                     return entry
             if check is not None:
