@@ -363,13 +363,13 @@ global ones once per store, on the closing chat's model, with the names of the
 installation's projects, and `FactStore.move` has the ones about a single
 project count there. It goes by what a memory says, not by the chat it came
 from. Doubt, two projects of one name, a memory written on the Memory page and
-one that counted in a project before all stay as they are. So does a memory
-that replaced another: a replacement holds only where the replaced one counts,
-so the old advice would stand again. A move changes only the scope, so a
-correction made on another worker meanwhile wins, and so does an Undo over a
-move made apart. It is noted as learned: New and Undo on Settings > Memory.
-Progress is `meta.json["memory_sort"]`; a failed or stopped call waits six
-hours, and what landed before it is in the learning activity.
+one that counted in a project before all stay as they are. Each worker sorts
+only the memories made on it, so none is sorted twice and an Undo anywhere
+holds. A move changes only the scope, so a correction made on another worker
+meanwhile wins. What the memory replaced stays replaced. It is noted as
+learned: New and Undo on Settings > Memory. Progress is
+`meta.json["memory_sort"]`; a failed or stopped call waits six hours, and what
+landed before it is in the learning activity.
 
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word

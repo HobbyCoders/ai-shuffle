@@ -9,4 +9,10 @@ describe('the one-time sort in recent passes', () => {
 		expect(passSummary(pass({ moved: 1 }))).toBe("1 memory moved to the project it's about");
 		expect(passSummary(pass({}))).toBe('Checked where memories apply · none moved');
 	});
+
+	it('says what moved before it failed', () => {
+		const failed = { outcome: 'error' as const, error_kind: 'timeout' };
+		expect(passSummary(pass({ ...failed, moved: 1 }))).toBe("Failed (timeout) · 1 memory moved to the project it's about");
+		expect(passSummary(pass(failed))).toBe('Failed (timeout)');
+	});
 });

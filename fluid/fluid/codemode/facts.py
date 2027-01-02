@@ -813,12 +813,6 @@ def learned_change(entry):
     return before and {"at": note["at"], "before": before}
 
 
-def _put_back(entry):
-    """Whether ``entry`` counts everywhere after it counted in one project."""
-    return entry.get("scope", "global") == "global" and any(
-        h.get("scope", "global") != "global" for h in entry.get("history") or [])
-
-
 def _valid_note(note):
     return (isinstance(note, dict) and isinstance(note.get("edit"), str) and _EDIT.fullmatch(note["edit"])
             and type(note.get("at")) in (int, float) and math.isfinite(note["at"]) and type(note.get("replaced")) is bool)
@@ -1388,6 +1382,10 @@ class FactStore:
                         break
                     old_scope, target_scope = old.get("scope", "global"), target.get("scope", "global")
                     compatible_scope = old_scope == target_scope or (target_scope == "global" and old_scope.startswith("project:"))
+                    # What took its place counts in one project since: the move
+                    # says where the newer one applies, not that this stands again.
+                    if old_scope == "global" and old.get("retired_reason") == "superseded":
+                        compatible_scope = True
                     if (not compatible_scope or old.get("worker") != target.get("worker")
                             or target.get("provenance") == "tool"
                             or (old.get("protected") and not target.get("protected"))
@@ -2678,10 +2676,9 @@ class FactStore:
         The sort of what was saved as global uses it (fluid.codemode.sorting):
         the move is noted as learned, so the owner can undo it, also for a
         memory saved at the user's request. ``undo`` moves it back, and notes
-        nothing. False when it cannot count there: it is gone or replaced,
-        its slot there is taken, forgotten or full, or it replaced a memory
-        that counts elsewhere, which would then stand again
-        (:meth:`_repair_supersession_links`)."""
+        nothing. False when it cannot count there: it is gone or replaced, or
+        its slot there is taken, forgotten or full. What it replaced stays
+        replaced (:meth:`_repair_supersession_links`)."""
         with file_transaction(self.lock):
             doc = self._prepare()
             old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
@@ -2698,9 +2695,6 @@ class FactStore:
                     raise ValueError("This fact was forgotten; an explicit restore request is required")
                 return False
             if key and any(e.get("key") == key and e.get("scope", "global") == scope for e in doc["entries"]):
-                return False
-            if scope != "global" and any(e.get("superseded_by") == global_id(old) and e.get("scope", "global") != scope
-                                         for e in doc["entries"] + doc["archived"]):
                 return False
             from fluid.codemode.behavior import MAX_LEARNED_RULES
             if not undo and _is_rule_key(key) and not old.get("protected") and _learned_rules(doc, scope) >= MAX_LEARNED_RULES:
@@ -3114,11 +3108,9 @@ class FactStore:
                     # Two edits of one fact that did not know of each other.
                     # Of two archived copies every worker takes the same: one that
                     # lost to a newer version, which nothing brings back, then by
-                    # what replaced it. Of two moved apart (move) the one the
-                    # owner put back, then by the place.
+                    # what replaced it.
                     first, second = sorted((old, entry), reverse=True, key=lambda e: (
-                        standing_order(e), e.get("retired_reason") == NOT_STANDING, str(e.get("superseded_by") or ""),
-                        _put_back(e), str(e.get("scope", "global"))))
+                        standing_order(e), e.get("retired_reason") == NOT_STANDING, str(e.get("superseded_by") or "")))
                     if (second.get("retired_reason") == NOT_STANDING and not first.get("retired_at")
                             and {_edit_key(t) for t in _tips(first)} <= {_edit_key(t) for t in _tips(second)}
                             - {_edit_key(first.get("lost_as") or "")}):

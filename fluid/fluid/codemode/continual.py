@@ -2021,14 +2021,13 @@ class Synthesizer:
         it follows. A call that failed is claimed already and waits."""
         if self._projects is None or not self.enabled(refresh=True):
             return []
-        moved: list[str] = []
-        usage: dict[str, int] = {}
+        run = sorting.SortRun()
         error: str | None = None
         try:
             projects = await asyncio.to_thread(self._projects)
             with journal_lock(self._store.root / SYNTHESIS_LOCK) as held:
                 if held:
-                    await asyncio.wait_for(sorting.sort_memories(self, projects, moved, usage), timeout=self._pass_timeout)
+                    await asyncio.wait_for(sorting.sort_memories(self, projects, run), timeout=self._pass_timeout)
         except InferenceBudgetExhausted:
             self._latch_spent_day()
         except asyncio.CancelledError:
@@ -2038,10 +2037,10 @@ class Synthesizer:
             error = f"{type(exc).__name__}: {exc}"
         finally:
             # What landed is on the record also when a later call did not.
-            if moved or usage or error:
-                self._log_pass(sorting.SORT_KIND, moved, error=error, usage=usage or None, ran=bool(usage),
+            if run.moved or run.called or error:
+                self._log_pass(sorting.SORT_KIND, run.moved, error=error, usage=run.usage or None, ran=run.called,
                                counts_toward_yield=False, retry_after_s=sorting.RETRY_SECONDS if error else None)
-        return moved
+        return run.moved
 
     async def merge_duplicate_rules(self) -> list[str]:
         """Fold the near-duplicate learned rules a store already holds

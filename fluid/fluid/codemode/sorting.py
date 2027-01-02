@@ -10,13 +10,15 @@ doubt it stays. A moved memory shows as new, so the owner can undo it.
 Runs after a learner pass, on the closing chat's own model. Every chat is
 already told the memories it lists; the host adds the projects' names
 (``Synthesizer(projects=...)``). Lasting permissions are not memories and are
-never listed.
+never listed. Each worker sorts the memories made on it, so no memory is ever
+sorted twice, and an undo anywhere is the last word.
 """
 from __future__ import annotations
 
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 from fluid.codemode.facts import MemoryStorageError
@@ -49,10 +51,11 @@ If none is about one project: NO_CHANGES. Output only the tags or NO_CHANGES.
 
 
 def sortable(entry: dict) -> bool:
-    """Whether the sort may move ``entry``: it counts everywhere, and no one
-    chose that. What the owner wrote on the Memory page is as he wants it, and
+    """Whether the sort here may move ``entry``: it was made on this worker
+    (another's ID carries its store), counts everywhere, and no one chose
+    that. What the owner wrote on the Memory page is as he wants it, and
     one that counted elsewhere before was widened, or put back, on purpose."""
-    return (entry.get("scope", "global") == "global"
+    return (":" not in str(entry["id"]) and entry.get("scope", "global") == "global"
             and not entry.get("superseded_by") and not entry.get("worker")
             and not str(entry.get("key") or "").startswith("memory.coexist.")
             and not (entry.get("saved_by") == "user" and not entry.get("source_session"))
@@ -75,14 +78,23 @@ def _listing(places: list[tuple[str, str]], entries: list[dict]) -> tuple[str, l
     return "\n".join(lines), shown
 
 
-async def sort_memories(synth: Any, projects: dict[str, str], moved: list[str], usage: dict[str, int]) -> None:
-    """Sort what is left to sort. ``moved`` (the IDs, as pass-log changes) and
-    ``usage`` are filled as it goes: a call that fails keeps what landed.
+@dataclass
+class SortRun:
+    """What one run did so far, for the pass log: also when it then fails."""
+    moved: list[str] = field(default_factory=list)  # as pass-log changes
+    usage: dict[str, int] = field(default_factory=dict)
+    called: bool = False  # a provider need not report usage
+
+
+async def sort_memories(synth: Any, projects: dict[str, str], run: SortRun) -> None:
+    """Sort what is left to sort, and fill ``run`` along the way.
 
     ``projects`` maps a scope to its project's name. Two projects of one name
     cannot be told apart, so memories about either stay. Each call is claimed
     before it is made: a pass that is stopped or fails waits RETRY_SECONDS,
     and goes on from there."""
+    from fluid.codemode.continual import InferenceBudgetExhausted  # it imports this module
+
     store = synth._store
     record = store.memory_sort()
     if int(record.get("version") or 0) >= SORT_VERSION or time.time() < float(record.get("retry_at") or 0):
@@ -95,7 +107,7 @@ async def sort_memories(synth: Any, projects: dict[str, str], moved: list[str], 
     def spent(more: Any) -> None:
         for k, v in (more or {}).items():
             if isinstance(v, int):
-                usage[k] = usage.get(k, 0) + v
+                run.usage[k] = run.usage.get(k, 0) + v
 
     read = {str(i) for i in record.get("read") or []}
     todo = [e for e in store._facts.snapshot(read_only=True)["entries"] if e["id"] not in read and sortable(e)]
@@ -107,8 +119,12 @@ async def sort_memories(synth: Any, projects: dict[str, str], moved: list[str], 
         if synth._backing_off(synth.backoff_key()):
             return
         store.set_memory_sort({"read": sorted(read), "retry_at": time.time() + RETRY_SECONDS})
+        before, run.called = run.called, True
         try:
             text, more = await synth._complete(prompt, SYSTEM, reserve=0)
+        except InferenceBudgetExhausted:
+            run.called = before  # refused before it was made
+            raise
         except Exception as exc:
             spent(getattr(exc, "usage", None))
             raise
@@ -122,7 +138,7 @@ async def sort_memories(synth: Any, projects: dict[str, str], moved: list[str], 
                 continue  # two projects are not one
             try:
                 if store.move_memory(entry["id"], places[n - 1][0], expected_revision=entry.get("revision", 1)):
-                    moved.append(f"moved-memory:{entry['id']}")
+                    run.moved.append(f"moved-memory:{entry['id']}")
             except MemoryStorageError:
                 raise  # not written: this call's memories are read again
             except ValueError:

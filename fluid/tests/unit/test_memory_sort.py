@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pytest
 from fluid.codemode import SkillStore, behavior, facts, sorting
+from fluid.providers.base import StreamChunk
 
 from .test_rule_dedupe import Reply, synth
 from .test_standing_permission import LEAVE, give
@@ -192,47 +194,68 @@ async def test_a_correction_made_apart_from_the_move_keeps_its_words(tmp_path, a
     assert len({e["scope"] for s in (a, b) for e in s._facts.snapshot()["entries"]}) == 1
 
 
-@pytest.mark.parametrize("apart", [("Website", "Website"), ("Website", "Shop")])
-async def test_two_workers_sorting_apart_end_alike(tmp_path, apart):
+async def test_each_worker_sorts_only_what_was_made_on_it(tmp_path):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    save(a, "The website shop deploys with make release.")
+    kept = save(a, "The website deploys with make release.")
     sync(a, b)
-    for store, name in zip((a, b), apart):
-        await sort(store, about(website=name))
+    theirs = about(website="Website")
+    assert await sort(b, theirs) == [] and theirs.prompts == []
+    assert await sort(a, about(website="Website")) == [f"moved-memory:{kept.id}"]
     sync(a, b)
+    for store in (a, b):
+        only, = store._facts.snapshot()["entries"]
+        assert only["scope"] == SITE and facts.learned_change(only)
+    assert b.move_memory(only["id"], "global", expected_revision=only["revision"], undo=True)
     sync(a, b)
-    (x,), (y,) = (s._facts.snapshot()["entries"] for s in (a, b))
-    assert x["scope"] == y["scope"] != "global" and x["text"] == y["text"]
-    assert bool(facts.learned_change(x)) == bool(facts.learned_change(y))
+    assert {e["scope"] for s in (a, b) for e in s._facts.snapshot()["entries"]} == {"global"}
 
 
 async def test_what_it_replaced_does_not_come_back(tmp_path):
     store = SkillStore(tmp_path)
     old = save(store, "The website deploys by hand.")
     new = save(store, "The website deploys with make release.", replaces=[old.id])
-    texts = ["When changing the website: check it on a phone.", "When changing the website: look at it on a phone."]
-    keeper, twin = (store.save_memory(t, provenance="user", durable=True, key=behavior.rule_key("all", t),
-                                      when="When working with the owner", source_session="chat") for t in texts)
-    merging = synth(store, Reply(lambda p: f'<merge-rules keep="{keeper.id}" replaces="{twin.id}"/>'))
-    assert f"merged-rule:{twin.id}" in await merging.merge_duplicate_rules()
-    live = {m.id for m in store.memories()}
-    assert await sort(store, about(website="Website")) == []
-    assert {m.id for m in store.memories()} == live == {new.id, keeper.id}
+    assert await sort(store, about(website="Website")) == [f"moved-memory:{new.id}"]
+    assert [m.id for m in store.memories()] == [new.id]
+    assert store.move_memory(new.id, "global", expected_revision=entry(store, new.id)["revision"], undo=True)
+    assert [m.id for m in store.memories()] == [new.id]
 
 
 @pytest.mark.parametrize("first", ["a", "b"])
-async def test_an_undo_wins_over_a_sort_made_apart(tmp_path, first):
+async def test_a_duplicate_merged_on_another_worker_does_not_come_back(tmp_path, first):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    texts = ["When changing the website: check it on a phone.", "When changing the website: look at it on a phone."]
+    keeper, twin = (b.save_memory(t, provenance="user", durable=True, key=behavior.rule_key("all", t),
+                                  when="When working with the owner", source_session="chat") for t in texts)
+    sync(a, b)
+    here = {e["text"]: e["id"] for e in a._facts.snapshot()["entries"]}
+    merging = synth(a, Reply(lambda p: f'<merge-rules keep="{here[texts[0]]}" replaces="{here[texts[1]]}"/>'))
+    assert f"merged-rule:{here[texts[1]]}" in await merging.merge_duplicate_rules()
+    only_keeper = Reply(lambda p: f'<about id="{keeper.id}" project="P2"/>')
+    assert await sort(b, only_keeper, {SHOP: "Shop", SITE: "Website"}) == [f"moved-memory:{keeper.id}"]
+    for _ in range(3):
+        sync(*((a, b) if first == "a" else (b, a)))
+    for store in (a, b):
+        assert [(e["text"], e["scope"]) for e in store._facts.snapshot()["entries"]] == [(texts[0], SITE)]
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_an_undo_holds_over_a_late_worker(tmp_path, first, monkeypatch):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     kept = save(a, "The website deploys with make release.")
     sync(a, b)
-    for store in (a, b):
-        await sort(store, about(website="Website"))
-    a.move_memory(kept.id, "global", expected_revision=entry(a, kept.id)["revision"], undo=True)
+    await sort(a, about(website="Website"))
+    sync(a, b)
+    # B changes something other than its words or place while it is away.
+    with facts.file_transaction(b._facts.lock):
+        doc = b._facts._prepare()
+        b._facts._bump_metadata(doc, doc["entries"][0])
+        b._facts._write(doc)
+    assert a.move_memory(kept.id, "global", expected_revision=entry(a, kept.id)["revision"], undo=True)
+    later = time.time() + facts.HISTORY_TTL + 86400
+    monkeypatch.setattr(facts.time, "time", lambda: later)
     for _ in range(2):
         sync(*((a, b) if first == "a" else (b, a)))
-    for store in (a, b):
-        only, = store._facts.snapshot()["entries"]
-        assert only["scope"] == "global" and not sorting.sortable(only)
+    assert {e["scope"] for s in (a, b) for e in s._facts.snapshot()["entries"]} == {"global"}
 
 
 async def test_a_memory_from_before_scopes_goes_back_to_everywhere(tmp_path):
@@ -286,3 +309,18 @@ async def test_what_landed_before_a_failure_is_on_the_record(tmp_path, monkeypat
     assert await sort(store, failing) == [f"moved-memory:{first.id}"]
     row = json.loads((tmp_path / ".synthesis-log.jsonl").read_text().splitlines()[-1])
     assert row["changed"] == [f"moved-memory:{first.id}"] and row["error"] and row["usage"]
+
+
+async def test_a_call_counts_as_made_when_it_reports_no_usage(tmp_path):
+    store = SkillStore(tmp_path)
+    save(store, "The website deploys with make release.")
+
+    class Silent(Reply):
+        async def stream(self, request):
+            async for chunk in super().stream(request):
+                if chunk.kind == "text_delta":
+                    yield chunk
+            yield StreamChunk("message_stop", {})
+    await sort(store, Silent())
+    row = json.loads((tmp_path / ".synthesis-log.jsonl").read_text().splitlines()[-1])
+    assert row["kind"] == "memory-sort" and not row.get("error") and not row.get("usage") and row.get("ran") is not False
