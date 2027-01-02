@@ -327,6 +327,47 @@ async def test_a_rule_learned_again_keeps_its_project_unless_it_holds_everywhere
     assert synth(store, Reply(), project=SHOP)._same_live_rule(text, "all", SHOP) is None
 
 
+def learn(store, tag, body):
+    """A pass in the website's chat that answers with one rule tag."""
+    said = "no, always check every page on a phone first"
+    learner, errors = synth(store, project=SITE), []
+    learner._rule_lines()
+    changed = learner._apply_rules(f'<rule {tag} applies_to="all" quote="{said}">{body}</rule>',
+                                   [{"kind": "user", "by": "owner", "session": "s1", "text": said}], errors)
+    return changed, errors
+
+
+def rules(store, *texts):
+    return [store.save_memory(t, provenance="user", durable=True, key=behavior.rule_key("all", t),
+                              when="When working with the owner", source_session="chat") for t in texts]
+
+
+@pytest.mark.parametrize("tag", ["", 'scope="project"', 'id="m1" scope="project"'])
+async def test_learning_a_sorted_rule_again_brings_back_none_merged_into_it(tmp_path, tag):
+    store = SkillStore(tmp_path)
+    text = "When changing the website: check it on a phone"
+    keeper, twin = rules(store, text, text + ".")
+    assert keeper.id == "m1" and store.propose_memory_supersession(
+        twin.id, keeper.id, old_revision=twin.revision, new_revision=keeper.revision, merged_rule=True)
+    await sort(store, about(website="Website"))
+    changed, errors = learn(store, tag, text)
+    store.reap()
+    assert not errors and changed == ["rule:m1"]
+    assert [(m.id, m.scope, m.counts_in) for m in store.memories()] == [("m1", "global", SITE)]
+
+
+async def test_two_sorted_rules_merge_when_the_learner_names_their_project(tmp_path):
+    store = SkillStore(tmp_path)
+    keeper, other = rules(store, "When changing the website: check it on a phone.",
+                          "When editing the website: look at it on a phone.")
+    await sort(store, about(website="Website"))
+    body = "When changing the website: check every page on a phone first."
+    changed, errors = learn(store, f'id="{keeper.id}" replaces="{other.id}" scope="project"', body)
+    store.reap()
+    assert not errors and changed == [f"rule:{keeper.id}", f"merged-rule:{other.id}"]
+    assert [(m.text, m.counts_in) for m in store.memories()] == [(body, SITE)]
+
+
 async def test_one_that_later_replaces_what_counts_everywhere_counts_everywhere(tmp_path):
     store = SkillStore(tmp_path)
     kept, there = save(store, "The website deploys with make release."), save(store, "The website builds with make.")

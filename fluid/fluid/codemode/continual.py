@@ -2834,7 +2834,9 @@ class Synthesizer:
             keeper_scope = scope or (old.counts_in if old is not None else None) or "global"
             # A rule the sort placed in a project is stored for every one, and
             # only rules stored alike can be folded (propose_supersession).
-            stored = old.scope if old is not None and old.counts_in == keeper_scope else keeper_scope
+            # Naming the place where it counts already does not move it.
+            stays = old is not None and old.counts_in == keeper_scope
+            stored = old.scope if stays else keeper_scope
             # Every listed operand's scope is checked first, the owner's own
             # and other models' rules too: whatever the merge then skips, a
             # keeper that says another scope's rule must not be saved here.
@@ -2880,7 +2882,7 @@ class Synthesizer:
                 # newer save or sync during inference wins over this proposal.
                 saved = self._store.save_memory(
                     body, memory_id=rule_id if old is not None else None,
-                    scope=scope, provenance="user",
+                    scope=None if stays else scope, provenance="user",
                     durable=True, key=key, source_session=session,
                     when="When working with the owner (learned behaviour rule)",
                     expected_revision=old.revision if old is not None else None,
