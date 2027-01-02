@@ -745,7 +745,7 @@ async def test_a_reflected_chat_still_in_the_journal_keeps_its_mark_past_many_ne
     provider = Scripted("NO_CHANGES")
     await learner(store, provider, "ses_first").drain()
     for i in range(12):
-        chat(store, f"ses_quiet_{i}", [("user", "Add a README."), ("assistant", "Added README.md.")])
+        chat(store, f"ses_quiet_{i}", [("user", "Hello."), ("assistant", "Hello.")])
         await learner(store, provider, f"ses_quiet_{i}").drain()
     assert reflection.ReflectionState(store.root).through("ses_first") > 0
     await learner(store, provider, "ses_first").drain()

@@ -1993,12 +1993,13 @@ class SkillStore:
         no reflection has read may take a standing permission back, so it stays
         for the one reader that looks for that (``reflection.OWNER_KIND``; see
         ``standing.after_forget``). The learner never sees it."""
-        from fluid.codemode import standing
+        from fluid.codemode import echoes, standing
         from fluid.codemode.reflection import OWNER_KIND, ReflectionState
 
         cutoff = self._facts.snapshot().get("forgotten_before", 0)
         if not cutoff:
             return
+        echoes.forget(self.root, cutoff)
         state = ReflectionState(self.root)
         through, heard = state.all_through(), state.all_heard()
 

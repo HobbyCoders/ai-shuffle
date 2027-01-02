@@ -30,7 +30,7 @@ export interface LastReflection {
 	outcome: 'ok' | 'error' | 'budget' | 'skipped';
 	/** Why a reflection was skipped: `no_signal`, `backoff` or `busy`. */
 	reason: string | null;
-	/** What made the chat worth a reflection: correction, frustration, remember, friction. */
+	/** What made the chat worth a reflection: correction, frustration, remember, friction, said before. */
 	signals: string[];
 	model: string | null;
 	billing: string | null;
@@ -82,7 +82,7 @@ export function capText(s: LearnerSetup): string {
 }
 
 const SKIP_REASONS: Record<string, string> = {
-	no_signal: 'no correction, frustration, “remember this” or repeated friction',
+	no_signal: 'no correction, frustration, “remember this”, repeated request or repeated friction',
 	backoff: 'this chat’s model is backing off after errors',
 	busy: 'another learning pass was running'
 };
@@ -91,7 +91,8 @@ const SIGNALS: Record<string, string> = {
 	correction: 'a correction',
 	frustration: 'frustration',
 	remember: '“remember this”',
-	friction: 'repeated friction'
+	friction: 'repeated friction',
+	'said before': 'something you’ve said before'
 };
 
 /** "Skipped: no correction, …" for a skip reason the worker recorded. */

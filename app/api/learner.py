@@ -112,7 +112,7 @@ def _last_reflection(store) -> dict[str, Any] | None:
             "at": row.get("ts"),
             "outcome": _reflection_outcome(row, error),
             "reason": row.get("reason") if isinstance(row.get("reason"), str) else None,
-            "signals": [str(s) for s in row.get("signals") or []][:4],
+            "signals": [str(s) for s in row.get("signals") or []][:5],
             "model": str(row["model"]) if ran and row.get("model") else None,
             "billing": row.get("billing") if ran and isinstance(row.get("billing"), str) else None,
         }
@@ -186,7 +186,7 @@ def _activity(store, rule_text: dict[str, str],
                         else "error" if error else "ok"),
             "error_kind": error.split(":", 1)[0][:60] if error else None,
             "reason": row.get("reason") if reflected and isinstance(row.get("reason"), str) else None,
-            "signals": [str(s) for s in row.get("signals") or []][:4] if reflected else [],
+            "signals": [str(s) for s in row.get("signals") or []][:5] if reflected else [],
             "model": str(row["model"]) if row.get("model") and row.get("ran") is not False else None,
         })
     return rows
