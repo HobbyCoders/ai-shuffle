@@ -1729,9 +1729,13 @@ class SkillStore:
         is no background thread and no model-facing control. Returns
         ``{what: lines_dropped}`` for logging.
         """
+        from fluid.codemode import echoes
+
         dropped: dict[str, int] = {}
         for what, fn in (
             ("journal", self.reap_journal),
+            # Also with learning off, when nothing adds to the list.
+            ("owner_words", lambda: echoes.forget(self.root, time.time() - echoes.KEEP_SECONDS)),
             ("memory_archive", self._facts.reap),
             ("curation_log", lambda: trim_jsonl(
                 self.root / ".curation-log.jsonl", MAX_LOG_ENTRIES,

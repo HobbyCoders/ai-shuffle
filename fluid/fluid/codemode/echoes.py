@@ -92,14 +92,17 @@ def note(store: Any, session: str, entries: Iterable[Mapping[str, Any]]) -> None
         _write_json(Path(store.root) / FILE, {"schema": 1, "said": rows[-MAX_MESSAGES:]})
 
 
-def forget(root: Path, cutoff: float) -> None:
-    """Drop what was said up to ``cutoff``."""
+def forget(root: Path, cutoff: float) -> int:
+    """Drop what was said up to ``cutoff``; how many messages that was."""
     from fluid.codemode.reflection import _float, _locked, _write_json
 
     if not any(_float(r.get("at")) <= cutoff for r in _rows(root)):
-        return
+        return 0
     with _locked(Path(root), LOCK):
-        _write_json(Path(root) / FILE, {"schema": 1, "said": [r for r in _rows(root) if _float(r.get("at")) > cutoff]})
+        rows = _rows(root)
+        kept = [r for r in rows if _float(r.get("at")) > cutoff]
+        _write_json(Path(root) / FILE, {"schema": 1, "said": kept})
+    return len(rows) - len(kept)
 
 
 def find(store: Any, session: str, entries: Iterable[Mapping[str, Any]]) -> list[Echo]:

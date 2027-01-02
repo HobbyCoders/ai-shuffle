@@ -94,6 +94,17 @@ def test_old_lines_leave_and_the_list_stays_bounded(tmp_path, monkeypatch):
     assert [r["session"] for r in json.loads((store.root / echoes.FILE).read_text())["said"]] == ["ses_2", "ses_3", "ses_4"]
 
 
+def test_cleanup_drops_old_lines_when_nothing_new_is_said(tmp_path, monkeypatch):
+    store = SkillStore(tmp_path)
+    line = {"kind": "user", "by": "owner", "text": SAID, "ts": time.time()}
+    echoes.note(store, "ses_1", [line])
+    assert "owner_words" not in store.reap() and echoes.find(store, "ses_2", [line])
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + echoes.KEEP_SECONDS + 60)
+    assert store.reap()["owner_words"] == 1
+    assert json.loads((store.root / echoes.FILE).read_text())["said"] == []
+
+
 def test_an_unreadable_list_is_an_empty_one(tmp_path):
     store = SkillStore(tmp_path)
     line = {"kind": "user", "by": "owner", "text": SAID, "ts": time.time()}
