@@ -39,6 +39,10 @@ from fluid.tools.shell import cwd_problem, pipeline_argv, resolve_shell, shell_c
 DEFAULT_TIMEOUT_S = 120.0
 MIN_TIMEOUT_S = 1.0
 MAX_TIMEOUT_S = 600.0
+# Other harnesses' shell tools take milliseconds, and models write 120000 here
+# whatever the description says (1,796 of 2,974 timeouts in one measured set of
+# runs). Nobody asks for 10,000 seconds, and no useful timeout is under ten.
+MILLISECONDS_FROM = 10_000
 # Seconds kept clear, after a timeout, for the kill, the 2s drain of the pipe
 # and the result's way back, when a code-mode cell's per-call ceiling bounds
 # the call: the timeout is cut so the whole run ends inside it (#1549).
@@ -212,7 +216,9 @@ def clamp_timeout(value: Any) -> float:
 
     A negative or zero timeout would kill every command at once; a huge one
     would let a hung command hold the turn for hours. Anything that is not a
-    number falls back to the default.
+    number falls back to the default. A number only milliseconds can explain is
+    read as milliseconds: held to the maximum instead, a command meant to get
+    two minutes hung for ten.
     """
     try:
         timeout = float(value)
@@ -220,6 +226,8 @@ def clamp_timeout(value: Any) -> float:
         return DEFAULT_TIMEOUT_S
     if timeout != timeout:  # NaN
         return DEFAULT_TIMEOUT_S
+    if timeout >= MILLISECONDS_FROM:
+        timeout /= 1000
     return min(max(timeout, MIN_TIMEOUT_S), MAX_TIMEOUT_S)
 
 
