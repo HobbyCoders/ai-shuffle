@@ -243,3 +243,84 @@ async def test_corrections_get_no_overlap_hint(tmp_path):
                           "memory_id": pref.id, "expected_revision": pref.revision,
                           "user_requested": True}, ctx(store))
     assert not out.is_error and "Similar saved facts" not in out.text
+
+
+async def named(store, text, asked, **kw):
+    """A save under one name, as an agent's tool call."""
+    return await remember({"text": text, "when": "When deploying", "user_requested": asked, **kw}, ctx(store))
+
+
+def told(store):
+    return sorted((m.text, m.key or "", m.protected) for m in store.memories() if not m.superseded_by)
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_new_value_under_a_replaced_ones_name_is_told(tmp_path, asked):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", asked, key="deploy.target")
+    await named(store, "Deploys go to beta now.", asked, replaces=["m1"])
+    before = entry(store, "m1")
+    out = await named(store, "The deploy target is gamma.", asked, key="deploy.target")
+    assert not out.is_error and told(store) == [
+        ("Deploys go to beta now.", "", asked), ("The deploy target is gamma.", "deploy.target", asked)]
+    assert entry(store, "m1") == before
+
+
+@pytest.mark.parametrize("through", [True, False])
+async def test_an_agent_saves_nothing_under_a_name_whose_value_the_owner_replaced(tmp_path, through):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    if through:
+        await named(store, "Deploys go to alpha two.", False, replaces=["m1"])
+    await named(store, "Deploys go to beta now.", True, replaces=["m2" if through else "m1"])
+    before = store._facts.snapshot()
+    out = await named(store, "The deploy target is gamma.", False, key="deploy.target")
+    assert out.is_error and "was itself replaced by" in out.text and store._facts.snapshot() == before
+    assert not (await named(store, "The deploy target is gamma.", True, key="deploy.target")).is_error
+    assert told(store) == [("Deploys go to beta now.", "", True), ("The deploy target is gamma.", "deploy.target", True)]
+
+
+async def test_an_agent_cannot_write_over_a_replaced_value_by_its_id(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", False, replaces=["m1"])
+    before = store._facts.snapshot()
+    out = await named(store, "The deploy target is gamma.", False, memory_id="m1", expected_revision=entry(store, "m1").revision)
+    assert out.is_error and "correct that fact instead" in out.text and store._facts.snapshot() == before
+
+
+@pytest.mark.parametrize("words_first", [True, False])
+@pytest.mark.parametrize("words, held, new", [(w, h, n) for w in (True, False) for h in (True, False) for n in (True, False)])
+async def test_a_name_goes_to_its_holder_before_a_memory_in_the_same_words(tmp_path, words_first, words, held, new):
+    store = SkillStore(tmp_path)
+    cache, target = "The cache lives in tmp.", "The deploy target is alpha."
+    saves = [lambda: named(store, cache, words), lambda: named(store, target, held, key="deploy.target")]
+    for make in saves if words_first else saves[::-1]:
+        assert not (await make()).is_error
+    before = store._facts.snapshot()
+    out = await named(store, cache, new, key="deploy.target")
+    if held:  # the owner's value is replaced only by its ID and revision
+        assert out.is_error and store._facts.snapshot() == before
+        assert not new or "deploy.target exists as [" in out.text
+    else:
+        assert not out.is_error and told(store) == [(cache, "", words), (cache, "deploy.target", new)]
+
+
+async def test_an_old_value_does_not_take_its_name_back_from_the_owners(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", False, replaces=["m1"])
+    await named(store, "The deploy target is gamma.", True, key="deploy.target")
+    before = store._facts.snapshot()
+    out = await named(store, "The deploy target is alpha.", True)
+    assert out.is_error and "deploy.target exists as [m3 r1]" in out.text and store._facts.snapshot() == before
+
+
+async def test_the_learner_saves_nothing_under_a_replaced_ones_name(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", False, replaces=["m1"])
+    before = store._facts.snapshot()
+    with pytest.raises(ValueError, match="was itself replaced by"):
+        store.save_memory("The deploy target is gamma.", key="deploy.target", provenance="session", automatic=True)
+    assert store._facts.snapshot() == before
