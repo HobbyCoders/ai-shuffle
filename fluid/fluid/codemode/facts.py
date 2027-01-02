@@ -1919,12 +1919,16 @@ class FactStore:
                     if _document is None:
                         self._write(doc)
                     return entry
-                if (old is not None and old.get("about") and fingerprint(old["text"]) != fp
-                        and counts_in(old) != correction_project):
-                    # Its slot is here, but this project is not told it: the
-                    # save cannot mean to correct it.
-                    raise ValueError(f"{key} is held by a memory about another project; save this one under "
-                                     "another key or for this project only; nothing was saved")
+            if key and not per_worker and any(
+                    e.get("key") == key and e.get("about") and e.get("scope", "global") == (scope or "global")
+                    and counts_in(e) not in (place, correction_project) and fingerprint(e["text"]) != fp
+                    and visible_on(e, local) and not (addressed and e is old)
+                    for e in [*doc["entries"], *([old] if old else [])]):
+                # Whatever this save matched, it would take the slot from a
+                # memory its project is not told, which it cannot mean to
+                # correct.
+                raise ValueError(f"{key} is held by a memory about another project; save this one under "
+                                 "another key or for this project only; nothing was saved")
             if check is not None:
                 # The fact as it will be saved, once the target is resolved and
                 # before any write: a correction keeps its when-line unless it
@@ -1947,7 +1951,8 @@ class FactStore:
             elif place not in (None, about) and not (scope_default and about == correction_project):
                 about = ""
             # An agent repeating what was replaced since changes nothing about it.
-            stale = bool(old and old.get("superseded_by") and old["text"] == text and not protected and not undo)
+            stale = bool(old and past is None and old.get("superseded_by") and not protected and not undo
+                         and fingerprint(old["text"]) == fp)
             replaced_place = bool(old) and not stale and about != (old.get("about") or "")
             # What was learned carries an Undo, so there it is a version of its own.
             relocated = replaced_place and automatic
@@ -2011,6 +2016,12 @@ class FactStore:
             # resolved above; an unkeyed new save has no slot to compare.
             if expected_revision is not None and old and old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before retrying")
+            if stale and archived_old and not rekey:
+                # Before its tier, words or anything else could be written.
+                if targets:
+                    raise ValueError(f"[{old['id']}] was itself replaced by "
+                                     f"[{old['superseded_by']}]; correct that fact instead")
+                return self._entry(old)
             if automatic and not addressed and key:
                 # Nor does repeating one value take the slot of another.
                 holder = next((e for e in doc["entries"] if e is not old and e.get("key") == key and e["text"] != text

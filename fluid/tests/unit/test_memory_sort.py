@@ -498,3 +498,38 @@ async def test_saying_the_same_elsewhere_in_other_capitals_makes_it_count_there_
     await sort(store, about(website="Website"))
     out = await remember({"text": "the website  deploys with Make release.", "when": "When deploying"}, ctx(store, SHOP))
     assert not out.is_error and [(m.id, m.counts_in) for m in store.memories()] == [(kept.id, "global")]
+
+
+@pytest.mark.parametrize("words", ["The website deploys by hand.", "the website  deploys by Hand."])
+@pytest.mark.parametrize("learned", [True, False])
+@pytest.mark.parametrize("project", [SHOP, SITE])
+async def test_remembering_what_was_replaced_changes_nothing(tmp_path, words, learned, project):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deploys by hand.", asked=False, durable=not learned)
+    other = save(store, "The website cache lives in /srv/cache.", asked=False)
+    await sort(store, about(website="Website"))
+    save(store, "The website deploys with make release.", asked=False, replaces=[old.id])
+    before = store._facts.snapshot()
+    for replaces in ({}, {"replaces": [other.id]}):
+        out = await remember({"text": words, "when": "When deploying", **replaces}, ctx(store, project))
+        after = store._facts.snapshot()
+        assert out.is_error
+        assert (after["entries"], after["archived"]) == (before["entries"], before["archived"])
+
+
+async def test_a_memory_matched_by_its_words_does_not_take_another_projects_key(tmp_path):
+    store = SkillStore(tmp_path)
+    shop = save(store, "The shop deploys to beta.", asked=False, durable=False)
+    site = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
+    await sort(store, about(shop="Shop", website="Website"))
+    before = store._facts.snapshot()
+    call = {"text": shop.text, "when": "When deploying", "key": "deploy.target"}
+    for named in ({}, {"memory_id": shop.id, "expected_revision": shop.revision}):
+        out = await remember({**call, **named}, ctx(store, SHOP))
+        after = store._facts.snapshot()
+        assert out.is_error and "another project" in out.text
+        assert (after["entries"], after["archived"]) == (before["entries"], before["archived"])
+    # Named by its ID, the one that holds it is still corrected from anywhere.
+    out = await remember({"text": "The website deploys to gamma.", "memory_id": site.id, "key": "deploy.target",
+                          "expected_revision": site.revision}, ctx(store, SHOP))
+    assert not out.is_error and where(store, site.id) == SITE
