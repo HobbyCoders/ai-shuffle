@@ -1395,6 +1395,44 @@ async def test_only_heartbeats_past_the_budget_is_cut_and_retried() -> None:
     assert kinds.count("provider_alive") < 20
 
 
+@pytest.mark.parametrize("head", [_CREATED, ": keepalive\n\n"])
+async def test_total_silence_past_the_budget_is_cut_and_retried(head: str) -> None:
+    """Without heartbeats nothing arrives to check the budget on: the call sat
+    on its read timeout (600 s) instead."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _heartbeats(head, gap=30, count=1)
+        return _sse(_CREATED + _TEXT + _COMPLETED)
+
+    chunks = await asyncio.wait_for(_run_budgeted(handler, budget=0.05), timeout=5)
+    kinds = [c.kind for c in chunks]
+    assert calls == 2
+    assert next(c.payload for c in chunks if c.kind == "provider_retry")["cause"] == "no_content"
+    assert kinds.count("message_start") == 1
+    assert "error" not in kinds and kinds[-1] == "message_stop"
+
+
+async def test_silence_is_not_cut_once_work_started_or_on_the_last_attempt() -> None:
+    started = _CREATED + _event("response.output_item.added", {
+        "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "summary": []},
+    })
+    for head, retries in ((started, 2), (_CREATED, 0)):
+        calls = 0
+
+        def handler(request: httpx.Request, head: str = head) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return _heartbeats(head, gap=0.3, count=1, tail=_TEXT + _COMPLETED)
+
+        chunks = await _run_budgeted(handler, budget=0.05, retries=retries)
+        assert calls == 1
+        assert "provider_retry" not in [c.kind for c in chunks]
+
+
 async def test_heartbeats_after_a_reasoning_item_are_not_cut() -> None:
     # Encrypted-only reasoning can stream nothing but heartbeats for minutes
     # once its item opened; that is work, not a hang.
