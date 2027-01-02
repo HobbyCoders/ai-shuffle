@@ -808,26 +808,9 @@ def _tools_section(p: PromptProfile) -> str | None:
         # on work whose result the next step needs. Monitor's description
         # says the same (mark_unattended), on either engine leg. Without Bash
         # there is no foreground to run in, so the Monitor advice below stays.
-        # The run's process ends with its answer and takes every monitored
-        # command with it, so a server the task asks for has to be detached.
-        # The parentheses matter: in `a && b && nohup c > log &` the shell that
-        # runs the chain goes to the background with the call's output open,
-        # and the call waits for it until its timeout.
-        # The ``claude`` CLI's own Bash does not do: closing the CLI ends its
-        # process group, detached commands included.
-        bash = (
-            f"`{DELEGATED_TOOL_PREFIX}Bash` (the CLI's own Bash ends with the run)"
-            if p.delegated else "Bash"
-        )
         bullets.append(
             "- Run builds, downloads, installs and test suites as foreground "
             "Bash with a generous timeout: the next step needs their result."
-        )
-        bullets.append(
-            "- Do not rely on a background task after this run ends. Start a "
-            f"server that must stay up with {bash}, detached (`(nohup COMMAND > "
-            "LOG 2>&1 < /dev/null &)` in a POSIX shell or Git Bash), and check "
-            "that it answers."
         )
     elif "Monitor" in t:
         bullets.append(
@@ -835,6 +818,25 @@ def _tools_section(p: PromptProfile) -> str | None:
             "Monitor and keep working meanwhile."
             + ("" if p.attended else " Do not rely on them after this run ends.")
         )
+    if not p.attended and ("Bash" in t or p.delegated):
+        # The run's process ends with its answer and takes every monitored
+        # command with it. Bash's description says how to leave a server up;
+        # the ``claude`` CLI's own Bash cannot, and the session may list no other.
+        if p.delegated:
+            after = (
+                "Do not rely on a background task, or on anything the CLI's own "
+                "Bash started, after this run ends. Fluid's own Bash, where "
+                "listed, says how to leave a server running."
+            )
+        else:
+            from fluid.tools.builtins.bash import DETACHED_SERVER
+
+            after = "Do not rely on a background task after this run ends: " + (
+                "a server that must stay up is started with Bash, detached, as "
+                "its description says." if p.tool_docs else
+                "start a server that must stay up with Bash as " + DETACHED_SERVER
+            )
+        bullets.append("- " + after)
     if "Task" in t:
         bullets.append(
             "- Use Task to delegate self-contained, context-heavy work when "

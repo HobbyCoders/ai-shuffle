@@ -290,6 +290,7 @@ def mark_unattended(engine: Any) -> None:
     tool), so no question is left pending, and AskUser's description stops
     promising answers. Subagents of this engine inherit it (CliHost).
     """
+    from fluid.engine.delegated import DelegatedLoop
     from fluid.tools.builtins import ask_user, bash, monitor
     from fluid.tools.fragments import ONE_SHOT_RUN_KEY
 
@@ -310,7 +311,8 @@ def mark_unattended(engine: Any) -> None:
         spec = registry.get("Bash")
         if spec is not None:
             registry.amend_spec(
-                "Bash", description=bash.unattended_description(spec.description),
+                "Bash", description=bash.unattended_description(
+                    spec.description, delegated=isinstance(engine, DelegatedLoop)),
             )
         spec = registry.get("Monitor")
         if spec is not None:

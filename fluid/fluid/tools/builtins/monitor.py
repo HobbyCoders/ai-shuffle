@@ -256,10 +256,10 @@ def serving_text(task_id: str) -> str:
 
 # Added to that receipt in a one-shot run, whose final message would otherwise
 # report a server that is gone when the user reads it.
-SERVES_THIS_RUN_ONLY = (
-    "This is a one-shot run: do not rely on this process after it ends. If the "
-    "task wants the server left running, stop this one and start it detached "
-    "from a shell command instead."
+ONLY_THIS_RUN = (
+    "This is a one-shot run: do not rely on a Monitor process after it ends. If "
+    "the task wants the server left running, stop this one and start it "
+    "detached from a shell command instead."
 )
 
 
@@ -371,6 +371,7 @@ def spawn_warning(
     *,
     serves: bool = False,
     budget_seconds: int | None = None,
+    one_shot: bool = False,
 ) -> str | None:
     """A pointed warning to staple onto the receipt, or None when clean.
 
@@ -397,6 +398,7 @@ def spawn_warning(
                 "session ends. If it is meant to stay up, re-run it with "
                 "`serves: true`; if you want a result, run the thing that "
                 "produces one."
+                + (" Stop this one first. " + ONLY_THIS_RUN if one_shot else "")
             )
         else:
             reason = unbounded_reason(command)
@@ -511,13 +513,14 @@ async def _spawn_detached(spawn: Any, input: dict[str, Any], ctx: ToolCtx) -> To
         if inspect.isawaitable(notified):
             await notified
     if receipt.serves and (ctx.extra or {}).get(ONE_SHOT_RUN_KEY):
-        outcome = _with_warning(outcome, SERVES_THIS_RUN_ONLY)
+        outcome = _with_warning(outcome, ONLY_THIS_RUN)
     return _with_warning(
         outcome,
         spawn_warning(
             str(input.get("command") or ""),
             serves=receipt.serves,
             budget_seconds=budget_seconds_of((ctx.extra or {}).get(BUDGET_EXTRA_KEY)),
+            one_shot=bool((ctx.extra or {}).get(ONE_SHOT_RUN_KEY)),
         ),
     )
 

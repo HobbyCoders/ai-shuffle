@@ -12,10 +12,13 @@ import pytest
 
 from fluid.cli import __main__ as cli_main
 from fluid.cli.__main__ import run_once
+from fluid.cli.config import mark_unattended
 from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS, PromptProfile, compose_base_prompt
 from fluid.config.loader import BUILTIN_DEFAULTS
 from fluid.config.model import HarnessConfig
 from fluid.store.base import MemoryStore
+from fluid.tools.builtins import register_builtins
+from fluid.tools.registry import ToolRegistry
 from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
 
 # A stock `fluid chat` / `fluid run` on a terminal: the full standalone surface.
@@ -81,21 +84,23 @@ async def test_a_server_that_must_outlive_the_run_is_started_detached(tmp_path, 
 
     monkeypatch.setattr(sys, "stdin", io.StringIO())
     system, bash = rules(await _run(tmp_path, [_text("done")]))
-    assert "Do not rely on a background task after this run ends." in system
-    assert "`(nohup COMMAND > LOG 2>&1 < /dev/null &)`" in system
-    assert "stay up after this run ends" in bash and "Use Monitor" not in bash
+    assert "Do not rely on a background task after this run ends" in system
+    assert "must stay up after this run ends: `(nohup COMMAND > LOG 2>&1 < /dev/null &)`" in bash
+    assert "Use Monitor" not in bash and "CLI's own Bash" not in bash
+    # Code mode's request carries no Bash description, so its prompt says how.
+    assert "(nohup COMMAND" in compose_base_prompt(PromptProfile(attended=False, code_mode=True))
+
     for allowed in (["Bash", "Monitor"], ["Monitor"]):
-        provider = await _run(tmp_path, [
-            _tool("t1", "Monitor", json.dumps({"command": "sleep 30", "serves": True})),
-            _text("done"),
-        ], allowed=allowed, policy="never_ask")
-        monitor = next(t for t in provider.requests[0].tools if t["name"] == "Monitor")
-        assert "cannot provide a server that must stay up" in monitor["description"]
-        receipt = provider.requests[1].messages[-1].content[-1].content[0].text
-        assert "do not rely on this process after it ends" in receipt
-    # The claude CLI takes down what its own Bash started, detached or not.
-    delegated = compose_base_prompt(PromptProfile(attended=False, delegated=True))
-    assert "must stay up with `mcp__fluid_bundled__Bash`" in delegated
+        for serves in (True, False):
+            provider = await _run(tmp_path, [
+                _tool("t1", "Monitor", json.dumps(
+                    {"command": "true || npm run dev", "serves": serves})),
+                _text("done"), _text("done"),
+            ], allowed=allowed, policy="never_ask")
+            monitor = next(t for t in provider.requests[0].tools if t["name"] == "Monitor")
+            assert "cannot provide a server that must stay up" in monitor["description"]
+            receipt = provider.requests[1].messages[-1].content[-1].content[0].text
+            assert "do not rely on a Monitor process after it ends" in receipt
 
     async def answer(event):
         return "eu-west"
@@ -129,6 +134,29 @@ async def test_a_detached_server_answers_after_the_run(tmp_path, monkeypatch):
             raise AssertionError("the server is gone")
     finally:
         os.kill(int((tmp_path / "server.pid").read_text()), signal.SIGTERM)
+
+
+async def test_the_claude_leg_is_told_which_bash_can_leave_a_server_running():
+    """The CLI takes down what its own Bash started, detached or not. The rule
+    is on fluid's Bash, so a worker reads it and a session without it is not
+    sent to it."""
+    from fluid.engine.delegated import DelegatedLoop
+    from tests.unit.test_delegated import _cmd
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    loop = DelegatedLoop(
+        store=MemoryStore(), model="claude-fake", claude_cmd=_cmd(), registry=registry)
+    try:
+        mark_unattended(loop)
+        bash = registry.get("Bash").description
+    finally:
+        await loop.aclose()
+    assert "(nohup COMMAND" in bash and "CLI's own Bash starts ends with the run" in bash
+    for tools in (frozenset({"Bash", "Read"}), frozenset({"Read"})):
+        text = compose_base_prompt(PromptProfile(attended=False, delegated=True, tools=tools))
+        assert "anything the CLI's own Bash started, after this run ends" in text
+        assert "mcp__fluid_bundled__Bash" not in text
 
 
 async def test_an_allowed_tool_stays_loaded_when_toolsearch_is_not_allowed(tmp_path, monkeypatch):

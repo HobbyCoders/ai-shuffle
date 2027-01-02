@@ -68,18 +68,29 @@ NO_DETACHED_WORK = (
     "it outlives the call untracked."
 )
 # A one-shot run ends its own background tasks with itself, so detaching is the
-# only way to leave something running.
+# only way to leave something running. The parentheses matter: in
+# `a && b && nohup c > log &` the shell that runs the chain goes to the
+# background with the call's output open, and the call waits until its timeout.
+DETACHED_SERVER = (
+    "`(nohup COMMAND > LOG 2>&1 < /dev/null &)` in a POSIX shell or Git Bash, "
+    "then check that it answers."
+)
 NO_DETACHED_WORK_UNATTENDED = (
-    "- Never start background work with a trailing `&`, nohup or setsid; "
-    "it outlives the call untracked. The one exception is a server that must "
-    "stay up after this run ends."
+    NO_DETACHED_WORK + " The one exception is a server that must stay up after "
+    "this run ends: " + DETACHED_SERVER
+)
+# Closing the ``claude`` CLI ends its process group, detached commands included.
+NOT_THE_CLI_BASH = (
+    " Only this tool can do that: what the CLI's own Bash starts ends with the run."
 )
 
 
-def unattended_description(text: str) -> str:
-    """``text`` (a :func:`describe` result) for a one-shot run."""
+def unattended_description(text: str, *, delegated: bool = False) -> str:
+    """``text`` (a :func:`describe` result) for a one-shot run. It travels with
+    the tool, so a subagent and a restricted session read it too."""
     return text.replace(NO_DETACHED_WORK + _USE_MONITOR, NO_DETACHED_WORK).replace(
-        NO_DETACHED_WORK, NO_DETACHED_WORK_UNATTENDED)
+        NO_DETACHED_WORK,
+        NO_DETACHED_WORK_UNATTENDED + (NOT_THE_CLI_BASH if delegated else ""))
 
 
 def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None) -> str:
