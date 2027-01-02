@@ -131,6 +131,8 @@ def test_only_words_that_say_every_project_make_a_lesson_count_everywhere(tmp_pa
     "don't do this on the website:", "the website isn't part of this.", "never on the website.", "skip the website.",
     "no pnpm on the website.", "pnpm on the website is a hard no.", "on the website it's a no, as I said.", "pnpm on the website; no.",
     "stop using pnpm on the website.", "stop using pnpm, not on the website.",
+    "stop applying the pnpm rule to the website.", "stop switching the website to pnpm.", "stop changing website-two.",
+    "stop using pnpm; it breaks the website.", "stop switching\nthe website to pnpm.",
     "the website can keep npm. For the rest:", "the website is exempt.", "this repo is different.", "the website stays as it is though."])
 def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception, gap):
     plain, opened = "use pnpm in every project.", "in every project, use pnpm."
@@ -142,7 +144,7 @@ def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception
                 entry = {"kind": "user", "by": "owner", "text": said}
                 assert not behavior.said_everywhere("in every project", quote, [entry]), (said, quote)
     for said in (f"No, you used npm again.{gap}{plain}", f"no you used npm again.{gap}{apart}", f"No.{gap}{opened}",
-                 f"Stop giving me essays.{gap}{opened}", f"No, stop using npm.{gap}{apart}"):
+                 f"Stop guessing.{gap}{plain}", f"Stop giving me long essays.{gap}{opened}", f"No, stop using npm.{gap}{apart}"):
         assert behavior.said_everywhere("in every project", "use pnpm", [{"kind": "user", "by": "owner", "text": said}]), said
 
 
@@ -162,6 +164,8 @@ def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception
     ("Use pnpm for the dashboard. Run the tests in every project.", "Use pnpm for the dashboard. Run the tests in every project.", False),
     ("Use pnpm for the dashboard, and run the tests in every project.", "Use pnpm for the dashboard, and run the tests in every project.", False),
     ("Use pnpm for the dashboard in every project", "Use pnpm", False),
+    ("No. Use pnpm in every project.", "No.", False),
+    ("No. In every project, use pnpm.", "No.", False),
     ("No, use pnpm\nrun the tests in every project.", "use pnpm run the tests in every project.", False),
 ])
 def test_the_lesson_is_the_one_the_words_speak_of(tmp_path, said, quote, everywhere):

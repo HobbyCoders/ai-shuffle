@@ -215,9 +215,9 @@ _ORDER = re.compile(r"\W*(?:(?:ok|please|and|so|also)\b\W*)*(?P<never>(?:no(?! (
 # The "no" that opens a message: "no, ...", "no you ...". Not "no pnpm on the
 # website"; any later "no" is one of _NOT.
 _REPLY = re.compile(r"^\W*no(?=[,.!;:]|$| (?:you|i|we|it|that|the)\b)", re.I)
-# "Stop giving me essays." is what went wrong, not what the lesson leaves out,
-# unless it names a place or a case: "stop using pnpm on the website".
-_COMPLAINT = re.compile(r"^\W*stop (?=\w+ing\b)(?!.*\b(?:on|in|for|at|from|with|inside|within|there|where|when|while|if)\b)")
+# What went wrong, not what the lesson leaves out: "stop guessing", "stop using
+# npm", "stop giving me essays", full stop: a word more may name a project.
+_COMPLAINT = re.compile(r"\W*stop (?:\w+ing|using \w+|(?:giving|sending|showing|telling|asking|writing) me(?: \w+){1,2})[.!]+")
 # An exception or this project named anywhere in the message, before or after.
 _EXCEPT = re.compile(r"\b(?:except|exceptions?|exclud\w+|exempt\w*|however|(?:al)?though|unless|apart from"
                      r"|aside from|other than|besides|but|only|here|the (?:rest|others?)|otherwise|else"
@@ -252,7 +252,7 @@ def said_everywhere(words: Any, quote: Any, entries: Iterable[dict]) -> bool:
 
     said, lesson = _normal(words), _REPLY.sub("", _normal(quote)).strip(" ,.;:!")
     for entry in entries:
-        if not (quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
+        if not (lesson and quote_in_user_text(words, [entry]) and quote_in_user_text(quote, [entry])):
             continue
         text = _REPLY.sub("", strip_reminders(str(entry.get("text", ""))))
         *earlier, last = ["", *filter(None, map(_normal, re.split(r"(?<=[.;!?])\s+|\n", text)))]
@@ -280,7 +280,7 @@ def _widens(scope: re.Match, earlier: list[str], sentence: str, lesson: str) -> 
             return False
         earlier.append(both.replace(lesson, "", 1))
     # A "not" in any other sentence may be what the lesson leaves out.
-    if sentence.endswith("?") or any(_NOT.search(_COMPLAINT.sub("", other)) for other in earlier):
+    if sentence.endswith("?") or any(_NOT.search(other) and not _COMPLAINT.fullmatch(other) for other in earlier):
         return False
     if not closes:
         return not told and bool(re.match(r"[,:] ", after)) and lesson in sentence and not _limited(after)
