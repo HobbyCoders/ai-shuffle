@@ -332,17 +332,19 @@ def sync(a, b):
     b._facts.merge(ours)
 
 
+@pytest.mark.parametrize("new", ["The deploy target is gamma.", "The deploy target is ALPHA."])
 @pytest.mark.parametrize("owner_first", [True, False])
-async def test_the_owners_copy_of_a_name_answers_for_it_after_a_sync(tmp_path, owner_first):
+async def test_the_owners_copy_of_a_name_answers_for_it_after_a_sync(tmp_path, owner_first, new):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    alpha, gamma = "The deploy target is alpha.", "The deploy target is gamma."
+    alpha = "The deploy target is alpha."
     first, second = (b, a) if owner_first else (a, b)
-    await named(a, gamma, True)
+    if "gamma" in new:
+        await named(a, new, True)
     await named(a, alpha, False, key="deploy.target")
     await named(b, alpha, True, key="deploy.target")
     first._facts.merge(second._facts.export())
     before = first._facts.snapshot()
-    out = await named(first, gamma, True, key="deploy.target")
+    out = await named(first, new, True, key="deploy.target")
     assert out.is_error and "deploy.target exists as [" in out.text and first._facts.snapshot() == before
 
 
@@ -390,3 +392,47 @@ async def test_archived_words_can_be_saved_under_a_free_name(tmp_path):
         out = await named(a, "The deploy target is alpha.", asked, key="deploy.backup")
         assert not out.is_error and told(a) == [("The deploy target is alpha.", "deploy.backup", asked),
                                                 ("The deploy target is beta.", "deploy.target", True)]
+
+
+async def test_a_synced_copy_of_a_replaced_value_does_not_take_its_name_back(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    alpha = "The deploy target is alpha."
+    await named(a, alpha, False, key="deploy.target")
+    await named(a, "Deploys go to beta now.", True, replaces=["m1"])
+    b.save_memory(alpha, provenance="session", automatic=True)
+    a._facts.merge(b._facts.export())
+    before = a._facts.snapshot()
+    out = await named(a, alpha, False, key="deploy.target")
+    assert out.is_error and "was itself replaced by" in out.text and a._facts.snapshot() == before
+
+
+async def test_an_archived_value_does_not_bring_back_a_name_the_owner_replaced(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    await named(a, "The deploy target is gamma.", False, key="deploy.target")
+    a.retire_memory("m1", reason="low-value", expected_revision=1)
+    await named(b, "The deploy target is alpha.", False, key="deploy.target")
+    await named(b, "Deploys go to beta now.", True, replaces=["m1"])
+    sync(a, b)
+    before = a._facts.snapshot()
+    out = await named(a, "The deploy target is gamma.", False)
+    assert out.is_error and "was itself replaced by" in out.text and a._facts.snapshot() == before
+
+
+@pytest.mark.parametrize("mine, asked", [(False, False), (False, True), (True, True)])
+async def test_a_memory_does_not_move_onto_a_name_another_of_the_owners_has(tmp_path, mine, asked):
+    store = SkillStore(tmp_path)
+    await named(store, "The cache lives in tmp.", mine)
+    await named(store, "The deploy target is alpha.", True, key="deploy.target")
+    before = store._facts.snapshot()
+    call = {"memory_id": "m1", "expected_revision": 1}
+    out = await named(store, "The cache lives in run.", asked, key="deploy.target", **call)
+    assert out.is_error and "deploy.target exists as [m2 r1]" in out.text and store._facts.snapshot() == before
+    assert not (await named(store, "The cache lives in run.", asked, key="cache.place", **call)).is_error
+
+
+async def test_saving_a_replaced_value_again_names_the_one_that_stands(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", True, replaces=["m1"])
+    out = await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    assert out.is_error and "[m2 r1] stays the current fact" in out.text

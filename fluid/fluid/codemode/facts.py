@@ -418,6 +418,25 @@ def is_superseded(entry: "dict | Any") -> bool:
                 or get("supersession_confirmed") or get("retired_reason") == "superseded"))
 
 
+def _contending(doc: dict, now: float) -> list[dict]:
+    """The memories that hold their key: the current ones, and one capacity
+    trimming archived. An expired copy is on its way back to the archive (see
+    FactStore._maintain), so it does not contend for its old slot."""
+    return [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
+            if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+
+
+def _wording(key, text: str) -> str:
+    """What two values of one key are compared by. Two copies of one behaviour
+    rule that differ only in spacing, letter case or a closing full stop
+    (behavior.same_rule, what the rule key already treats as one rule) are the
+    same rule, not a dispute: the learner's copy fold archives one of them."""
+    if _is_rule_key(key):
+        from fluid.codemode.behavior import rule_identity
+        return rule_identity(text) or text
+    return text
+
+
 def always_applies(entry: "dict | Any") -> bool:
     """An ALWAYS memory: owner-saved, flagged always, live and current."""
     get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
@@ -1548,10 +1567,7 @@ class FactStore:
         merge brings it back to compete for room); a retired one does not."""
         now = time.time()
         named = _families(doc["entries"] + doc["archived"] + doc["tombstones"])
-        # An expired copy is on its way back to the archive (see _maintain),
-        # so it does not contend for its old slot.
-        live = [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
-                if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+        live = _contending(doc, now)
 
         def places(e):
             family = [("family", named(global_id(e)))]
@@ -1559,22 +1575,12 @@ class FactStore:
             return family + ([("key", e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or "")]
                              if e.get("key") else [])
 
-        def wording(e):
-            # Two copies of one behaviour rule that differ only in spacing,
-            # letter case or a closing full stop (behavior.same_rule, what
-            # the rule key already treats as one rule) are the same rule,
-            # not a dispute: the learner's copy fold archives one of them.
-            if _is_rule_key(e.get("key")):
-                from fluid.codemode.behavior import rule_identity
-                return rule_identity(e["text"]) or e["text"]
-            return e["text"]
-
         held = {}
         for e in live:
             for place in places(e):
                 held.setdefault(place, []).append(e)
         disputed = {place for place, group in held.items()
-                    if len(group) > 1 and (place[0] == "family" or len({wording(e) for e in group}) > 1)}
+                    if len(group) > 1 and (place[0] == "family" or len({_wording(e["key"], e["text"]) for e in group}) > 1)}
         if not disputed:
             return
         stands = {}
@@ -1901,6 +1907,29 @@ class FactStore:
                 if holder is not None and holder.get("protected") and not protected:
                     raise ValueError(f"{key} is held by [{holder['id']}], saved at the user's request; an agent "
                                      "cannot replace it unless the user asked for the change")
+            # As _settle_conflicts sees them: it archives what loses a key.
+            live = {id(e): e for e in _contending(doc, time.time())}
+
+            def holds(e, name):
+                return (bool(name) and e.get("key") == name and e.get("scope", "global") == (scope or "global")
+                        and visible_on(e, local))
+
+            def owners(name):
+                """The owner's current value under ``name``, in other words."""
+                return next((e for e in live.values() if holds(e, name) and e.get("protected")
+                             and _wording(name, e["text"]) != _wording(name, text)), None)
+
+            def keep_owners(name, mine):
+                """Refuse a save that would take ``name`` from the owner's
+                words in a memory it did not name by ID."""
+                holder = owners(name)
+                if holder is not None and holder is not mine:
+                    ref = f"memory_id={holder['id']} expected_revision={holder.get('revision', 1)}"
+                    raise ValueError(f"{name} exists as [{holder['id']} r{holder.get('revision', 1)}]; pass {ref} "
+                                     "to update it, folding in what still holds")
+
+            if old is not None and past is None and not undo and is_named(key) and old.get("key") != key:
+                keep_owners(key, old)
             if old is None and past is None:
                 # Another worker's environment fact is never this save's
                 # target. A per-worker save matches this worker's copy, or a
@@ -1917,30 +1946,10 @@ class FactStore:
                                 # never turned into a rule (or back).
                                 and not (_is_rule_key(key) or _is_rule_key(e.get("key")))
                                 and fingerprint(e["text"]) == fp))]
-                live = {id(e) for e in doc["entries"] if not is_superseded(e)}
-
-                def owners(name):
-                    """The owner's live value under ``name`` in other words."""
-                    return next((e for e in doc["entries"] if name and id(e) in live and e.get("key") == name
-                                 and e.get("protected") and fingerprint(e["text"]) != fp
-                                 and e.get("scope", "global") == (scope or "global") and visible_on(e, local)), None)
 
                 def replaced(e):
                     return bool(e.get("superseded_by")) and id(e) not in live
 
-                if key and not any(id(e) in live and e.get("key") == key for e in matches):
-                    # A name whose value was replaced is free for the owner's
-                    # words. The learner has none to put there, nor has an
-                    # agent where the owner's words replaced it.
-                    by_id = {global_id(e): e for e in all_entries}
-                    for e in matches:
-                        seen, node = set(), e if replaced(e) and not protected and fingerprint(e["text"]) != fp else None
-                        while node is not None and id(node) not in seen:
-                            seen.add(id(node))
-                            node = by_id.get(node.get("superseded_by"))
-                            if automatic or (node or {}).get("protected"):
-                                raise ValueError(f"[{e['id']}] was itself replaced by [{e['superseded_by']}]; "
-                                                 "correct that fact instead")
                 # Written over a replaced value, other words would stay as
                 # hidden as it is. An archived one whose own name the owner's
                 # value has by now stays there when the save names another.
@@ -1948,15 +1957,26 @@ class FactStore:
                     key and id(e) not in live and not e.get("superseded_by") and e.get("retired_reason") != NOT_STANDING
                     and e.get("key") != key and owners(e.get("key")))]
                 # A name is its current value's, before any memory in the same words.
-                matches.sort(key=lambda e: not (key and e.get("key") == key and id(e) in live))
+                matches.sort(key=lambda e: not (id(e) in live and holds(e, key)))
                 old = next((e for e in matches if e.get("retired_reason") != NOT_STANDING), None)
+                # However it was found, the save ends up under this name, and
+                # without an ID it takes none from the owner's words.
                 found = old or next(iter(matches), None)
-                if found is not None and (holder := owners(key or found.get("key"))) not in (None, found):
-                    # However it was found, a save without an ID takes no name
-                    # from the owner's value.
-                    ref = f"memory_id={holder['id']} expected_revision={holder.get('revision', 1)}"
-                    raise ValueError(f"{holder['key']} exists as [{holder['id']} r{holder.get('revision', 1)}]; pass {ref} "
-                                     "to update it, folding in what still holds")
+                name = key or (found or {}).get("key")
+                keep_owners(name, found)
+                if not protected and not any(holds(e, name) for e in live.values()):
+                    # A name whose value was replaced is free for the owner's
+                    # words. The learner has none to put there, nor has an
+                    # agent where the owner's words replaced it.
+                    by_id = {global_id(e): e for e in all_entries}
+                    for e in all_entries:
+                        node, seen = e if holds(e, name) and replaced(e) and e is not found else None, set()
+                        while node is not None and id(node) not in seen:
+                            seen.add(id(node))
+                            node = by_id.get(node.get("superseded_by"))
+                            if automatic or (node or {}).get("protected"):
+                                raise ValueError(f"[{e['id']}] was itself replaced by [{e['superseded_by']}]; "
+                                                 "correct that fact instead")
                 if old is None and matches:
                     # Its words are an older version of a memory: only a save
                     # that names it puts it in the place of the one that stands.
