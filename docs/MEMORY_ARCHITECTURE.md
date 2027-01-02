@@ -378,8 +378,10 @@ stamp wins on every worker, whoever wrote the words it is beside. Saving the
 memory for another place, or having it replace one that is told elsewhere,
 clears it too; an update from its own project that names no place does not.
 Widening what was learned keeps the place in its history, and Undo brings that
-back. A fact with a key is never sorted, and giving one a key clears the note:
-a name holds one value for every project.
+back. A fact with a key is never sorted, and a sorted one takes no key unless
+the save says it holds everywhere: a name holds one value for every project. Nor
+is a rule sorted into a project that has its own version of it. A correction for
+the project alone replaces nothing told outside it.
 
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word

@@ -589,4 +589,115 @@ async def test_sorting_a_rule_beside_an_edited_one_of_that_project_keeps_both(tm
     learned = store.save_memory(text, scope="global", durable=True, **fields)
     await sort(store, about(website="Website"))
     store.reap()
-    assert where(store, learned.id) == SITE and {m.id for m in store.memories()} == {own.id, learned.id}
+    assert where(store, learned.id) == "global" and {m.id for m in store.memories()} == {own.id, learned.id}
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_a_rule_is_not_sorted_onto_the_projects_own_version_of_it(tmp_path, first):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    text = "When changing the website: check it on a phone."
+    fields = {"key": behavior.rule_key("all", text), "when": "When working with the owner", "source_session": "chat",
+              "provenance": "user"}
+    ours = a.save_memory(text, protected=True, **fields)
+    await sort(a, about(website="Website"))
+    a.save_memory("When changing the website: check it on a tablet.", memory_id=ours.id, protected=True, scope=SITE,
+                  expected_revision=ours.revision, provenance="user")
+    theirs = b.save_memory(text, durable=True, **fields)
+    sync(*((a, b) if first == "a" else (b, a)))
+    await sort(b, about(website="Website"))
+    sync(a, b)
+    for store in (a, b):
+        assert sorted((e["text"][-7:], facts.counts_in(e)) for e in store._facts.snapshot()["entries"]) == [
+            (" phone.", "global"), ("tablet.", SITE)]
+    assert where(b, theirs.id) == "global"
+
+
+async def correct(store, kept, text, **kw):
+    """The correction of a sorted memory, from its project and for it alone."""
+    return await remember({"text": text, "memory_id": kept.id, "expected_revision": kept.revision, "scope": "project",
+                           **kw}, ctx(store, SITE))
+
+
+async def test_a_correction_for_one_project_takes_no_name_that_holds_for_all(tmp_path):
+    store = SkillStore(tmp_path)
+    alex = save(store, "The user's preferred name is Alex.")
+    sam = save(store, "On the website, the user goes by Sam.")
+    await sort(store, about(website="Website"))
+    out = await correct(store, sam, "The user's preferred name is Pat on the website.", user_requested=True)
+    assert not out.is_error and {m.id: (m.key, m.counts_in) for m in store.memories()} == {
+        alex.id: ("profile.name", "global"), sam.id: (None, SITE)}
+
+
+@pytest.mark.parametrize("elsewhere", [SHOP, "global"])
+async def test_a_sorted_memory_replaces_nothing_told_outside_its_project(tmp_path, elsewhere):
+    store = SkillStore(tmp_path)
+    theirs = save(store, "The shop deployment target is alpha.", asked=False, scope=elsewhere)
+    ours = save(store, "The website deployment target is alpha.", asked=False)
+    await sort(store, about(website="Website"))
+    out = await correct(store, ours, "The website deployment target is beta, replacing alpha.", replaces=[theirs.id])
+    assert out.is_error and f"scoped to {elsewhere}" in out.text
+    out = await correct(store, ours, "The website deployment target is beta, replacing alpha.")
+    store.reap()
+    assert not out.is_error and {m.id: m.counts_in for m in store.memories()} == {theirs.id: elsewhere, ours.id: SITE}
+
+
+async def test_a_sorted_memory_still_replaces_what_its_project_is_told(tmp_path):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deployment target is alpha.", asked=False)
+    other = save(store, "The website cache lives in run.", asked=False)
+    ours = save(store, "The website is served by nginx.", asked=False)
+    await sort(store, about(website="Website"))
+    out = await correct(store, ours, "The website deployment target is beta, replacing alpha.", replaces=[other.id])
+    assert not out.is_error and [(m.id, m.counts_in) for m in store.memories()] == [(ours.id, SITE)]
+    out = await remember({"text": "The website deployment target is gamma.", "when": "When deploying", "scope": "project",
+                          "replaces": [ours.id]}, ctx(store, SITE))
+    assert out.is_error and "memory_id" in out.text
+    assert old.id not in [m.id for m in store.memories()]
+
+
+@pytest.mark.parametrize("scope", [{}, {"scope": "global"}])
+async def test_a_sorted_memory_takes_a_key_only_to_hold_everywhere(tmp_path, scope):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys to alpha.", asked=False)
+    await sort(store, about(website="Website"))
+    before = store._facts.snapshot()["entries"]
+    for call in ({"text": kept.text}, {"text": "The website deploys to beta.", "memory_id": kept.id,
+                                       "expected_revision": kept.revision}):
+        out = await remember({"when": "When deploying", "key": "deploy.target", **call, **scope}, ctx(store, SITE))
+        if not scope:
+            assert out.is_error and "without the key" in out.text and store._facts.snapshot()["entries"] == before
+    if scope:
+        assert not out.is_error and where(store, kept.id) == "global"
+    else:
+        out = await remember({"text": "The user's preferred name is Pat on the website.", "memory_id": kept.id,
+                              "expected_revision": kept.revision}, ctx(store, SITE))
+        assert not out.is_error and [(m.key, m.counts_in) for m in store.memories()] == [(None, SITE)]
+
+
+async def test_a_rule_a_project_has_its_own_version_of_can_still_be_learned_for_all(tmp_path):
+    store = SkillStore(tmp_path)
+    text = "When changing the website: check it on a phone."
+    fields = {"key": behavior.rule_key("all", text), "when": "When working with the owner", "source_session": "chat",
+              "provenance": "user"}
+    own = store.save_memory(text, protected=True, **fields)
+    await sort(store, about(website="Website"))
+    store.save_memory("When changing the website: check it on a tablet.", memory_id=own.id, protected=True, scope=SITE,
+                      expected_revision=own.revision, provenance="user")
+    learned = store.save_memory(text, durable=True, automatic=True, **fields)
+    store.reap()
+    assert {m.id: (m.text[-7:], m.counts_in) for m in store.memories()} == {
+        own.id: ("tablet.", SITE), learned.id: (" phone.", "global")}
+
+
+@pytest.mark.parametrize("scope, name", [({}, None), ({"scope": "project"}, None), ({"scope": "global"}, "profile.name")])
+async def test_a_sorted_memory_takes_the_users_name_only_when_told_for_everywhere(tmp_path, scope, name):
+    store = SkillStore(tmp_path)
+    kept = save(store, "On the website, the user goes by Sam.")
+    save(store, "The user's preferred name is Alex.")
+    await sort(store, about(website="Website"))
+    out = await remember({"text": "The user's preferred name is Pat on the website.", "user_requested": True,
+                          "memory_id": kept.id, "expected_revision": kept.revision, **scope}, ctx(store, SITE))
+    assert not out.is_error
+    live = {m.text: m for m in store.memories()}
+    assert live["The user's preferred name is Pat on the website."].key == name
+    assert ("The user's preferred name is Alex." in live) == (name is None)

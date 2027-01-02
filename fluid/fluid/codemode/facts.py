@@ -1829,9 +1829,29 @@ class FactStore:
                     memory_id = old["id"]
             if old is not None and (scope is None or (scope == counts_in(old) and not is_named(key))):
                 scope = old.get("scope", "global")
+            # The one project a correction of a placed memory was asked for:
+            # its stored scope stays global, but it speaks for that one alone.
+            only_for = place if place not in (None, scope) else None
             # Scope-sensitive canonical keys and tombstones must use the
             # resolved correction scope, not the new-fact global default.
-            key = key or (canonical_key(text) if scope in (None, "global") else None)
+
+            def about_after(e):
+                """The project ``e`` is about from now on. Saved for another
+                place it is not about that one alone; an undo brings back the
+                one it had."""
+                about = (e or {}).get("about") or ""
+                if undo:
+                    return undo.get("about") or about
+                if place not in (None, about) and not (scope_default and about == correction_project):
+                    return ""
+                return about
+
+            key = key or (canonical_key(text) if scope in (None, "global") and not about_after(old) else None)
+
+            def own_version(e):
+                """Whether ``e`` is another project's own version of this rule."""
+                return (_is_rule_key(key) and counts_in(e) not in ("global", place, correction_project)
+                        and fingerprint(e["text"]) != fp)
             # Pair answers are separate decisions even when their prose is
             # identical. Tombstone text fences must not poison a different
             # pair; id/key fences still prevent restoring this one.
@@ -1895,7 +1915,8 @@ class FactStore:
                 matches = [e for e in all_entries if e.get("scope", "global") == (scope or "global")
                             and ((e.get("worker") == local or (e.get("protected") and not e.get("worker")))
                                  if per_worker else visible_on(e, local))
-                            and ((key and e.get("key") == key and e.get("retired_reason") != NOT_STANDING) or (
+                            and ((key and e.get("key") == key and e.get("retired_reason") != NOT_STANDING
+                                  and not own_version(e)) or (
                                 not str(key or "").startswith("memory.coexist.")
                                 and not str(e.get("key") or "").startswith("memory.coexist.")
                                 # A behaviour rule matches only by its key: the
@@ -1937,16 +1958,13 @@ class FactStore:
                         "when": when if when is not None else written_when(old or {})}
                 if screen_findings(act_line(rule)) or screen_findings(act_line(rule, bare=True)):
                     raise ValueError("summary matches an injection pattern")
-            # The project it is about from now on. Saved for another place it is
-            # not about that one alone; an undo brings back the one it had.
-            about = (old or {}).get("about") or ""
-            if undo:
-                about = undo.get("about") or about
-            elif place not in (None, about) and not (scope_default and about == correction_project):
-                about = ""
+            about = about_after(old)
             # An agent repeating what was replaced since changes nothing about it.
             stale = bool(old and past is None and old.get("superseded_by") and not protected and not undo
                          and fingerprint(old["text"]) == fp)
+            if about and is_named(key) and past is None and not undo and (scope or "global") == "global":
+                raise ValueError(f"[{old['id']}] is about one project, and a key holds one value for every project; "
+                                 "save it without the key, or with scope=global if it holds everywhere")
             replaced_place = bool(old) and not stale and about != (old.get("about") or "")
             # What was learned carries an Undo, so there it is a version of its own.
             relocated = replaced_place and automatic
@@ -1974,7 +1992,7 @@ class FactStore:
                               else old.get("worker") if old else None)
                 targets = self._replacement_targets(
                     doc, replaces, text=text, protected=protected, scope=new_scope,
-                    worker=new_worker, self_id=old["id"] if old else None, receipt=receipt)
+                    worker=new_worker, self_id=old["id"] if old else None, receipt=receipt, only_for=only_for)
             else:
                 targets = []
             if stale and (archived_old or is_superseded(old)) and not rekey:
@@ -2021,6 +2039,7 @@ class FactStore:
             if automatic and not addressed and key:
                 # Nor does repeating one value take the slot of another.
                 holder = next((e for e in doc["entries"] if e is not old and e.get("key") == key and e["text"] != text
+                               and not own_version(e)
                                and e.get("scope", "global") == (scope or "global") and visible_on(e, local)), None)
                 if holder is not None:
                     raise ValueError(f"[{holder['id']}] already holds another value; background learning "
@@ -2313,9 +2332,10 @@ class FactStore:
                 continue
             for old in list(doc["entries"]):
                 if ((old.get("protected") and not new.get("protected"))
-                        or not replacement_evidence(old, new)):
+                        or not replacement_evidence(old, new)
+                        # One about a project speaks for no other chat.
+                        or (new.get("about") and counts_in(new) not in (new.get("scope", "global"), counts_in(old)))):
                     continue
-                _stand_in(new, old, doc["store_id"])
                 old["superseded_by"] = global_id(new)
                 # Both are owner-saved and the successor explicitly replaces
                 # the old value: no need to ask the owner the same question.
@@ -2328,7 +2348,7 @@ class FactStore:
         return changed
 
     @staticmethod
-    def _replacement_targets(doc, replaces, *, text, protected, scope, worker, self_id, receipt):
+    def _replacement_targets(doc, replaces, *, text, protected, scope, worker, self_id, receipt, only_for=None):
         """Resolve Remember(replaces=[...]) before anything is written.
 
         The rules mirror what :meth:`_repair_supersession_links` keeps, so a
@@ -2359,6 +2379,12 @@ class FactStore:
                     f"[{old['id']}] was saved at the user's request; replace it only when the "
                     "user asked for the change (user_requested=true). Nothing was saved")
             old_scope = old.get("scope", "global")
+            if only_for and counts_in(old) != only_for:
+                raise ValueError(f"[{old['id']}] is scoped to {counts_in(old)}; a fact scoped to "
+                                 f"{only_for} cannot replace it. Nothing was saved")
+            if old_scope != scope and counts_in(old) == scope:
+                raise ValueError(f"[{old['id']}] was saved for every project before it was sorted; correct it "
+                                 "with memory_id instead. Nothing was saved")
             if old_scope != scope and not (scope == "global" and old_scope.startswith("project:")):
                 raise ValueError(f"[{old['id']}] is scoped to {old_scope}; a fact scoped to "
                                  f"{scope} cannot replace it. Nothing was saved")
@@ -2577,7 +2603,8 @@ class FactStore:
         """Have a live memory that counts in every project count in
         ``project`` (its key) alone, or in every one again (``""``). Only who
         is told changes: not its words, tier, revision, clock or scope (see
-        METADATA_FIELDS). False when it is not there or nothing changes."""
+        METADATA_FIELDS). False when it is not there, nothing changes, or it
+        is a rule ``project`` already has its own version of."""
         if project and not _PROJECT_KEY.fullmatch(project):
             raise ValueError("Invalid memory project")
         with file_transaction(self.lock):
@@ -2588,6 +2615,9 @@ class FactStore:
                 return False
             if old.get("revision", 1) != expected_revision:
                 raise ValueError("Memory changed since it was read; recall it before retrying")
+            if project and old.get("key") and any(
+                    e is not old and e.get("key") == old["key"] and counts_in(e) == project for e in doc["entries"]):
+                return False
             _set_metadata(old, "about", project, doc["store_id"])
             self._write(doc)
             return True
