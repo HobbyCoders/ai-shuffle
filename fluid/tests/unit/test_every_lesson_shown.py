@@ -234,16 +234,30 @@ def test_a_copy_the_owner_restored_and_reworded_is_no_copy_any_more(tmp_path):
     assert rules_of(store) == {lesson(1)}
 
 
-def test_a_copy_that_stood_in_for_its_lesson_is_no_copy_any_more(tmp_path):
+@pytest.mark.parametrize("linked_by", ["its words", "the learner"])
+def test_a_copy_that_stood_in_for_its_lesson_is_no_copy_any_more(tmp_path, linked_by):
     store, stays, copy = folded_pair(tmp_path)
     store.retire_memory(stays.id, reason="no longer true", automatic=True)
     assert [m.id for m in store.memories()] == [copy.id]
     time.sleep(0.002)
-    reword(store, stays, REPLACES, durable=True)
+    words = REPLACES if linked_by == "its words" else lesson(1)
+    reword(store, stays, words, durable=True)
+    if linked_by == "the learner":  # it judged two wordings to be one lesson
+        pair = {m.id: m for m in store.memories()}
+        Synthesizer(None, "model", store, project=HERE)._merge_into(pair[stays.id], [pair[copy.id]], [], {})
     store.curate(force=True)
-    assert rules_of(store) == {REPLACES}
+    assert rules_of(store) == {words}
     store.delete_memory(stays.id, explicit=True, purge_evidence=False)
     assert rules_of(store) == {NPM}
+
+
+def test_a_lesson_given_the_words_of_one_merged_into_it_takes_that_one_along(tmp_path):
+    store = SkillStore(tmp_path)
+    stays, merged = told(store, lesson(0)), told(store, lesson(1))
+    Synthesizer(None, "model", store, project=HERE)._merge_into(stays, [merged], [], {})
+    reword(store, stays, lesson(1), durable=True)
+    store.delete_memory(stays.id, explicit=True, purge_evidence=False)
+    assert not store.memories() and not store.archived_memories()
 
 
 def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):

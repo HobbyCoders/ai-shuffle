@@ -2760,6 +2760,7 @@ class FactStore:
             _stand_in(new, old, doc["store_id"])
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
+            old.pop("copy_of", None)
             if merged_rule and same_rule(old["text"], new["text"]):
                 old["copy_of"] = global_id(new)  # the same lesson twice: forget() takes both
             if old.get("protected"):
@@ -2837,10 +2838,18 @@ class FactStore:
                 # Two workers can learn one lesson in the same words, and the
                 # learner archives one copy into the other (``copy_of``). Left
                 # behind, it would come back in its place, as a lesson in other
-                # words, or for another place or other models, should.
+                # words, or for another place or other models, should. So would
+                # one merged in other words, if this one was given its words.
+                from fluid.codemode.behavior import rule_family, same_rule
+
+                def copy(e):
+                    return e.get("copy_of") == e["superseded_by"] or (
+                        rule_family(e.get("key")) is not None and rule_family(e["key"]) == rule_family(old.get("key"))
+                        and e.get("scope", "global") == old.get("scope", "global") and counts_in(e) == counts_in(old)
+                        and same_rule(e["text"], old["text"]))
                 taken = {global_id(old)}
                 while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
-                               and e.get("superseded_by") in taken and e.get("copy_of") == e["superseded_by"]]:
+                               and e.get("superseded_by") in taken and copy(e)]:
                     gone += more
                     taken |= {global_id(e) for e in more}
             # The wording that still stands is not what was forgotten.
