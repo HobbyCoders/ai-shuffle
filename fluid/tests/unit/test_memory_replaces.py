@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from fluid.codemode.behavior import rule_key
 from fluid.codemode.facts import global_id
 from fluid.codemode.skills import SkillStore
 from fluid.tools.builtins.recall import handler as recall
@@ -377,7 +378,7 @@ async def test_a_memory_in_the_same_words_is_no_way_to_a_name_the_owner_replaced
     store.save_memory("The deploy target is gamma.", provenance="session", automatic=not durable, durable=durable)
     out = await named(store, "The deploy target is gamma.", False, key="deploy.target")
     # Its own save already says it, so that one is renewed as it is.
-    assert durable or (out.is_error and "was itself replaced by" in out.text)
+    assert out.is_error != durable and ("was itself replaced by" in out.text) != durable
     assert [m.key for m in store.memories()] == [None, None]
 
 
@@ -534,3 +535,37 @@ async def test_an_agent_brings_no_old_value_back_under_a_new_name(tmp_path):
     sync(b, c)
     out = await named(b, "The cache lives in tmp.", False, key="cache.old")
     assert out.is_error and "an older version of" in out.text
+
+
+async def test_no_save_brings_an_older_value_back_in_place_of_the_owners(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    await named(a, "The deploy target is gamma.", True, key="deploy.target")
+    await named(b, "The deploy target is alpha.", True, key="deploy.target")
+    await named(b, "Deploys go to beta now.", True, replaces=["m1"])
+    sync(a, b)
+    before = b._facts.snapshot()
+    with pytest.raises(ValueError, match=r"deploy.target exists as .* would bring \[m1\] back .* Forget \[m1\] first"):
+        b.save_memory("Here deploys go to beta.", memory_id="m2", expected_revision=1, scope="project:one", protected=True)
+    assert b._facts.snapshot() == before
+    assert b.delete_memory("m1", explicit=True)
+    b.save_memory("Here deploys go to beta.", memory_id="m2", expected_revision=1, scope="project:one", protected=True)
+    assert "The deploy target is gamma." in {m.text for m in b.memories()}
+
+
+def test_a_rule_can_be_edited_beside_its_copy_from_another_worker(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    for store, text in ((a, "Prefer short replies."), (b, "prefer short replies.")):
+        store.save_memory(text, key=rule_key("claude", text), protected=True)
+    sync(a, b)
+    a.save_memory("Prefer short replies", memory_id="m1", expected_revision=1, protected=True)
+    assert sorted(m.text for m in a.memories()) == ["Prefer short replies", "prefer short replies."]
+
+
+async def test_words_that_say_they_replace_a_value_do_not_name_it(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "Use Opus for code reviews.", True, key="review.model")
+    await named(store, "The cache lives in tmp.", True)
+    before = store._facts.snapshot()
+    out = await named(store, "Use Sonnet for code reviews, replacing Opus.", True, memory_id="m2", expected_revision=1,
+                      key="review.model")
+    assert out.is_error and "review.model exists as [m1 r1]" in out.text and store._facts.snapshot() == before

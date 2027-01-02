@@ -433,24 +433,31 @@ def _slot(e: dict) -> tuple:
 
 
 def _keep_names(before: dict, doc: dict, saved: str, named: set, automatic: bool) -> None:
-    """Refuse a save, done in ``doc`` but not written, that gave the memory
-    ``saved`` a key it may not have. Settlement archives what loses a key, so a
-    save takes none from the owner's words in a memory it did not name by ID
+    """Refuse the save of the memory ``saved``, done in ``doc`` but not
+    written, for what it did to the keys. None of the owner's words lose theirs
+    (settlement archives what does) unless the save named that memory by ID
     (``named``). And a key whose value was replaced is free only for the
     owner's words: the learner has none to put there, nor has an agent where
     the owner's words did the replacing."""
-    entry = next((e for e in doc["entries"] + doc["archived"] if e["id"] == saved), None)
-    if not (entry or {}).get("key"):
-        return
-    slot = _slot(entry)
-    held = [e for e in _contending(before, time.time()) if e.get("key") and _slot(e) == slot]
-    for e in held:
-        if (e.get("protected") and e["id"] != saved and e["id"] not in named
-                and e["text"] != entry["text"]):
-            revision = e.get("revision", 1)
-            raise ValueError(f"{e['key']} exists as [{e['id']} r{revision}]; pass memory_id={e['id']} "
-                             f"expected_revision={revision} to update it, folding in what still holds")
-    if held or entry.get("protected"):
+    now = time.time()
+    was = [e for e in _contending(before, now) if e.get("key")]
+    stand = {e["id"]: e for e in _contending(doc, now) if e.get("key")}
+    rows = {e["id"]: e for e in doc["entries"] + doc["archived"]}
+    entry = rows.get(saved) or {}
+    slot = _slot(entry) if entry.get("key") else None
+    lost = next((e for e in was if e.get("protected") and e["id"] not in {saved, *named, *stand}
+                 # Words that say they replace it elsewhere link it, as ever.
+                 and (_slot(e) == slot or not rows.get(e["id"], e).get("superseded_by"))), None)
+    if lost is None and slot and saved not in stand:
+        lost = next((e for e in stand.values() if _slot(e) == slot), None)
+    if lost is not None:
+        ref = f"{lost['key']} exists as [{lost['id']} r{lost.get('revision', 1)}]"
+        if _slot(lost) != slot:
+            older = next((f"[{e['id']}]" for e in stand.values() if _slot(e) == _slot(lost)), "an older value")
+            raise ValueError(f"{ref}; this save would bring {older} back in its place. Forget {older} first")
+        raise ValueError(f"{ref}; pass memory_id={lost['id']} expected_revision={lost.get('revision', 1)} "
+                         "to update it, folding in what still holds")
+    if slot is None or entry.get("protected") or any(_slot(e) == slot for e in was):
         return
     rows = before["entries"] + before["archived"]
     by_id = {global_id(e): e for e in rows}

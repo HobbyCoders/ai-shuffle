@@ -736,8 +736,8 @@ An older replica cannot overwrite a causally newer value.
 
 A save under a key goes to the value that holds the key now, before any memory in the
 same words. Before it is written, the result is compared with the store as it was: a save
-that took a key from the owner's words, in a memory it did not name by ID, is refused. So
-is one that puts the learner's words under a key whose value was replaced, or an agent's
+after which any of the owner's words lost their key, in a memory it did not name by ID,
+is refused, even where it only brought back the value that took it. So is one that puts the learner's words under a key whose value was replaced, or an agent's
 own where the owner's words did the replacing.
 
 Environment facts the harness used to harvest from tool output (whether pytest
