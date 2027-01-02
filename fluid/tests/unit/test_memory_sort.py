@@ -6,7 +6,7 @@ import re
 import time
 
 import pytest
-from fluid.codemode import SkillStore, behavior, facts, jit_delivery, memory_health, sorting
+from fluid.codemode import SkillStore, behavior, facts, jit_delivery, memory_health, reflection, sorting
 from fluid.providers.base import StreamChunk
 from fluid.tools.builtins.remember import handler as remember
 
@@ -385,6 +385,21 @@ async def test_an_undo_while_the_learner_reads_leaves_every_rule_as_it_was(tmp_p
     changed, errors = learn(store, tag.format(undone), "When changing the website: check every page on a phone first.", undo)
     assert not changed and "moved to another scope" in errors[0]
     assert store._facts.snapshot()["entries"] == after
+
+
+async def test_a_preference_a_moved_rule_already_says_is_not_saved_again(tmp_path):
+    store = SkillStore(tmp_path)
+    rule, = rules(store, "When changing the website: check it on a phone.")
+    await sort(store, about(website="Website"))
+    learner, errors = synth(store, project=SITE), []
+    learner._rule_lines()
+    assert store.place_memory(rule.id, "", expected_revision=rule.revision)
+    changed, counts = await reflection.apply_output(
+        learner, '<fact kind="owner_preference" quote="always check it on a phone" when="When changing the website">'
+        "Check it on a phone.</fact>", [{"kind": "user", "by": "owner", "session": "s1", "text": "always check it on a phone"}],
+        "s1", reflection.ProposalInbox(store.root), errors)
+    assert not errors and changed == [f"rule:{rule.id}"] and counts["facts"] == 0
+    assert [(m.text, m.counts_in) for m in store.memories()] == [(rule.text, "global")]
 
 
 async def test_one_that_later_replaces_what_counts_everywhere_counts_everywhere(tmp_path):
