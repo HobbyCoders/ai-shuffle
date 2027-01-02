@@ -2829,6 +2829,14 @@ class Synthesizer:
                     # The same rule is re-learned as it stands, never a copy.
                     old, rule_id, body = twin, twin.id, twin.text
                     scope = "global" if twin.counts_in == "global" else scope
+            # An Undo of the sort, here or synced, moves a rule without a new
+            # revision: an answer read before it is about another place.
+            now_in = {m.id: m.counts_in for m in self._store.memories()}
+            moved = [rid for rid in dict.fromkeys((rule_id, *replaced)) if rid in listed
+                     and now_in.get(rid, listed[rid].counts_in) != listed[rid].counts_in]
+            if moved:
+                errors.append(f"{label}: {' '.join(moved)} moved to another scope since it was read")
+                continue
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
             keeper_scope = scope or (old.counts_in if old is not None else None) or "global"

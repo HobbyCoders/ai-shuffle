@@ -327,11 +327,12 @@ async def test_a_rule_learned_again_keeps_its_project_unless_it_holds_everywhere
     assert synth(store, Reply(), project=SHOP)._same_live_rule(text, "all", SHOP) is None
 
 
-def learn(store, tag, body):
+def learn(store, tag, body, meanwhile=lambda: None):
     """A pass in the website's chat that answers with one rule tag."""
     said = "no, always check every page on a phone first"
     learner, errors = synth(store, project=SITE), []
     learner._rule_lines()
+    meanwhile()
     changed = learner._apply_rules(f'<rule {tag} applies_to="all" quote="{said}">{body}</rule>',
                                    [{"kind": "user", "by": "owner", "session": "s1", "text": said}], errors)
     return changed, errors
@@ -366,6 +367,24 @@ async def test_two_sorted_rules_merge_when_the_learner_names_their_project(tmp_p
     store.reap()
     assert not errors and changed == [f"rule:{keeper.id}", f"merged-rule:{other.id}"]
     assert [(m.text, m.counts_in) for m in store.memories()] == [(body, SITE)]
+
+
+@pytest.mark.parametrize("undone", ["m1", "m2"])
+@pytest.mark.parametrize("tag", ['id="m1" replaces="m2" scope="project"', 'id="m1" replaces="m2"', 'replaces="m1 m2"',
+                                 'id="{}" scope="project"'])
+async def test_an_undo_while_the_learner_reads_leaves_every_rule_as_it_was(tmp_path, tag, undone):
+    store = SkillStore(tmp_path)
+    rules(store, "When changing the website: check it on a phone.", "When editing the website: look at it on a phone.")
+    await sort(store, about(website="Website"))
+    after = []
+
+    def undo():
+        assert store.place_memory(undone, "", expected_revision=entry(store, undone)["revision"])
+        after.extend(store._facts.snapshot()["entries"])
+
+    changed, errors = learn(store, tag.format(undone), "When changing the website: check every page on a phone first.", undo)
+    assert not changed and "moved to another scope" in errors[0]
+    assert store._facts.snapshot()["entries"] == after
 
 
 async def test_one_that_later_replaces_what_counts_everywhere_counts_everywhere(tmp_path):
