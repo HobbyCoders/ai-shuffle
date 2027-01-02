@@ -56,7 +56,8 @@ NEW_FACT_GRACE = 14 * 86400
 # saving the fact again for a year, and Recall finds them until then. What is
 # ``lasting`` is kept for good. The archive has no size cap.
 ARCHIVE_RETENTION = 365 * 86400
-# A Forget's tombstone is kept (and replicated) this long.
+# A Forget's tombstone is kept (and replicated) this long, one of a memory
+# that was ``lasting`` for good.
 TOMBSTONE_RETENTION = 365 * 86400
 # Recalls count as this much recent activity each (capped), so a fact that
 # keeps being looked up outranks one that was merely written recently.
@@ -1583,9 +1584,10 @@ class FactStore:
             doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
             self._repair_supersession_links(doc)
-        # Tombstones are rows kept for a year, then removed.
-        doc["tombstones"] = [t for t in doc["tombstones"] if isinstance(t, dict)
-                             and float(t.get("deleted_at") or now) > now - TOMBSTONE_RETENTION]
+        # Tombstones are rows kept for a year, then removed. One of a memory
+        # that was ``lasting`` stays: so may a copy on a worker that is away.
+        doc["tombstones"] = [t for t in doc["tombstones"] if isinstance(t, dict) and (
+            t.get("lasting") or float(t.get("deleted_at") or now) > now - TOMBSTONE_RETENTION)]
         return before != json.dumps(doc, sort_keys=True)
 
     @staticmethod
@@ -2791,6 +2793,8 @@ class FactStore:
                      "scope": e.get("scope", "global"), "deleted_at": at,
                      "fingerprints": [f for f in dict.fromkeys(fences) if f not in (spared or ())],
                      "source_session": e.get("source_session")}
+        if lasting(e):
+            tombstone["lasting"] = True  # so does every copy of it elsewhere
         if e.get("family"):
             tombstone["family"] = e["family"]
         if e.get("superseded_by"):
@@ -2820,13 +2824,25 @@ class FactStore:
             # written and did not stand.
             gone = [old] + [e for e in versions if e is not old and (explicit or not e.get("protected")) and (
                 standing or (e.get("retired_reason") == NOT_STANDING and e["text"] == old["text"]))]
+            if explicit and _is_rule_key(old.get("key")):
+                # Two workers can learn one lesson in the same words, and the
+                # learner archives one copy into the other. Left behind, it
+                # would come back in its place. Different words that this one
+                # replaced do come back.
+                from fluid.codemode.behavior import same_rule
+                folded = {global_id(old)}
+                while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
+                               and e.get("superseded_by") in folded and same_rule(e["text"], old["text"])]:
+                    gone += more
+                    folded |= {global_id(e) for e in more}
             # The wording that still stands is not what was forgotten.
             spared = {_fence_fingerprint(stands["text"], stands.get("key"))} if stands else set()
             kept = {e["id"] for e in records if e not in gone}
             now = time.time()
             for e in gone:
                 # The tombstone row is the deletion record: kept and replicated
-                # for TOMBSTONE_RETENTION, with no count cap.
+                # for TOMBSTONE_RETENTION (a ``lasting`` memory's for good),
+                # with no count cap.
                 record = self._tombstone(e, now, None if standing else spared)
                 if e.get("retired_reason") == NOT_STANDING and not _PAST_ID.search(e["id"]):
                     # A value that lost its slot keeps its own ID. What was
@@ -3031,6 +3047,8 @@ class FactStore:
                 # An older worker passes a deletion on without its versions:
                 # what any copy says of them holds.
                 copies = [c for c in (old, t) if c]
+                if any(c.get("lasting") is True for c in copies):
+                    tombstones[t["id"]]["lasting"] = True
                 family = {v for c in copies if _family_list(c.get("family")) for v in c["family"]}
                 if family:
                     tombstones[t["id"]]["family"] = sorted(family)[:MAX_FAMILY]

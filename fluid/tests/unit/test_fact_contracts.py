@@ -347,14 +347,17 @@ def test_tombstones_expire_after_their_retention(tmp_path, monkeypatch):
     clock = [1_000_000.0]
     monkeypatch.setattr(facts.time, "time", lambda: clock[0])
     store = SkillStore(tmp_path)
-    gone = store.save_memory("Synthetic fact to forget", protected=True)
-    assert store.delete_memory(gone.id, explicit=True)
+    gone = store.save_memory("Synthetic fact to forget", provenance="session", durable=True)
+    # One the owner saved never expires, and nor does a copy elsewhere.
+    saved = store.save_memory("Synthetic fact the owner saved", protected=True)
+    for memory in (gone, saved):
+        assert store.delete_memory(memory.id, explicit=True)
     clock[0] += facts.TOMBSTONE_RETENTION - 86400
     store.save_memory("A later fact", protected=True)
-    assert len(store._facts.snapshot()["tombstones"]) == 1
+    assert len(store._facts.snapshot()["tombstones"]) == 2
     clock[0] += 2 * 86400
     store.save_memory("A much later fact", protected=True)
-    assert store._facts.snapshot()["tombstones"] == []
+    assert [t["id"] for t in store._facts.snapshot()["tombstones"]] == [saved.id]
 
 
 def test_of_two_corrections_made_apart_the_later_one_stands(tmp_path):

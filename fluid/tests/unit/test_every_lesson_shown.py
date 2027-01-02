@@ -121,6 +121,42 @@ def test_workers_that_each_withdrew_a_lesson_keep_agreeing(tmp_path, monkeypatch
         assert one.memories_by_id([here.id]) and two.memories_by_id([there.id])
 
 
+def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    for store in (one, two):
+        teach(store, lesson(0))
+    before = two._facts.export()
+    one._facts.merge(before)
+    synth = Synthesizer(None, "model", one, project=HERE)
+    for members in synth._rule_groups().values():
+        for keeper, copies in continual._copy_sets(members):
+            synth._merge_into(keeper, copies, [], {})
+    [stays] = one.memories()
+    assert len(one.archived_memories()) == 1
+    assert one.delete_memory(stays.id, explicit=True, purge_evidence=False)
+    one._facts.merge(before)
+    assert not one.memories() and not one.archived_memories()
+    two._facts.merge(one._facts.export())
+    assert not two.memories() and not two.archived_memories()
+
+
+def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    gone = teach(one, lesson(0))
+    fact = one.save_memory("The web service listens on port 8080.", provenance="session", durable=True)
+    before = one._facts.export()
+    two._facts.merge(before)
+    for memory in (gone, fact):
+        one.delete_memory(memory.id, explicit=True, purge_evidence=False)
+    two._facts.merge(one._facts.export())
+    pass_time(monkeypatch, YEARS)
+    for store in (one, two):
+        teach(store, lesson(1))
+        store._facts.merge(before)
+        assert rules_of(store) == {lesson(1)} and not store.archived_memories()
+        assert len(store._facts.snapshot()["tombstones"]) == 1  # the ordinary fact's record is gone
+
+
 def test_the_lesson_a_sync_has_no_room_for_is_archived_not_lost(tmp_path, monkeypatch):
     monkeypatch.setattr(behavior, "MAX_LEARNED_RULES", 3)
     one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
