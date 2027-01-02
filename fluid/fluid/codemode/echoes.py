@@ -42,7 +42,11 @@ more my need no not now of off ok okay on one only or our out over please really
 that thats the their them then there these they thing think this those to too up us very want was we were what when
 where which why will with would yes you your youre
 """.split())
-_NOISE = re.compile(r"<[^>]+>|```.*?```|`[^`]*`|https?://\S+|@\S[^@\n]*?\.\w{2,5}\b|(?:[A-Za-z]:)?[\\/]\S+"
+_CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+#: What follows a credential's name. Losing a harmless word costs nothing here.
+_SECRET_VALUE = re.compile(r"(?i)\b\w*(?:password|passwd|passphrase|passcode|pwd|secret|token|key|pin)\b"
+                           r"[\"'`]?\s*(?:[=:]|\bis\b)+\s*\S+")
+_NOISE = re.compile(r"<[^>]+>|`[^`]*`|https?://\S+|@\S[^@\n]*?\.\w{2,5}\b|(?:[A-Za-z]:)?[\\/]\S+"
                     r"|^Answer to your question:", re.DOTALL)
 _WORD = re.compile(r"[^\W\d_]\w{2,23}(?!\w)")
 
@@ -56,9 +60,15 @@ class Echo:
 
 
 def words_of(text: Any) -> frozenset[str]:
-    from fluid.context.screening import redact_secrets
+    """The stems of a message's subject words: none of its code, and none at
+    all when it still reads as holding a credential once redacted."""
+    from fluid.context.screening import looks_like_secret, redact_secrets
 
-    plain = _NOISE.sub(" ", str(redact_secrets(str(text or "")))[:MESSAGE_CHARS]).casefold()
+    plain = str(redact_secrets(str(text or "")))
+    if looks_like_secret(plain):
+        return frozenset()
+    plain = _SECRET_VALUE.sub(" ", _CODE.sub(" ", plain))[:MESSAGE_CHARS]
+    plain = _NOISE.sub(" ", plain).casefold()
     return frozenset(stem(w) for w in _WORD.findall(re.sub(r"['’]", "", plain)) if w not in _STOP)
 
 
@@ -77,6 +87,13 @@ def _owner_lines(entries: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]
     return [e for e in entries if e.get("kind") == "user" and owner_wrote(dict(e)) and not standing.flagged(e)]
 
 
+def _floor(doc: Mapping[str, Any]) -> float:
+    """Words this old or older count for nothing: 90 days, or a Forget."""
+    from fluid.codemode.reflection import _float
+
+    return max(time.time() - KEEP_SECONDS, _float(doc.get("forgotten_before")))
+
+
 def note(store: Any, session: str, entries: Iterable[Mapping[str, Any]]) -> None:
     """Keep the words of the owner's lines in ``entries``. What a Forget
     covers is left out, also one that lands while this waits for the lock."""
@@ -87,7 +104,7 @@ def note(store: Any, session: str, entries: Iterable[Mapping[str, Any]]) -> None
     if not new:
         return
     with _locked(Path(store.root), LOCK):
-        floor = max(time.time() - KEEP_SECONDS, _float(store._facts.snapshot().get("forgotten_before")))
+        floor = _floor(store._facts.snapshot())
         rows = [r for r in [*_rows(store.root), *new] if _float(r.get("at")) > floor]
         _write_json(Path(store.root) / FILE, {"schema": 1, "said": rows[-MAX_MESSAGES:]})
 
@@ -96,21 +113,20 @@ def forget(root: Path, cutoff: float) -> int:
     """Drop what was said up to ``cutoff``; how many messages that was."""
     from fluid.codemode.reflection import _float, _locked, _write_json
 
-    if not any(_float(r.get("at")) <= cutoff for r in _rows(root)):
-        return 0
-    with _locked(Path(root), LOCK):
+    with _locked(Path(root), LOCK):  # also for an empty list: a note may be about to fill it
         rows = _rows(root)
         kept = [r for r in rows if _float(r.get("at")) > cutoff]
-        _write_json(Path(root) / FILE, {"schema": 1, "said": kept})
+        if len(kept) < len(rows):
+            _write_json(Path(root) / FILE, {"schema": 1, "said": kept})
     return len(rows) - len(kept)
 
 
 def find(store: Any, session: str, entries: Iterable[Mapping[str, Any]]) -> list[Echo]:
     """The owner's lines in ``entries`` that are like one he wrote in an
-    earlier chat, most alike first."""
+    earlier chat: those worth a call first, then most alike first."""
     from fluid.codemode.reflection import _float
 
-    floor = _float(store._facts.snapshot(read_only=True).get("forgotten_before"))
+    floor = _floor(store._facts.snapshot(read_only=True))
     earlier = [(str(r.get("session")), frozenset(map(str, r["words"]))) for r in _rows(store.root)
                if r.get("session") != session and _float(r.get("at")) > floor]
     lines = [(str(e.get("text") or ""), words_of(e.get("text"))) for e in _owner_lines(entries)]
@@ -119,18 +135,22 @@ def find(store: Any, session: str, entries: Iterable[Mapping[str, Any]]) -> list
     seen = Counter(w for _, words in earlier for w in words)
     total = len(earlier) + 1
 
-    def weight(words: Iterable[str]) -> float:
-        return sum(math.log(1 + total / (1 + seen[w])) ** 2 for w in words)
+    rare: dict[str, float] = {}
 
+    def weight(words: Iterable[str]) -> float:
+        return sum(rare.get(w) or rare.setdefault(w, math.log(1 + total / (1 + seen[w])) ** 2) for w in words)
+
+    weights = [(chat, other, weight(other)) for chat, other in earlier]
     found = []
     for text, words in lines:
-        alike = [(weight(shared) / math.sqrt(weight(words) * weight(other)), chat, shared)
-                 for chat, other in earlier if len(shared := words & other) >= MIN_SHARED]
+        own = weight(words)
+        alike = [(weight(shared) / math.sqrt(own * theirs), chat, shared)
+                 for chat, other, theirs in weights if len(shared := words & other) >= MIN_SHARED]
         alike = [a for a in alike if a[0] >= ALIKE]
         if alike:
             best = max(alike, key=lambda a: a[0])
             found.append((best[0], Echo(text, tuple(sorted(best[2])), len({chat for _, chat, _ in alike}))))
-    return [echo for _, echo in sorted(found, key=lambda f: -f[0])][:MAX_SHOWN]
+    return [echo for _, echo in sorted(found, key=lambda f: (not worth_a_call([f[1]]), -f[0]))][:MAX_SHOWN]
 
 
 def worth_a_call(echoes: Iterable[Echo]) -> bool:
