@@ -33,6 +33,34 @@ def settings_factory(monkeypatch, tmp_path):
     return lambda **kw: Settings(_env_file=None, **kw)
 
 
+@pytest.mark.parametrize("value", [None, "1800"])
+def test_postgres_startup_timeout_during_recovery(settings_factory, monkeypatch, value):
+    if value is not None:
+        monkeypatch.setenv("POSTGRES_STARTUP_TIMEOUT", value)
+    db = runtime.Database(settings_factory())
+    db.process = Mock()
+    db.process.poll.return_value = None
+    db.query = Mock(side_effect=[runtime.RuntimeFailure("starting up"), "1"])
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 70]
+    monkeypatch.setattr(runtime, "time", clock)
+    monkeypatch.setattr(runtime, "STOP", Mock(**{"is_set.return_value": False}))
+    if value is None:
+        with pytest.raises(runtime.RuntimeFailure, match="timed out"):
+            db.wait_ready()
+        assert db.query.call_count == 1
+    else:
+        db.wait_ready()
+        assert db.query.call_count == 2
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "1.5", "30m", "86401"])
+def test_invalid_postgres_startup_timeout(settings_factory, monkeypatch, value):
+    monkeypatch.setenv("POSTGRES_STARTUP_TIMEOUT", value)
+    with pytest.raises(runtime.RuntimeFailure, match="POSTGRES_STARTUP_TIMEOUT"):
+        runtime.Database(settings_factory())
+
+
 @pytest.mark.parametrize("action", ["run", "dump", "restore", "remap-home"])
 def test_root_phase_imports_only_image_bootstrap_and_installed_dependencies(tmp_path, action):
     """Stop at the real privilege boundary in a fresh, isolated interpreter."""

@@ -560,6 +560,12 @@ def warn_disposable_shm_pressure():
 class Database:
     def __init__(self, settings, *, port=5432, disposable=False, durable=False):
         self.settings = settings
+        # Validate before starting the server. Crash recovery on slow storage
+        # can spend minutes syncing the data directory before accepting SQL.
+        raw = os.environ.get("POSTGRES_STARTUP_TIMEOUT", "30").strip()
+        if not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= 86400:
+            raise RuntimeFailure("POSTGRES_STARTUP_TIMEOUT must be 1 to 86400 seconds")
+        self.startup_timeout = int(raw)
         # Explicit launcher opt-in only. Installed/production clusters retain
         # PostgreSQL's defaults; never infer this from inherited environment.
         # ``durable`` keeps real disk flushes on a disposable cluster, for work
@@ -1046,7 +1052,7 @@ class Database:
             **isolation().service_spawn())
 
     def wait_ready(self, *, admin=False):
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + self.startup_timeout
         while not STOP.is_set() and time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeFailure("managed PostgreSQL exited before authenticated readiness")
