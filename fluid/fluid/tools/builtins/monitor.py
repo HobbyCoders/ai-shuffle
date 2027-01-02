@@ -89,7 +89,8 @@ USE_FOR_ATTENDED = (
     "webpack/vite/cargo builds, full suites and installs. "
 )
 USE_FOR_UNATTENDED = (
-    "Use for servers, watchers and jobs that outlast a foreground Bash call. Run "
+    "Use for watchers, jobs that outlast a foreground Bash call and servers needed "
+    "only during this run: everything started here stops when the run ends. Run "
     "builds, downloads, installs and test suites as foreground Bash with a generous "
     "timeout instead: the next step needs their result. "
 )

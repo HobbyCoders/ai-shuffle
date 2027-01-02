@@ -50,7 +50,8 @@ async def test_unattended_run_starts_with_core_tools_and_defers_the_rest(tmp_pat
     first = {t["name"] for t in provider.requests[0].tools}
     deferred = ATTENDED_TOOLS & UNATTENDED_DEFERRED_TOOLS
     assert deferred == {"Task", "Swarm", "ListAgents", "SendMessage", "Remember",
-                        "Recall", "Forget", "Ledger", "GetUsage"}
+                        "Recall", "Forget", "Ledger", "GetUsage",
+                        "Monitor", "Plan", "Note", "AskUser"}
     assert first == ATTENDED_TOOLS - deferred
     # Still reachable: the deferred catalog names them and ToolSearch loads one.
     catalog = provider.requests[0].messages[-1].text()
@@ -62,6 +63,31 @@ async def test_unattended_run_starts_with_core_tools_and_defers_the_rest(tmp_pat
     for prose in ("Use Swarm", "Use Remember", "Use Task to delegate",
                   "lists what the Task tool can delegate to"):
         assert prose not in system
+
+
+async def test_a_server_that_must_outlive_the_run_is_started_detached(tmp_path, monkeypatch):
+    """A monitored server dies with the run's process, yet the run reported it
+    as running."""
+    def rules(provider):
+        bash = next(t for t in provider.requests[0].tools if t["name"] == "Bash")
+        return _system(provider.requests[0]), bash["description"]
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    system, bash = rules(await _run(tmp_path, [_text("done")]))
+    assert "Background tasks stop when this run ends." in system
+    assert "nohup COMMAND > LOG 2>&1 < /dev/null &" in system
+    assert "stay up after this run ends" in bash and "Use Monitor" not in bash
+    provider = await _run(tmp_path, [_text("done")], allowed=["Bash", "Monitor"])
+    monitor = next(t for t in provider.requests[0].tools if t["name"] == "Monitor")
+    assert "stops when the run ends" in monitor["description"]
+
+    async def answer(event):
+        return "eu-west"
+
+    monkeypatch.setattr(cli_main, "tty_question_responder", lambda: answer)
+    system, bash = rules(await _run(tmp_path, [_text("done")]))
+    assert "nohup" not in system
+    assert "untracked. Use Monitor" in bash
 
 
 async def test_an_allowed_tool_stays_loaded_when_toolsearch_is_not_allowed(tmp_path, monkeypatch):

@@ -285,7 +285,7 @@ def mark_unattended(engine: Any) -> None:
     tool), so no question is left pending, and AskUser's description stops
     promising answers. Subagents of this engine inherit it (CliHost).
     """
-    from fluid.tools.builtins import ask_user, monitor
+    from fluid.tools.builtins import ask_user, bash, monitor
 
     engine.ctx.extra["auto_answer_questions"] = ask_user.answer_unattended
     registry = getattr(engine, "registry", None)
@@ -300,6 +300,11 @@ def mark_unattended(engine: Any) -> None:
             getattr(engine, "allowed_tools", None),
             getattr(engine, "disallowed_tools", None) or (),
         )
+        spec = registry.get("Bash")
+        if spec is not None:
+            registry.amend_spec(
+                "Bash", description=bash.unattended_description(spec.description),
+            )
         spec = registry.get("Monitor")
         if spec is not None and has_bash:
             registry.amend_spec(

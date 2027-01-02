@@ -62,6 +62,26 @@ _HEAD_SHARE = 1 / 3
 HOST_IS_WINDOWS = sys.platform == "win32"
 
 
+_USE_MONITOR = " Use Monitor so completion wakes the session."
+NO_DETACHED_WORK = (
+    "- Never start background work with a trailing `&`, nohup or setsid; "
+    "it outlives the call untracked."
+)
+# A one-shot run ends its own background tasks with itself, so detaching is the
+# only way to leave something running.
+NO_DETACHED_WORK_UNATTENDED = (
+    "- Never start background work with a trailing `&`, nohup or setsid; "
+    "it outlives the call untracked. The one exception is a server that must "
+    "stay up after this run ends."
+)
+
+
+def unattended_description(text: str) -> str:
+    """``text`` (a :func:`describe` result) for a one-shot run."""
+    return text.replace(NO_DETACHED_WORK + _USE_MONITOR, NO_DETACHED_WORK).replace(
+        NO_DETACHED_WORK, NO_DETACHED_WORK_UNATTENDED)
+
+
 def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None) -> str:
     """Bash's description, specialized to the session's tool surface.
 
@@ -91,9 +111,8 @@ def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None
         else ""
     )
     background_bullet = (
-        "- Never start background work with a trailing `&`, nohup or setsid; "
-        "it outlives the call untracked."
-        + (" Use Monitor so completion wakes the session.\n" if has("Monitor") else "\n")
+        NO_DETACHED_WORK
+        + (f"{_USE_MONITOR}\n" if has("Monitor") else "\n")
     )
     readers = " or ".join(name for name in ("Read", "Grep") if has(name))
     read_back = f"; {readers} that file" if readers else "; read that file"

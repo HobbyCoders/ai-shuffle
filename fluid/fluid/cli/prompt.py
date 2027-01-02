@@ -80,13 +80,16 @@ _FULL_TOOLSET = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
 # announced by name in the deferred-tool catalog and loadable with ToolSearch,
 # but their schemas stay out of every request until the run asks for one.
 # Delegation, messaging, memory, session and usage tools serve a person or a
-# long-lived session; a piped run starts with the core coding tools only. The
-# prompt leaves out prose about them the same way. Which of them a given run
+# long-lived session; a piped run starts with the core coding tools only.
+# Monitor, Plan, Note and AskUser were sent with every request of such a run
+# and used in few or none of 240 measured ones. The prompt leaves out prose
+# about all of these the same way. Which of them a given run
 # defers is unattended_deferrals' decision.
 UNATTENDED_DEFERRED_TOOLS = frozenset({
     "Task", "Swarm", "ListAgents", "SendMessage",
     "Remember", "Recall", "Forget", "Ledger", "GetUsage",
     "SessionSearch", "SessionView", *HOST_ONLY_TOOL_NAMES,
+    "Monitor", "Plan", "Note", "AskUser",
 })
 
 # Builtins only the native loop can serve. Each needs a host capability that
@@ -800,15 +803,21 @@ def _tools_section(p: PromptProfile) -> str | None:
             "tools keep their plain names; where both offer one, either works, "
             "and the prefixed one runs under this harness's permission rules."
         )
-    if "Monitor" in t and "Bash" in t and not p.attended:
+    if "Bash" in t and not p.attended:
         # Nobody needs the turn back early, and a parked build is a turn ended
         # on work whose result the next step needs. Monitor's description
         # says the same (mark_unattended), on either engine leg. Without Bash
         # there is no foreground to run in, so the Monitor advice below stays.
+        # The run's process ends with its answer and takes every monitored
+        # command with it, so a server the task asks for has to be detached.
         bullets.append(
             "- Run builds, downloads, installs and test suites as foreground "
-            "Bash with a generous timeout: the next step needs their result. "
-            "Monitor is for servers, watchers and jobs that outlast a Bash call."
+            "Bash with a generous timeout: the next step needs their result."
+        )
+        bullets.append(
+            "- Background tasks stop when this run ends. Start a server that "
+            "must stay up after it with Bash, as `nohup COMMAND > LOG 2>&1 "
+            "< /dev/null &`, and check that it answers."
         )
     elif "Monitor" in t:
         bullets.append(
