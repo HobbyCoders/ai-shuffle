@@ -870,8 +870,11 @@ Read the owner's commit and PR attribution policy. **Auth:** Required.
 Attribution defaults to **on**. When enabled, agent commits end with exactly
 `Co-Authored-By: AI Shuffle <noreply@hobbycoders.com>` and PR descriptions end with
 `🤖 Generated with [AI Shuffle](https://hobbycoders.com)`. Provider and model
-co-authors are never added. When disabled, neither a co-author trailer nor a
-generated-by line is added: the commit is the user's alone.
+co-authors are never added by AI Shuffle. When disabled, AI Shuffle instructs
+native agents not to add attribution trailers, generated-by lines or branding
+manually, and suppresses delegated Claude's default commit and PR attribution.
+The repository's configured Git author and committer, hooks and attribution
+workflow are left intact, including existing or automatically generated trailers.
 
 ### PUT /api/v1/settings/commit-attribution
 

@@ -12,6 +12,26 @@ from fluid.context.attribution import COMMIT_TRAILER, PR_LINE, cli_attribution, 
 from fluid.tools.registry import ToolRegistry
 
 
+def test_native_enabled_attribution_is_unchanged():
+    assert prompt_block(True) == (
+        "# Attribution\nWhen you write a git commit, end it with exactly "
+        f"`{COMMIT_TRAILER}`; end PR descriptions with `{PR_LINE}`; "
+        "never add provider or model co-authors."
+    )
+
+
+def test_native_disabled_attribution_respects_repository_managed_metadata():
+    text = prompt_block(False)
+    assert "Do not manually add" in text
+    assert "co-author trailers or generated-by lines" in text
+    assert "or insert AI Shuffle, provider, or model branding" in text
+    assert "configured Git author and committer" in text
+    assert "repository's attribution workflow and hooks" in text
+    assert "Leave existing and automatically generated trailers intact" in text
+    assert COMMIT_TRAILER not in text and PR_LINE not in text
+    assert cli_attribution(False) == {"commit": "", "pr": "", "sessionUrl": False}
+
+
 class CaptureLoop:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
@@ -34,11 +54,11 @@ def capture_engines(monkeypatch):
     monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: ["claude"])
 
 
-async def connect(tmp_path, delegated=False, session_id=None):
+async def connect(tmp_path, delegated=False, session_id=None, system_prompt="Agent instructions."):
     adapter = ha.HarnessAdapter()
     await adapter.connect(SessionOptions(
         model="sonnet" if delegated else "gpt-5",
-        cwd=str(tmp_path), system_prompt="Agent instructions.",
+        cwd=str(tmp_path), system_prompt=system_prompt,
         extra={"fluid_registry": ToolRegistry(), "app_session_id": session_id,
                **({} if delegated else {"fluid_provider": "openai_responses"})},
     ))
@@ -63,6 +83,20 @@ async def test_native_prompt_uses_owner_policy(tmp_path, capture_engines, enable
         )
         assert compiled is not None
         assert compiled.text.count(prompt_block(enabled)) == 1
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_disabled_native_policy_keeps_repository_attribution_instructions(tmp_path, capture_engines):
+    instructions = "Use the repository's Git identity. Its commit-msg hook adds the required co-author trailer."
+    commit_attribution.write(False)
+    adapter = await connect(tmp_path, system_prompt=instructions)
+    try:
+        text = adapter._engine.kwargs["system"]
+        assert instructions in text
+        assert text.count(prompt_block(False)) == 1
+        assert COMMIT_TRAILER not in text and PR_LINE not in text
     finally:
         await adapter.disconnect()
 
