@@ -4125,7 +4125,7 @@ class HarnessAdapter:
             # announce what the pass changed.
             await self._announce_continual(list(changes))
 
-        from app.core.fluid_memory import learner_billing, learner_daily_calls, learner_enabled
+        from app.core.fluid_memory import learner_billing, learner_daily_calls, learner_enabled, project_names
 
         bound = binding or options
         shape = (bound.extra.get("provider_type"), bound.extra.get("provider_auth_mode"))
@@ -4150,6 +4150,7 @@ class HarnessAdapter:
             billing=billing,
             own_session=self._resolve_app_session_id(),
             route=functools.partial(_learner_route, owner=owner),
+            projects=project_names if owner == "local" else None,
         )
         self._learner_synth = synthesizer
         return synthesizer, engine_bus

@@ -132,10 +132,15 @@ ALWAYS_CHARS = 3000
 # validate_triggers) is a third such field; a worker that predates it keeps
 # the keys on the entry untouched and merges them with the text's winner.
 # ``summary`` (an act-time rule's one-line imperative, see validate_summary)
-# is a fourth, merged and passed on the same way.
-METADATA_FIELDS = ("when", "always", "triggers", "summary")
-#: Those about a memory's words; ``always`` is about the memory itself.
-WORDING_FIELDS = tuple(f for f in METADATA_FIELDS if f != "always")
+# is a fourth, merged and passed on the same way. ``about`` (the one project a
+# memory saved for every project is about, see FactStore.place) is a fifth: it
+# decides who is told, and nothing else. The memory keeps its scope, so its
+# what it replaced and how its copies sync are as if it were not there, and a
+# worker that predates it goes on telling every chat. A named fact (one with a
+# key) has none: its name holds one value wherever its scope counts.
+METADATA_FIELDS = ("when", "always", "triggers", "summary", "about")
+#: Those about a memory's words; the others are about the memory itself.
+WORDING_FIELDS = tuple(f for f in METADATA_FIELDS if f not in ("always", "about"))
 # An act-time rule's index line: ``When <when>: <summary>``, one imperative
 # line of at most MAX_SUMMARY_CHARS. A fact saved without one is listed by a
 # line derived from its text at render time (:func:`derived_summary`).
@@ -146,6 +151,7 @@ TRIGGER_KINDS = ("command", "paths", "tools")
 MAX_TRIGGERS_PER_KIND = 8
 MAX_TRIGGER_CHARS = 120
 _NO_STAMP = (0.0, "")
+_PROJECT_KEY = re.compile(r"project:[A-Za-z0-9_.:-]{1,192}")
 MAX_INFERENCE_CALLS_PER_DAY = 48
 HISTORY_TTL = 30 * 86400
 MAX_HISTORY = 2
@@ -350,10 +356,30 @@ def metadata_stamp(entry: dict, field: str) -> tuple[float, str]:
     return _NO_STAMP
 
 
-def _set_metadata(entry: dict, field: str, value: object, store_id: str) -> None:
+def is_named(key) -> bool:
+    """Whether ``key`` names a fact's slot, as against a behaviour rule's key."""
+    return bool(key) and not _is_rule_key(key)
+
+
+def counts_in(entry: dict) -> str:
+    """Where ``entry`` counts, so whose chats are told it: its scope, or the
+    one project a memory for every project is ``about``."""
+    scope = entry.get("scope") or "global"
+    return entry.get("about") or scope if scope == "global" and not is_named(entry.get("key")) else scope
+
+
+def _stand_in(new: dict, old: dict, store_id: str) -> None:
+    """``new`` is about to replace ``old``: one placed in a project (``about``)
+    counts everywhere again if ``old`` was told to other chats too, or they
+    would be left with neither."""
+    if new.get("about") and counts_in(old) != counts_in(new):
+        _set_metadata(new, "about", "", store_id)
+
+
+def _set_metadata(entry: dict, field: str, value: object, store_id: str, *, at: float | None = None) -> None:
     """Write one metadata field locally with a stamp newer than its current
     one (a hybrid clock: wall time, or just past a skewed replica's stamp)."""
-    now = time.time()
+    now = time.time() if at is None else at
     prior = metadata_stamp(entry, field)[0]
     entry[field + "_at"] = [now if now > prior else math.nextafter(prior, math.inf), store_id]
     if field == "when":
@@ -872,7 +898,7 @@ def _version_kept(entry, now):
     Every rule version names its family, so undo brings the family back and a
     deletion fences each text for the family it was held under."""
     past = {"text": entry["text"], "at": now, "revision": entry.get("revision", 1)}
-    for field in ("when", "scope", "provenance", "saved_by"):
+    for field in ("when", "scope", "about", "provenance", "saved_by"):
         if entry.get(field):
             past[field] = entry[field]
     if _is_rule_key(entry.get("key")):
@@ -1529,7 +1555,8 @@ class FactStore:
 
         def places(e):
             family = [("family", named(global_id(e)))]
-            return family + ([("key", e.get("scope", "global"), e["key"], e.get("worker") or "")]
+            # Two copies of a rule told in different places are no dispute.
+            return family + ([("key", e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or "")]
                              if e.get("key") else [])
 
         def wording(e):
@@ -1662,7 +1689,7 @@ class FactStore:
 
     def save(self, text, memory_id=None, scope=None, provenance=None, *, protected=False,
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
-             per_worker=False, correction_project=None, replaces=None, receipt=None,
+             per_worker=False, correction_project=None, scope_default=False, replaces=None, receipt=None,
              when=None, always=None, require_when=False, automatic=False, triggers=None,
              summary=None, check=None, undo=None, _document=None):
         """Save one fact in a tier.
@@ -1683,6 +1710,9 @@ class FactStore:
         matched by key or text only against this worker's own copy, and
         replaces the shared copy older versions kept under the same key. A
         user-requested save of such a fact makes it shared again.
+
+        ``scope_default`` says nobody chose ``scope``: a memory about
+        ``correction_project`` stays about it.
 
         ``replaces`` names facts this save supersedes (see :meth:`_supersede`).
         A refused target refuses the whole save, so nothing half-applies.
@@ -1731,6 +1761,7 @@ class FactStore:
                 raise ValueError("replaces must list memory IDs from Recall")
         receipt = receipt if isinstance(receipt, dict) else {}
         receipt.update(replaced=[], skipped=[], similar=[])
+        place = scope  # as asked: below, a save without one takes the memory's
         fp = fingerprint(text)
         with file_transaction(self.lock) if _document is None else nullcontext():
             doc = self._prepare() if _document is None else _document
@@ -1800,7 +1831,20 @@ class FactStore:
                 scope = old.get("scope", "global")
             # Scope-sensitive canonical keys and tombstones must use the
             # resolved correction scope, not the new-fact global default.
-            key = key or (canonical_key(text) if scope in (None, "global") else None)
+
+            def about_after(e):
+                """The project ``e`` is about from now on. Saved for another
+                place it is not about that one alone; an undo brings back the
+                one it had."""
+                about = (e or {}).get("about") or ""
+                if undo:
+                    return undo.get("about") or about
+                if place not in (None, about) and not (scope_default and about == correction_project):
+                    return ""
+                return about
+
+            key = key or (canonical_key(text) if scope in (None, "global") and not about_after(old) else None)
+
             # Pair answers are separate decisions even when their prose is
             # identical. Tombstone text fences must not poison a different
             # pair; id/key fences still prevent restoring this one.
@@ -1906,6 +1950,16 @@ class FactStore:
                         "when": when if when is not None else written_when(old or {})}
                 if screen_findings(act_line(rule)) or screen_findings(act_line(rule, bare=True)):
                     raise ValueError("summary matches an injection pattern")
+            about = about_after(old)
+            # An agent repeating what was replaced since changes nothing about it.
+            stale = bool(old and past is None and old.get("superseded_by") and not protected and not undo
+                         and fingerprint(old["text"]) == fp)
+            if about and is_named(key) and past is None and not undo and (scope or "global") == "global":
+                raise ValueError(f"[{old['id']}] is about one project, and a key holds one value for every project; "
+                                 "save it without the key, or with scope=global if it holds everywhere")
+            replaced_place = bool(old) and not stale and about != (old.get("about") or "")
+            # What was learned carries an Undo, so there it is a version of its own.
+            relocated = replaced_place and automatic
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but
             # changes its key: that is a revision, not a repeat of the same save.
@@ -1914,15 +1968,16 @@ class FactStore:
             # its words could read as replacing a memory there.
             rekey = bool(old) and _is_rule_key(key) and (old.get("key") != key or bool(
                 addressed and scope and old.get("scope", "global") != scope))
-            if rekey:
+            slot = key or (old or {}).get("key")
+            if rekey or (replaced_place and _is_rule_key(slot)):
                 # Two rows on one rule key replicate as a conflict and drop out
                 # of prompts: a move onto a slot another rule holds is refused,
                 # whoever makes it (the learner, the owner, an undo).
                 target_scope = scope or old.get("scope", "global")
-                if any(e["id"] != old["id"] and e.get("key") == key
+                if any(e["id"] != old["id"] and e.get("key") == slot
                        and e.get("scope", "global") == target_scope and visible_on(e, local)
                        for e in doc["entries"]):
-                    raise ValueError(f"another rule already holds {key}; edit or delete that one instead")
+                    raise ValueError(f"another rule already holds {slot}; edit or delete that one instead")
             archived_old = bool(old) and any(e is old for e in doc["archived"])
             if replaces:
                 new_scope = scope or (old.get("scope", "global") if old else "global")
@@ -1933,10 +1988,20 @@ class FactStore:
                     worker=new_worker, self_id=old["id"] if old else None, receipt=receipt)
             else:
                 targets = []
+            if stale and (archived_old or is_superseded(old)) and not rekey:
+                # Before anything about it, or what it would replace, is written.
+                if expected_revision is not None and old.get("revision", 1) != expected_revision:
+                    raise ValueError("Memory changed since it was read; recall it before retrying")
+                if targets:
+                    raise ValueError(f"[{old['id']}] was itself replaced by "
+                                     f"[{old['superseded_by']}]; correct that fact instead")
+                return self._entry(old)
             if old and old.get("protected") and not protected:
                 if (durable and old["text"] == text
                         and not self._metadata_differs(old, when, always, triggers, summary)):
-                    if targets:
+                    if replaced_place:
+                        _set_metadata(old, "about", about, doc["store_id"])
+                    if targets or replaced_place:
                         self._supersede(doc, old, targets)
                         self._maintain(doc, keep=old["id"])
                         receipt["replaced"] = self._replaced(old, targets)
@@ -1986,7 +2051,7 @@ class FactStore:
             # worker-tagged fact, even when its text/metadata did not change.
             same_authority = not old or not protected or (
                 not old.get("worker") and (not provenance or old.get("provenance") == provenance))
-            if (old and past is None and not rekey and not archived_old and not resolves and old["text"] == text
+            if (old and past is None and not rekey and not relocated and not archived_old and not resolves and old["text"] == text
                     and not targets and self._metadata_differs(old, when, always, triggers, summary)
                     and same_authority and old.get("protected", False) == protected
                     and (protected or bool(old.get("durable")) == is_durable)):
@@ -1996,11 +2061,13 @@ class FactStore:
                 # the revision, clock, updated_at and history stay as they are.
                 self._edit_metadata(doc, old, when, always, protected=protected, triggers=triggers, summary=summary,
                                     expected_revision=expected_revision, exclude=())
+                if replaced_place:
+                    _set_metadata(old, "about", about, doc["store_id"])
                 self._maintain(doc, keep=old["id"])
                 if _document is None:
                     self._write(doc)
                 return self._entry(old)
-            if (old and past is None and not rekey and not resolves and old["text"] == text
+            if (old and past is None and not rekey and not relocated and not resolves and old["text"] == text
                     and same_authority and old.get("protected", False) == protected and bool(old.get("durable")) == is_durable):
                 if not (protected or durable):
                     if archived_old and not old.get("retired_at") and old.get("expires_at", now + 1) <= now:
@@ -2024,6 +2091,8 @@ class FactStore:
                     self._edit_metadata(doc, old, when, always, protected=protected, triggers=triggers, summary=summary,
                                         expected_revision=expected_revision,
                                         exclude={e["id"] for e in targets})
+                if replaced_place:
+                    _set_metadata(old, "about", about, doc["store_id"])
                 # Saving the same fact again is a use: renew a durable fact's
                 # lifetime and bring an archived one back. No new revision.
                 if durable:
@@ -2093,7 +2162,7 @@ class FactStore:
             # A past version that had no slot takes none from the one it replaces.
             key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
-            replaced = bool(old and (old["text"] != text or rekey))
+            replaced = bool(old and (old["text"] != text or rekey or relocated))
             if replaced:
                 history.append(_version_kept(old, now))
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
@@ -2113,6 +2182,9 @@ class FactStore:
                          **_rule_fences(entry, key, text, history, reserve),
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
+            settled = is_named(key) or entry["scope"] != "global"  # its key or scope says where it counts
+            if replaced_place or (entry.get("about") and settled):
+                _set_metadata(entry, "about", "" if settled else about, local, at=now)
             entry.pop("contested", None)  # fenced above
             entry.pop("learned", None)
             if automatic and not undo:
@@ -2253,7 +2325,9 @@ class FactStore:
                 continue
             for old in list(doc["entries"]):
                 if ((old.get("protected") and not new.get("protected"))
-                        or not replacement_evidence(old, new)):
+                        or not replacement_evidence(old, new)
+                        # One about a project speaks for no other chat.
+                        or (new.get("about") and counts_in(new) not in (new.get("scope", "global"), counts_in(old)))):
                     continue
                 old["superseded_by"] = global_id(new)
                 # Both are owner-saved and the successor explicitly replaces
@@ -2298,6 +2372,9 @@ class FactStore:
                     f"[{old['id']}] was saved at the user's request; replace it only when the "
                     "user asked for the change (user_requested=true). Nothing was saved")
             old_scope = old.get("scope", "global")
+            if old_scope != scope and counts_in(old) == scope:
+                raise ValueError(f"[{old['id']}] was saved for every project before it was sorted; correct it "
+                                 "with memory_id instead. Nothing was saved")
             if old_scope != scope and not (scope == "global" and old_scope.startswith("project:")):
                 raise ValueError(f"[{old['id']}] is scoped to {old_scope}; a fact scoped to "
                                  f"{scope} cannot replace it. Nothing was saved")
@@ -2324,6 +2401,7 @@ class FactStore:
             new.pop("superseded_by", None)  # the new save is current; no cycle
             new.pop("supersession_confirmed", None)
         for old in targets:
+            _stand_in(new, old, doc["store_id"])
             old.update(superseded_by=gid, supersession_confirmed=True)
             self._retire_entry(doc, old, "superseded")
 
@@ -2364,11 +2442,13 @@ class FactStore:
     def _merge_written_for(self, target, local, incoming, prefer, *, builds_on):
         """Settle two copies' metadata where one text won. A when-line, a
         summary or triggers move only to a text that builds on theirs; whether
-        the memory applies always is the owner's choice about the memory."""
+        the memory applies always is the owner's choice about the memory, and
+        the project it is about is the memory's too."""
         if builds_on:
             self._merge_metadata(target, local, incoming, prefer)
-        elif target.get("protected"):
-            self._merge_metadata(target, local, incoming, prefer, fields=("always",))
+        else:
+            self._merge_metadata(target, local, incoming, prefer,
+                                 fields=("always", "about") if target.get("protected") else ("about",))
 
     def _merge_past_metadata(self, entries, copies):
         """What was written for some words that are archived (their when-line,
@@ -2413,7 +2493,8 @@ class FactStore:
         replicas) keep ``prefer``'s value, the side whose clock dominates;
         with no such side the larger value wins, so every replica settles
         the same way. An owner's copy takes nothing from an agent's, not
-        even where it says nothing: it would pass it on as the owner's."""
+        even where it says nothing: it would pass it on as the owner's. But
+        ``about`` says nothing in his name: its newest stamp counts."""
         def rank(entry, field):
             stamp = metadata_stamp(entry, field)
             explicit = field == "when" and stamp != _NO_STAMP and entry.get("when_basis") is None
@@ -2422,7 +2503,7 @@ class FactStore:
         for field in fields or METADATA_FIELDS:
             a, b = rank(local, field), rank(incoming, field)
             owners = [e for e in (local, incoming) if e.get("protected")]
-            if target.get("protected") and len(owners) == 1:
+            if target.get("protected") and len(owners) == 1 and field != "about":
                 source = owners[0]
             elif a != b:
                 source = local if a > b else incoming
@@ -2460,7 +2541,8 @@ class FactStore:
             if (e is new or e["id"] in exclude or e.get("superseded_by")
                     or not visible_on(e, local)
                     or not (e.get("scope", "global") == scope
-                            or (scope == "global" and project and e.get("scope") == project))):
+                            or (scope == "global" and project and e.get("scope") == project))
+                    or counts_in(e) not in (counts_in(new), project)):
                 continue
             theirs = terms(e["text"])
             shared = len(mine & theirs)
@@ -2507,6 +2589,32 @@ class FactStore:
                 self._write(doc)
             return self._entry(old)
 
+    def place(self, memory_id, project, *, expected_revision):
+        """Have a live memory that counts in every project count in
+        ``project`` (its key) alone, or in every one again (``""``). Only who
+        is told changes: not its words, tier, revision, clock or scope (see
+        METADATA_FIELDS). False when it is not there, nothing changes, or it
+        is a rule the project has its own version of; putting it back beside
+        another that took its slot since is refused."""
+        if project and not _PROJECT_KEY.fullmatch(project):
+            raise ValueError("Invalid memory project")
+        with file_transaction(self.lock):
+            doc = self._prepare()
+            old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
+            if (old is None or old.get("scope", "global") != "global" or (old.get("about") or "") == project
+                    or (project and is_named(old.get("key")))):
+                return False
+            if old.get("revision", 1) != expected_revision:
+                raise ValueError("Memory changed since it was read; recall it before retrying")
+            if old.get("key") and any(e is not old and e.get("key") == old["key"]
+                                      and counts_in(e) == (project or "global") for e in doc["entries"]):
+                if project:
+                    return False
+                raise ValueError(f"another rule already holds {old['key']}; edit or delete that one instead")
+            _set_metadata(old, "about", project, doc["store_id"])
+            self._write(doc)
+            return True
+
     def propose_supersession(self, old_id, new_id, *, old_revision, new_revision,
                              protected_conflict=False, merged_rule=False):
         """Apply a learner/curator proposal only against its exact fact snapshot.
@@ -2546,6 +2654,7 @@ class FactStore:
             if (new.get("superseded_by")
                     or screen_findings(new["text"]) or not evidence):
                 return False
+            _stand_in(new, old, doc["store_id"])
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
             if old.get("protected"):
@@ -2941,6 +3050,10 @@ class FactStore:
                     # replica, so it can never pass as an explicit one.
                     for k in ("when", "when_at", "when_basis"):
                         entry.pop(k, None)
+                if entry.get("about") is not None and not (
+                        isinstance(entry["about"], str) and _PROJECT_KEY.fullmatch(entry["about"])):
+                    entry.pop("about")
+                    entry.pop("about_at", None)
                 for field in METADATA_FIELDS:
                     # An unusable stamp is the oldest one, not a refusal.
                     if field + "_at" in entry and metadata_stamp(entry, field) == _NO_STAMP:

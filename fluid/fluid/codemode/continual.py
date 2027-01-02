@@ -35,7 +35,7 @@ import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
-from fluid.codemode import reflection
+from fluid.codemode import reflection, sorting
 from fluid.codemode.behavior import is_rule_key
 from fluid.codemode.facts import MAX_INFERENCE_CALLS_PER_DAY
 from fluid.codemode.skills import (
@@ -819,7 +819,11 @@ class Synthesizer:
         billing: str | Callable[[], str | None] | None = None,
         own_session: str | None = None,
         route: Callable[[str], LearnerRoute | None] | None = None,
+        projects: Callable[[], dict[str, str]] | None = None,
     ) -> None:
+        # The host's projects, scope -> name (blocking; run in a thread), for
+        # the one-time sort (fluid.codemode.sorting). None: no sort.
+        self._projects = projects
         # The journal is shared by every chat of the store, so a pass can read
         # other chats' entries. With ``route``, an entry stamped with another
         # chat's session (not ``own_session``) is learned on that chat's own
@@ -1304,7 +1308,7 @@ class Synthesizer:
             self._log_pass("reflection", [], error=self.last_error, retry_after_s=retry,
                            counts_toward_yield=False, extra={"outcome": "error"})
             return []
-        changed = list(changed) + await self._merge_rules_safe()
+        changed = list(changed) + await self._merge_rules_safe() + await self._sort_safe()
         await self._notify(changed)
         return changed
 
@@ -1344,7 +1348,7 @@ class Synthesizer:
             except Exception as exc:  # consolidation is opportunistic, never fatal
                 self._consolidation_failed(f"{type(exc).__name__}: {exc}")
         if not (self.last_pass_failed or self.last_pass_skipped):
-            changed = list(changed) + await self._merge_rules_safe()
+            changed = list(changed) + await self._merge_rules_safe() + await self._sort_safe()
         await self._notify(changed)
         return changed
 
@@ -2012,6 +2016,32 @@ class Synthesizer:
                            retry_after_s=CONSOLIDATE_RETRY_SECONDS)
         return []
 
+    async def _sort_safe(self) -> list[str]:
+        """The one-time sort (fluid.codemode.sorting), never fatal to the pass
+        it follows. A call that failed is claimed already and waits."""
+        if self._projects is None or not self.enabled(refresh=True):
+            return []
+        run = sorting.SortRun()
+        error: str | None = None
+        try:
+            projects = await asyncio.to_thread(self._projects)
+            with journal_lock(self._store.root / SYNTHESIS_LOCK) as held:
+                if held:
+                    await asyncio.wait_for(sorting.sort_memories(self, projects, run), timeout=self._pass_timeout)
+        except InferenceBudgetExhausted:
+            self._latch_spent_day()
+        except asyncio.CancelledError:
+            error = "CancelledError: stopped before every memory was read"
+            raise
+        except Exception as exc:  # noqa: BLE001 — opportunistic, like the merge
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            # What landed is on the record also when a later call did not.
+            if run.moved or run.called or error:
+                self._log_pass(sorting.SORT_KIND, run.moved, error=error, usage=run.usage or None, ran=run.called,
+                               counts_toward_yield=False, retry_after_s=sorting.RETRY_SECONDS if error else None)
+        return run.moved
+
     async def merge_duplicate_rules(self) -> list[str]:
         """Fold the near-duplicate learned rules a store already holds
         through the same merge the learner's ``replaces`` uses: each
@@ -2156,7 +2186,9 @@ class Synthesizer:
 
         groups: dict[tuple[str, str], list[Any]] = {}
         for m in self._store.memories():
-            if is_rule_key(m.key) and not m.protected:
+            # One the sort placed in a project keeps to itself: folded into it,
+            # a rule for every project would count in that one alone.
+            if is_rule_key(m.key) and not m.protected and not m.about:
                 groups.setdefault((behavior.rule_family(m.key) or "", m.scope), []).append(m)
         return {k: sorted(v, key=lambda m: m.id) for k, v in sorted(groups.items()) if len(v) >= 2}
 
@@ -2244,7 +2276,7 @@ class Synthesizer:
         # could supersede it, and read from a rotating offset so a store too
         # large for one pass is reviewed in full over successive passes
         # instead of only its newest entries every time.
-        everything.sort(key=lambda m: (m.scope, (m.key or "~").split(".")[0].casefold(),
+        everything.sort(key=lambda m: (m.counts_in, (m.key or "~").split(".")[0].casefold(),
                                        (m.key or "").casefold(), m.text.casefold(), m.id))
         start = self._store.consolidation_offset() % len(everything) if everything else 0
         ordered = everything[start:] + everything[:start]
@@ -2256,7 +2288,7 @@ class Synthesizer:
             label = "read-only" if m.protected else ("agent-saved" if m.durable else "learned")
             line = (
                 f"[{m.id}] recalls={m.uses} age={age_days:.0f}d "
-                f"scope={m.scope} {label}: {m.text}"
+                f"scope={m.counts_in} {label}: {m.text}"
             )
             if len(line) + 1 > budget:
                 break  # a contiguous window keeps topic groups together
@@ -2412,7 +2444,7 @@ class Synthesizer:
         project = self._project
         memories = [
             m for m in self._store.memories()
-            if (m.scope == "global" or (project is not None and m.scope == project))
+            if (m.counts_in == "global" or (project is not None and m.counts_in == project))
             and not is_rule_key(m.key) and not _historical_answer(m)
         ]
         if not memories:
@@ -2423,7 +2455,7 @@ class Synthesizer:
         omitted = 0
         for m in memories:
             flag = " explicit" if m.protected else (" agent-saved" if m.durable else "")
-            line = f"[{m.id}] recalls={m.uses} scope={m.scope}{flag}: {m.text}"
+            line = f"[{m.id}] recalls={m.uses} scope={m.counts_in}{flag}: {m.text}"
             if len(line) + 1 > budget:
                 omitted += 1
                 continue
@@ -2574,7 +2606,7 @@ class Synthesizer:
         project = self._project
         rules = [m for m in self._store.memories()
                  if is_rule_key(m.key)
-                 and (m.scope == "global" or (project is not None and m.scope == project))]
+                 and (m.counts_in == "global" or (project is not None and m.counts_in == project))]
         rules.sort(key=lambda m: -(m.updated_at or m.created_at or 0.0))
         self._rule_revisions = {}
         if not rules:
@@ -2585,7 +2617,7 @@ class Synthesizer:
         budget = RULES_PROMPT_CHARS
         for m in rules:
             flag = " user-kept" if m.protected else ""
-            where = "global" if m.scope == "global" else "project"
+            where = "global" if m.counts_in == "global" else "project"
             line = f"[{m.id}] applies_to={rule_family(m.key)} scope={where}{flag}: {m.text}"
             if len(line) + 1 > budget:
                 break
@@ -2785,8 +2817,17 @@ class Synthesizer:
                 old = next((prior for prior in map(listed.get, replaced)
                             if prior is not None and not prior.protected
                             and behavior.rule_family(prior.key) == applies_to
-                            and (scope in (None, "global") or prior.scope == scope)), None)
+                            and (scope in (None, "global") or prior.counts_in == scope)), None)
                 rule_id = old.id if old is not None else None
+            # An Undo of the sort, here or synced, moves a rule without a new
+            # revision: an answer read before it is about another place.
+            # (One matched by its words, below, is read as it stands now.)
+            now_in = {m.id: m.counts_in for m in self._store.memories()}
+            moved = [rid for rid in dict.fromkeys((rule_id, *replaced)) if rid in listed
+                     and now_in.get(rid, listed[rid].counts_in) != listed[rid].counts_in]
+            if moved:
+                errors.append(f"{label}: {' '.join(moved)} moved to another scope since it was read")
+                continue
             if old is None:
                 scope = scope or self._lesson_scope(attrs, entries)
                 twin = self._same_live_rule(body, applies_to, scope)
@@ -2796,17 +2837,22 @@ class Synthesizer:
                 if twin is not None:
                     # The same rule is re-learned as it stands, never a copy.
                     old, rule_id, body = twin, twin.id, twin.text
-                    scope = "global" if twin.scope == "global" else scope
+                    scope = "global" if twin.counts_in == "global" else scope
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
-            keeper_scope = scope or (old.scope if old is not None else None) or "global"
+            keeper_scope = scope or (old.counts_in if old is not None else None) or "global"
+            # A rule the sort placed in a project is stored for every one, and
+            # only rules stored alike can be folded (propose_supersession).
+            # Naming the place where it counts already does not move it.
+            stays = old is not None and old.counts_in == keeper_scope
+            stored = old.scope if stays else keeper_scope
             # Every listed operand's scope is checked first, the owner's own
             # and other models' rules too: whatever the merge then skips, a
             # keeper that says another scope's rule must not be saved here.
             other_scope = [other for other in replaced if other != rule_id
                            and listed.get(other) is not None
-                           and (listed[other].scope or "global") != keeper_scope]
-            if (old is not None and (old.scope or "global") != keeper_scope
+                           and (listed[other].counts_in, listed[other].scope) != (keeper_scope, stored)]
+            if (old is not None and old.counts_in != keeper_scope
                     and any(other != rule_id and listed.get(other) is not None
                             for other in replaced)):
                 # Moving a rule to another scope while folding rules into it
@@ -2845,7 +2891,7 @@ class Synthesizer:
                 # newer save or sync during inference wins over this proposal.
                 saved = self._store.save_memory(
                     body, memory_id=rule_id if old is not None else None,
-                    scope=scope, provenance="user",
+                    scope=None if stays else scope, provenance="user",
                     durable=True, key=key, source_session=session,
                     when="When working with the owner (learned behaviour rule)",
                     expected_revision=old.revision if old is not None else None,
@@ -2899,9 +2945,9 @@ class Synthesizer:
 
         same = [m for m in self._store.memories()
                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                and (m.scope in ("global", scope) or (m.scope == self._project and not m.protected))
+                and (m.counts_in in ("global", scope) or (m.counts_in == self._project and not m.protected))
                 and behavior.same_rule(m.text, body)]
-        return max(same, key=lambda m: (m.scope in ("global", scope), bool(m.protected),
+        return max(same, key=lambda m: (m.counts_in in ("global", scope), bool(m.protected),
                                         *_rule_age(m))) if same else None
 
     def _fold_rules(self, keeper: Any, folds: list[Any], errors: list[str]) -> list[str]:

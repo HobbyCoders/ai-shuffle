@@ -526,3 +526,46 @@ def test_the_same_words_learned_apart_offer_the_same_on_both_workers(world, tmp_
         (entry,) = side._facts.snapshot(read_only=True)["entries"]
         assert entry["text"] == "The cache lives in var." and facts.learned_change(entry) is None
     assert active(client)[0]["new"] is False
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_memory_sorted_to_its_project_is_new_and_goes_back_as_it_was(world, asked):
+    client, store = world
+    saved = store.save_memory("The website deploys with make release.", when="When deploying", source_session="chat",
+                              protected=asked, durable=not asked)
+    was = rule(client, saved.id)
+    assert store.place_memory(saved.id, "project:pv2-web", expected_revision=saved.revision)
+    moved = rule(client, saved.id)
+    assert moved["new"] and moved["scope_label"] == "Website" and moved["tier"] == was["tier"]
+    assert moved["moved_from"] == "All projects" and moved["previous_text"] is None
+    assert undo(client, moved).status_code == 200
+    back = rule(client, saved.id)
+    assert {k: back[k] for k in ("text", "when", "tier", "scope", "new")} == {
+        k: was[k] for k in ("text", "when", "tier", "scope", "new")}
+    assert undo(client, back).status_code == 409
+
+
+def test_an_edit_keeps_a_sorted_memory_in_its_project_and_ends_undo(world):
+    client, store = world
+    saved = store.save_memory("The website deploys with make release.", when="When deploying", protected=True,
+                              source_session="chat")
+    store.place_memory(saved.id, "project:pv2-web", expected_revision=saved.revision)
+    edited = client.put(f"{MEMORIES}/{saved.id}", json={
+        "text": "The website deploys with make ship.", "when": "When deploying", **version(rule(client, saved.id))})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["scope_label"] == "Website" and edited.json()["new"] is False
+
+
+@pytest.mark.parametrize("text", ["When reporting: lead with the result.", "When reporting: lead with the blocker."])
+def test_undoing_a_widened_rule_takes_it_back_to_the_project_it_was_sorted_to(world, text):
+    client, store = world
+    first = "When reporting: lead with the result."
+    entry = store.save_memory(first, provenance="user", durable=True, key=behavior.rule_key("all", first))
+    store.place_memory(entry.id, "project:pv2-web", expected_revision=entry.revision)
+    store.save_memory(text, memory_id=entry.id, expected_revision=entry.revision, scope="global", provenance="user",
+                      durable=True, automatic=True, key=entry.key)
+    item = rule(client, entry.id)
+    assert item["new"] and item["scope_label"] == "All projects" and item["previous_text"] == f"Website: {first}"
+    assert undo(client, item).status_code == 200
+    back = rule(client, entry.id)
+    assert (back["text"], back["scope_label"], back["new"]) == (first, "Website", False)

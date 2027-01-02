@@ -111,7 +111,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             store.save_memory, input.get("text"), memory_id=input.get("memory_id"),
             scope=scope, provenance="session", key=input.get("key"),
             expected_revision=input.get("expected_revision"),
-            correction_project=ctx.extra.get("memory_project"),
+            correction_project=ctx.extra.get("memory_project"), scope_default="scope" not in input,
             source_session=ctx.session_id, restore=input.get("restore") is True,
             replaces=replaces, receipt=receipt, when=input.get("when"), always=always,
             require_when=True, triggers=triggers, summary=input.get("summary"), check=check, **tier,
@@ -133,7 +133,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     if saved.always:
         kind += "; always applies"
     text = (
-        f"Saved [{saved.id}] revision {saved.revision} ({saved.scope}; {kind}). "
+        f"Saved [{saved.id}] revision {saved.revision} ({saved.counts_in}; {kind}). "
         "Committed locally and available to new sessions now. Worker replication "
         "is asynchronous; this receipt does not confirm another worker received it."
     )

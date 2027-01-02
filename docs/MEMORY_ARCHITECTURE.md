@@ -357,6 +357,32 @@ rules (valid 90 days from its last use, least used archived past 160). A new
 learned rule past the 24-rule limit archives the learned rule changed longest
 ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
 
+**The one-time sort.** Most memories saved before this counted everywhere, also
+those about one project. After a learner pass `sorting.sort_memories` reads the
+global ones once per store, on the closing chat's model, with the names of the
+installation's projects, and `FactStore.place` has the ones about a single
+project count there. It goes by what a memory says, not by the chat it came
+from. Doubt, two projects of one name, a memory written on the Memory page and
+one that counted in a project before all stay as they are. Each worker sorts
+only the memories made on it. Progress is `meta.json["memory_sort"]`; a failed
+or stopped call waits six hours, and what landed before it is in the learning
+activity.
+
+Only who is told changes. The project is noted beside the memory (`about`, a
+`METADATA_FIELDS` field with a stamp of its own), and its scope stays `global`:
+its slot, what it replaced and how its text syncs are as if it had not moved,
+and an older worker, which does not know the field, goes on telling every chat.
+Whatever picks memories for a chat asks `facts.counts_in`, never the scope.
+Settings > Memory shows it as New with Undo, which clears the note; the newest
+stamp wins on every worker, whoever wrote the words it is beside. Saving the
+memory for another place, or having it replace one that is told elsewhere,
+clears it too; an update from its own project that names no place does not.
+Widening what was learned keeps the place in its history, and Undo brings that
+back. A fact with a key is never sorted, and a sorted one takes no key unless
+the save says it holds everywhere: a name holds one value for every project. Nor
+is a rule sorted into a project that has its own version of it. A correction for
+the project alone is stored as that project's, like any other.
+
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word
 for word. They are not facts: they live in the store's `grants` field

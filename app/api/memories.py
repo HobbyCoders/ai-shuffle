@@ -123,7 +123,7 @@ def _require_metadata_version(entry, expected):
 def _project_names(entries):
     # Undo may bring a rule back to the project it was learned in.
     scopes = {scope for entry in entries for scope in
-              (entry.get("scope"), (entry.get("history") or [{}])[-1].get("scope"))}
+              (facts.counts_in(entry), facts.counts_in((entry.get("history") or [{}])[-1]))}
     ids = {scope[8:] for scope in scopes if scope and scope.startswith("project:")}
     # A chat's memories are keyed by its project_v2 id, older ones by its first.
     # A rename changes only this worker's own project, so its name comes first.
@@ -153,14 +153,22 @@ def _news(entry):
     return change if change and time.time() - change["at"] < NEW_FOR_SECONDS else None
 
 
+def _moved(entry):
+    """Whether the sort had ``entry`` count in the project it is about in the
+    last days (fluid.codemode.sorting), and it was not written since."""
+    at = facts.metadata_stamp(entry, "about")[0]
+    return (facts.counts_in(entry) != entry.get("scope", "global") and time.time() - at < NEW_FOR_SECONDS
+            and at > (entry.get("updated_at") or 0))
+
+
 def _previous_text(entry, past, project_names):
     """What Undo brings back, None when it deletes: where it counted and a
     rule's earlier models are named when they changed."""
     if not past:
         return None
     text = past["text"]
-    if past.get("scope") not in (None, entry.get("scope", "global")):
-        text = f"{_scope_label(past['scope'], project_names)}: {text}"
+    if past.get("scope") and facts.counts_in(past) != facts.counts_in(entry):
+        text = f"{_scope_label(facts.counts_in(past), project_names)}: {text}"
     was = behavior.rule_family(past.get("key")) if _is_rule(entry) else None
     if was and was != behavior.rule_family(entry["key"]):
         text = f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"
@@ -175,10 +183,11 @@ def _rule_fields(entry):
 
 
 def _item(entry, status, project_names):
-    scope = entry.get("scope", "global")
+    scope = facts.counts_in(entry)
     protected = bool(entry.get("protected"))
     rule = _rule_fields(entry)
     news = _news(entry) if status == "active" else None
+    moved = status == "active" and _moved(entry)
     return {
         "id": entry["id"],
         "revision": entry.get("revision", 1),
@@ -191,8 +200,9 @@ def _item(entry, status, project_names):
         "rule": rule,
         # A lasting permission in the owner's own words: listed and deleted, never edited.
         "permission": standing.is_key(entry["id"]),
-        "new": bool(news),
-        "previous_text": _previous_text(entry, news["before"], project_names) if news else None,
+        "new": bool(news) or moved,
+        "previous_text": None if moved or not news else _previous_text(entry, news["before"], project_names),
+        "moved_from": _scope_label("global", project_names) if moved else None,
         "source": entry.get("provenance", "session"),
         "scope": scope,
         "scope_label": _scope_label(scope, project_names),
@@ -340,6 +350,10 @@ def _undo(memory_id, body):
     with file_transaction(store._facts.lock):
         old = _find(store, memory_id)
         _require_metadata_version(old, body.expected_metadata_version)
+        if _moved(old):
+            # Only who is told it changed: the rest stays as it is.
+            store.place_memory(memory_id, "", expected_revision=body.expected_revision)
+            return {"restored": _saved(store, memory_id)}
         news = _news(old)
         if news is None:
             raise HTTPException(409, "Undo is only for what was learned in the last three days. Edit or delete it instead.")

@@ -45,6 +45,7 @@ export interface LearnerPass {
 	memories: number;
 	/** Near-duplicates archived into this pass's rules. */
 	merged?: number;
+	moved?: number;
 	/** Their text (null when the archive no longer holds it). */
 	merged_rules?: { id: string; text: string | null }[];
 	input_tokens: number | null;
@@ -122,9 +123,15 @@ export function passSummary(p: LearnerPass): string {
 	const reflection = p.kind === 'reflection';
 	if (p.outcome === 'budget') return 'Stopped: daily call limit reached';
 	if (p.outcome === 'skipped') return reflection ? `Reflection ${skipText(p.reason).toLowerCase()}` : 'Skipped, no model call';
-	if (p.outcome === 'error') return `Failed${p.error_kind ? ` (${p.error_kind})` : ''}`;
+	const moved = p.moved ?? 0;
+	const movedText = `${moved} ${moved === 1 ? 'memory' : 'memories'} moved to the project ${moved === 1 ? "it's" : "they're"} about`;
+	if (p.outcome === 'error') {
+		const failed = `Failed${p.error_kind ? ` (${p.error_kind})` : ''}`;
+		return moved ? `${failed} · ${movedText}` : failed;
+	}
 	const merged = p.merged ?? 0;
 	const mergedText = `${merged} ${merged === 1 ? 'duplicate' : 'duplicates'} merged`;
+	if (p.kind === 'memory-sort') return moved ? movedText : 'Checked where memories apply · none moved';
 	if (p.kind === 'rule-merge') {
 		if (!merged) return 'Checked for duplicates · none found';
 		const into = p.rules.length;

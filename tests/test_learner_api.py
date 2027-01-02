@@ -128,6 +128,16 @@ def test_activity_shows_what_the_rule_merge_archived(world):
     assert row["merged_rules"] == [{"id": copy.id, "text": copy.text}]
 
 
+def test_activity_counts_what_the_one_time_sort_moved(world):
+    client, store = world
+    synth = Synthesizer(object(), "gpt-test", store, session_model="gpt-test")
+    synth._log_pass("memory-sort", ["moved-memory:m1", "moved-memory:m2"], usage={"input_tokens": 9}, ran=True,
+                    counts_toward_yield=False)
+    row = client.get(BASE).json()["activity"][0]
+    assert row["kind"] == "memory-sort" and row["moved"] == 2 and row["outcome"] == "ok"
+    assert row["memories"] == 0 and row["rules"] == []
+
+
 @pytest.mark.memory_reflection
 def test_setup_and_activity_report_the_last_reflection_ran_or_skipped(world):
     """Memory v3: Settings > Learning says whether the newest reflection ran

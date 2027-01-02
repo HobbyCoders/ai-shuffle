@@ -779,7 +779,7 @@ def _already_saved(store: Any, row: dict) -> Any:
     same = _wording(row["text"])
     scope = row.get("scope") or "global"
     for memory in store.memories():
-        if (memory.scope or "global") == scope and _wording(memory.text) == same:
+        if memory.counts_in == scope and _wording(memory.text) == same:
             return memory
     return None
 

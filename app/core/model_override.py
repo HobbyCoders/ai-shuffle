@@ -791,7 +791,7 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
         from app.core.fluid_memory import owner_root, store_for_owner
         from app.core.owner_words import owner_chat
         from app.db import database
-        from fluid.codemode.facts import is_superseded, usefulness, visible_on
+        from fluid.codemode.facts import counts_in, is_superseded, usefulness, visible_on
         from fluid.codemode import standing
         from fluid.context.screening import screen_findings
 
@@ -818,7 +818,7 @@ def owner_memories(session_id: str, cwd: Optional[str] = None) -> List[Any]:
                 and not is_superseded(entry)
                 and not entry.get("retired_at")
                 and visible_on(entry, local)
-                and entry.get("scope", "global") in scopes
+                and counts_in(entry) in scopes
                 and isinstance(entry.get("text"), str) and entry["text"].strip()
                 and not screen_findings(entry["text"])]
         live.sort(key=lambda entry: (-usefulness(entry), str(entry.get("id"))))

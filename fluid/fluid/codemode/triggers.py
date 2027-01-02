@@ -44,6 +44,7 @@ from typing import Any, NamedTuple
 from fluid.codemode.behavior import is_rule_key
 from fluid.codemode.facts import (
     always_applies,
+    counts_in,
     derived_when,
     is_superseded,
     written_when,
@@ -489,7 +490,7 @@ def possible_conflicts(entries: Iterable[Mapping[str, Any]], about: str | None =
     global rules only)."""
     rules = []
     for entry in entries:
-        scope = str(entry.get("scope") or "global")
+        scope = counts_in(entry)
         if project is not None and scope not in ("global", project):
             continue
         when = written_when(dict(entry))

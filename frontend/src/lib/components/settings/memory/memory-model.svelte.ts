@@ -57,6 +57,8 @@ export interface MemoryItem {
 	new?: boolean;
 	/** What undoing brings back; null when undoing deletes it. */
 	previous_text?: string | null;
+	/** Where it counted before, when that is all that changed. */
+	moved_from?: string | null;
 	this_worker_only: boolean;
 	created_at: number | null;
 	updated_at: number | null;

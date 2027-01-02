@@ -832,6 +832,14 @@ class MemoryEntry:
     # An act-time rule's written index line (fluid.codemode.facts
     # .validate_summary), or None; summary_line derives one at render.
     summary: str | None = None
+    # The one project a memory with ``scope`` global is about, or None.
+    about: str | None = None
+
+    @property
+    def counts_in(self) -> str:
+        """Where it counts, so whose chats are told it (facts.counts_in)."""
+        from fluid.codemode.facts import counts_in
+        return counts_in(vars(self))
 
 
 def checkout_identity(checkout: str | None) -> str | None:
@@ -1896,7 +1904,7 @@ class SkillStore:
         scored = []
         for archived, entries in ((False, self.memories()), (True, self.archived_memories())):
             for entry in entries:
-                if project is not None and entry.scope not in ("global", project):
+                if project is not None and entry.counts_in not in ("global", project):
                     continue
                 score = score_text(f"{entry.text} {entry.key or ''} {entry.when or ''}")
                 if score:
@@ -1917,7 +1925,7 @@ class SkillStore:
         found: dict[str, tuple[MemoryEntry, bool]] = {}
         for archived, entries in ((False, self.memories()), (True, self.archived_memories())):
             for entry in entries:
-                if project is not None and entry.scope not in ("global", project):
+                if project is not None and entry.counts_in not in ("global", project):
                     continue
                 found.setdefault(entry.id, (entry, archived))
                 if entry.origin:
@@ -1970,6 +1978,10 @@ class SkillStore:
         sync left disputed (see :meth:`FactStore.retire`)."""
         return self._facts.retire(memory_id, reason=reason, expected_revision=expected_revision,
                                   automatic=automatic)
+
+    def place_memory(self, memory_id: str, project: str, *, expected_revision: int) -> bool:
+        """Have one memory count in the project it is about (:meth:`FactStore.place`)."""
+        return self._facts.place(memory_id, project, expected_revision=expected_revision)
 
     def propose_memory_supersession(self, old_id: str, new_id: str, *, old_revision: int, new_revision: int,
                                     protected_conflict: bool = False, merged_rule: bool = False) -> bool:
@@ -2204,7 +2216,7 @@ class SkillStore:
         """
         entries = list(self.memories() if entries is None else entries)
         in_archive = sum(1 for e in archived or ()
-                         if project is None or e.scope in ("global", project))
+                         if project is None or e.counts_in in ("global", project))
         from fluid.context.screening import screen_findings
 
         from fluid.codemode.facts import (
@@ -2242,7 +2254,7 @@ class SkillStore:
         # The index order: facts the task names, then this project's, then
         # the most useful (recent activity plus recalls), not merely newest.
         entries.sort(key=lambda e: (not task_match(e), off_domain(e),
-                                    not (project is not None and e.scope == project),
+                                    not (project is not None and e.counts_in == project),
                                     -usefulness(vars(e)), e.id))
         pinned: list[tuple[MemoryEntry, str]] = []   # withheld and unconfirmed-replacement lines
         always: list[tuple[MemoryEntry, str]] = []
@@ -2264,7 +2276,7 @@ class SkillStore:
         act_slots: list[tuple[int, str, str]] = []  # (index position, label, hint)
         from fluid.codemode.facts import is_superseded
         for entry in entries:
-            if project is not None and entry.scope not in ("global", project):
+            if project is not None and entry.counts_in not in ("global", project):
                 out_of_scope += 1
                 continue
             if is_superseded(vars(entry)):
@@ -2670,6 +2682,18 @@ class SkillStore:
     def set_rule_merge(self, record: dict) -> None:
         meta = self._load_meta()
         meta["rule_merge"] = dict(record)
+        self._save_meta(meta)
+
+    # ``meta.json["memory_sort"]``: ``version`` once done, ``read`` (the IDs
+    # sorted so far) and ``retry_at`` (see fluid.codemode.sorting).
+
+    def memory_sort(self) -> dict:
+        record = self._load_meta().get("memory_sort")
+        return dict(record) if isinstance(record, dict) else {}
+
+    def set_memory_sort(self, record: dict) -> None:
+        meta = self._load_meta()
+        meta["memory_sort"] = dict(record)
         self._save_meta(meta)
 
     # ─── learner yield (see Synthesizer._track_yield) ─────────────────────
