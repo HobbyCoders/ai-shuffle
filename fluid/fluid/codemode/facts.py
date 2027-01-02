@@ -434,20 +434,27 @@ def _slot(e: dict) -> tuple:
 
 def _keep_names(before: dict, doc: dict, saved: str, named: set, automatic: bool) -> None:
     """Refuse the save of the memory ``saved``, done in ``doc`` but not
-    written, for what it did to the keys. None of the owner's words lose theirs
-    (settlement archives what does) unless the save named that memory by ID
-    (``named``). And a key whose value was replaced is free only for the
-    owner's words: the learner has none to put there, nor has an agent where
-    the owner's words did the replacing."""
+    written, for what it did to the keys, its own or those of a memory it
+    brought back. None of the owner's words lose theirs (settlement archives
+    what does) unless the save named that memory by ID (``named``). And a key
+    whose value was replaced is free only for a save of the owner's: the
+    learner has nothing to put there, nor has an agent where the owner's words
+    did the replacing."""
     now = time.time()
     was = [e for e in _contending(before, now) if e.get("key")]
     stand = {e["id"]: e for e in _contending(doc, now) if e.get("key")}
     rows = {e["id"]: e for e in doc["entries"] + doc["archived"]}
+    after = {global_id(e): e for e in rows.values()}
     entry = rows.get(saved) or {}
     slot = _slot(entry) if entry.get("key") else None
+
+    def replaced_elsewhere(e):
+        """Words that say they replace a value held elsewhere link it, as ever."""
+        by = after.get(rows.get(e["id"], e).get("superseded_by"))
+        return by is not None and not (by.get("key") and _slot(by) == _slot(e))
+
     lost = next((e for e in was if e.get("protected") and e["id"] not in {saved, *named, *stand}
-                 # Words that say they replace it elsewhere link it, as ever.
-                 and (_slot(e) == slot or not rows.get(e["id"], e).get("superseded_by"))), None)
+                 and not replaced_elsewhere(e)), None)
     if lost is None and slot and saved not in stand:
         lost = next((e for e in stand.values() if _slot(e) == slot), None)
     if lost is not None:
@@ -457,13 +464,14 @@ def _keep_names(before: dict, doc: dict, saved: str, named: set, automatic: bool
             raise ValueError(f"{ref}; this save would bring {older} back in its place. Forget {older} first")
         raise ValueError(f"{ref}; pass memory_id={lost['id']} expected_revision={lost.get('revision', 1)} "
                          "to update it, folding in what still holds")
-    if slot is None or entry.get("protected") or any(_slot(e) == slot for e in was):
+    if entry.get("protected"):
         return
-    rows = before["entries"] + before["archived"]
-    by_id = {global_id(e): e for e in rows}
-    for e in rows:
+    gained = {_slot(e) for e in stand.values()} - {_slot(e) for e in was}
+    known = before["entries"] + before["archived"]
+    by_id = {global_id(e): e for e in known}
+    for e in known:
         node, seen = e, set()
-        if not e.get("superseded_by") or not e.get("key") or _slot(e) != slot:
+        if not e.get("superseded_by") or not e.get("key") or _slot(e) not in gained:
             continue
         while node is not None and id(node) not in seen:
             seen.add(id(node))
@@ -1824,6 +1832,11 @@ class FactStore:
 
             def commit(saved):
                 if _document is None:
+                    # A value one pass brings back may take a key in the next,
+                    # which would otherwise be the next opening of the store.
+                    for _ in range(8):
+                        if not self._maintain(doc, keep=saved):
+                            break
                     # Putting an earlier version back is a choice of its own (see ``past``).
                     if past is None and not undo:
                         _keep_names(before, doc, saved, {e["id"] for e in targets}, automatic)

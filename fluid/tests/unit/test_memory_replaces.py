@@ -537,19 +537,58 @@ async def test_an_agent_brings_no_old_value_back_under_a_new_name(tmp_path):
     assert out.is_error and "an older version of" in out.text
 
 
-async def test_no_save_brings_an_older_value_back_in_place_of_the_owners(tmp_path):
+@pytest.mark.parametrize("theirs, older, newer", [
+    ("The deploy target is gamma.", "The deploy target is alpha.", "Deploys go to beta now."),
+    ("Use Opus for code reviews.", "Use Sonnet for code reviews, replacing Opus.", "Use Haiku for code reviews."),
+])
+async def test_no_save_brings_an_older_value_back_in_place_of_the_owners(tmp_path, theirs, older, newer):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    await named(a, "The deploy target is gamma.", True, key="deploy.target")
-    await named(b, "The deploy target is alpha.", True, key="deploy.target")
-    await named(b, "Deploys go to beta now.", True, replaces=["m1"])
+    await named(a, theirs, True, key="deploy.target")
+    await named(b, older, True, key="deploy.target")
+    await named(b, newer, True, replaces=["m1"])
     sync(a, b)
     before = b._facts.snapshot()
+    move = {"memory_id": "m2", "expected_revision": 1, "scope": "project:one", "protected": True}
     with pytest.raises(ValueError, match=r"deploy.target exists as .* would bring \[m1\] back .* Forget \[m1\] first"):
-        b.save_memory("Here deploys go to beta.", memory_id="m2", expected_revision=1, scope="project:one", protected=True)
+        b.save_memory("Here it is as before.", **move)
     assert b._facts.snapshot() == before
     assert b.delete_memory("m1", explicit=True)
-    b.save_memory("Here deploys go to beta.", memory_id="m2", expected_revision=1, scope="project:one", protected=True)
-    assert "The deploy target is gamma." in {m.text for m in b.memories()}
+    b.save_memory("Here it is as before.", **move)
+    assert theirs in {m.text for m in b.memories()}
+
+
+async def test_a_chain_of_older_values_is_followed_to_its_end(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    theirs = "Use Sonnet for code reviews, replacing Opus."
+    await named(a, theirs, True, key="review.model")
+    await named(b, "Use Haiku for code reviews, replacing Sonnet.", True, key="review.model")
+    await named(b, "Use Sonnet for code reviews, replacing Opus. Now.", True, replaces=["m1"])
+    await named(b, "Use Opus for code reviews. Then.", True, key="review.model")
+    await named(b, "Use Haiku for code reviews, replacing Sonnet. Later.", True, replaces=["m3"])
+    sync(a, b)
+    before = b._facts.snapshot()
+    with pytest.raises(ValueError, match="review.model exists as"):
+        b.save_memory("Use Haiku for code reviews, replacing Sonnet.", memory_id="m4", expected_revision=1,
+                      scope="project:one", protected=True)
+    assert b._facts.snapshot() == before and theirs in {m.text for m in b.memories()}
+
+
+async def test_an_agent_brings_no_value_back_to_a_name_the_owner_cleared(tmp_path):
+    store = SkillStore(tmp_path)
+    await named(store, "The deploy target is alpha.", False, key="deploy.target")
+    await named(store, "Deploys go to beta now.", False, replaces=["m1"])
+    move = {"memory_id": "m2", "expected_revision": 1, "scope": "project:one"}
+    before = store._facts.snapshot()
+    with pytest.raises(ValueError, match="was itself replaced by"):
+        store.save_memory("Here deploys go to beta.", automatic=True, **move)
+    assert store._facts.snapshot() == before
+    await named(store, "The deploy target is gamma.", True, key="deploy.target")
+    await named(store, "Deploys go to delta now.", True, replaces=["m3"])
+    before = store._facts.snapshot()
+    with pytest.raises(ValueError, match="was itself replaced by"):
+        store.save_memory("Here deploys go to beta.", durable=True, **move)
+    assert store._facts.snapshot() == before
+    store.save_memory("Here deploys go to beta.", protected=True, **move)
 
 
 def test_a_rule_can_be_edited_beside_its_copy_from_another_worker(tmp_path):
