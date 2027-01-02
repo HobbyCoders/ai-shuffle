@@ -65,6 +65,9 @@ MAX_LEARNED_RULES = 200
 # are shown up front because they are habits: their words seldom occur in the
 # request they apply to, so nothing could bring one up later.
 RULES_PROMPT_CHARS = 12_000
+# What a learner whose request is small (a local or metered model) is listed of
+# them: the conversation it reads comes first.
+SMALL_RULES_PROMPT_CHARS = 4_000
 # A frustrated message asks for a prompt pass at most this often per learner;
 # the daily call budget still caps every pass.
 FRUSTRATION_COOLDOWN = 600.0

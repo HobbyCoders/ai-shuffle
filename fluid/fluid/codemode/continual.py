@@ -302,7 +302,7 @@ def make_room_for_rules(store, scope: str, keep: set[str]) -> list[str]:
         if len(retired) >= over:
             break
         try:
-            if store.retire_memory(stale.id, reason="made room for a newer learned rule",
+            if store.retire_memory(stale.id, reason="past the limit of learned rules",
                                    expected_revision=stale.revision, automatic=True):
                 retired.append(stale.id)
         except ValueError:
@@ -335,11 +335,10 @@ def _rule_merge_listing(groups: dict[tuple[str, str], list[Any]]
                         ) -> tuple[str, dict[tuple[str, str], list[Any]],
                                    dict[tuple[str, str], list[Any]]]:
     """One merge call's input: whole groups, each rule under its group's
-    heading, while they fit in RULE_MERGE_PROMPT_CHARS. The first group is
-    listed whole even past it, so every rule is compared with every other
-    rule of its group (a group is at most MAX_LEARNED_RULES per worker the
-    store syncs with). Returns the text, the groups listed (only their rules
-    can be merged) and the groups left for further calls."""
+    heading, while they fit in RULE_MERGE_PROMPT_CHARS. A first group past it
+    is listed in parts, a call each: a request cut short would leave rules
+    unread and yet recorded as checked. Returns the text, the groups listed
+    (only their rules can be merged) and what is left for further calls."""
     from fluid.codemode.behavior import FAMILY_LABELS
 
     lines: list[str] = []
@@ -348,6 +347,15 @@ def _rule_merge_listing(groups: dict[tuple[str, str], list[Any]]
     used = 0
     for (family, scope), members in groups.items():
         where = "all projects" if scope == "global" else "one project"
+        room, part = RULE_MERGE_PROMPT_CHARS - 100, []
+        for m in members:
+            room -= len(m.id) + len(m.text) + 4
+            if room < 0 and not shown:
+                break
+            part.append(m)
+        if len(members) - len(part) >= 2:
+            left[(family, scope)] = members[len(part):]
+        members = part
         block = [f"## {FAMILY_LABELS.get(family, family)}, {where}",
                  *(f"[{m.id}] {m.text}" for m in members), ""]
         size = sum(len(line) + 1 for line in block)
@@ -2542,7 +2550,9 @@ class Synthesizer:
         """Characters the journal may use in one pass's prompt: the request
         limit minus the memory budget, the rules section and a reserve
         for the skill library (only as much as the library needs)."""
-        guidance = len("\n".join(self._rule_lines()))
+        # All the rules may take, not this project's: one pass writes a
+        # request for each project in its slice.
+        guidance = self._rules_room() + 100
         try:
             library = sum(len(s.source) + 80 for s in self._store.list())
         except Exception:
@@ -2596,14 +2606,20 @@ class Synthesizer:
             lines.append(rendered)
         return lines
 
+    def _rules_room(self) -> int:
+        """Characters of rules a request lists: what a chat is shown, when the
+        request is larger than a small model's by that much."""
+        from fluid.codemode.behavior import RULES_PROMPT_CHARS, SMALL_RULES_PROMPT_CHARS
+
+        return min(RULES_PROMPT_CHARS, SMALL_RULES_PROMPT_CHARS + max(0, self._prompt_limit - PROMPT_CHAR_LIMIT))
+
     def _rule_lines(self, said: str = "") -> list[str]:
         """The current behaviour rules in scope (id, applies_to, scope,
         owner flag, text) and the default rule family (this learner's session model) for
         [user] lines journaled without a model. Bounded by
-        behavior.RULES_PROMPT_CHARS, like the section sessions render; the
-        rules nearest to what the owner ``said`` come first, so the learner
-        rewrites one rather than adding a second."""
-        from fluid.codemode.behavior import RULES_PROMPT_CHARS, family_for, rule_family
+        :meth:`_rules_room`; the rules nearest to what the owner ``said`` come
+        first, so the learner rewrites one rather than adding a second."""
+        from fluid.codemode.behavior import family_for, rule_family
 
         family = family_for(self._session_model)
         project = self._project
@@ -2618,7 +2634,7 @@ class Synthesizer:
             # requests near their old size while still naming the family.
             return ["", f"Rules: none (default family {family})"]
         lines = ["", f"## Behaviour rules (default family {family})"]
-        budget = RULES_PROMPT_CHARS
+        budget = self._rules_room()
         for m in rules:
             flag = " user-kept" if m.protected else ""
             where = "global" if m.counts_in == "global" else "project"
@@ -2635,9 +2651,9 @@ class Synthesizer:
         for any journal slice :meth:`_fit_journal` admitted: the journal and
         the memory list have their own budgets and the skill library gets
         what is left. The behaviour-rule list is bounded too
-        (behavior.RULES_PROMPT_CHARS) and is charged to the journal budget."""
+        (:meth:`_rules_room`) and is charged to the journal budget."""
         memory = self._memory_lines()
-        rules = self._rule_lines()
+        rules = self._rule_lines(reflection.owner_said(entries))
         journal = self._journal_lines(entries)
         fixed = len("\n".join(memory + rules + [""] + journal)) + 2
         library = self._library_lines(entries, self._prompt_limit - fixed)

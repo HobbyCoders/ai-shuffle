@@ -456,7 +456,7 @@ _COMPACT_HOOK_EVENTS = ("SessionStart", "PreCompact")
 # long the provider may take, well inside the CLI's hook callback budget, and
 # how many characters its sections may add together (``compact_restore``).
 COMPACT_CONTEXT_TIMEOUT = 5.0
-COMPACT_CONTEXT_MAX_CHARS = 24_000
+COMPACT_CONTEXT_MAX_CHARS = 32_000
 # Claude Code saves hook context over 10,000 characters to a file and shows the
 # model a 2 KB preview (2.1.316, ``USe``), so one answer stays under that. It checks
 # JavaScript's ``length``, so this is in UTF-16 units (``utf16_len``), not Python

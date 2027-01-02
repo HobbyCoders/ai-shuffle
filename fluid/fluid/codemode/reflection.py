@@ -707,6 +707,12 @@ def session_entries(store: Any, session: str, after: float) -> list[dict]:
             and e.get("kind") in (*CONVERSATION_KINDS, PROMPT_KIND, OWNER_KIND) and float(e.get("ts") or 0) > floor]
 
 
+def owner_said(entries: list[dict]) -> str:
+    """The owner's lines, newest first and each cut short, to rank rules by:
+    the correction usually comes last, and only so many words are read."""
+    return " ".join(str(e.get("text") or "")[:400] for e in reversed(entries) if e.get("kind") in ("user", "remember"))
+
+
 def build_input(synth: Any, entries: list[dict], signals: list[str],
                 limit: int) -> str:
     """The reflection prompt within ``limit`` characters: why the session was
@@ -715,7 +721,7 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     fill what is left. Lines keep their order."""
     head = [f"## Why this chat was picked: {', '.join(signals)}"]
     head += synth._memory_lines()
-    head += synth._rule_lines(" ".join(str(e.get("text") or "")[:400] for e in entries if e.get("kind") == "user"))
+    head += synth._rule_lines(owner_said(entries))
     head += _brief_lines(entries)
     entries = [e for e in entries if e.get("kind") != PROMPT_KIND]
     head_text = "\n".join(head)

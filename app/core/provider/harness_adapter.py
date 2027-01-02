@@ -2953,7 +2953,9 @@ class HarnessAdapter:
         self._memory_plan = None
         # Freeze the base's descriptor, not a per-turn suffix. Later topics use
         # the existing bounded task slice; a short continuation cannot rerank it.
-        if not getattr(self, "_memory_initial_task", ""):
+        from app.core.memory_reminder import names_a_task
+
+        if not getattr(self, "_memory_initial_task", "") and names_a_task(query):
             self._memory_initial_task = query.strip()[:4000]
         section = self._memory_section()
         if section is None:

@@ -991,6 +991,27 @@ def usefulness(entry):
     return activity + min(int(entry.get("uses") or 0), MAX_USE_CREDIT) * USE_CREDIT
 
 
+#: Why builds with a limit of 24 learned rules archived one. Never a withdrawal:
+#: such a rule comes back, also from a worker that still has that limit.
+OLD_RULE_ROOM = "made room for a newer learned rule"
+
+
+def _kept_rule(entry, now):
+    """Undo what age alone did to a learned rule (in place). One archived for
+    the old limit competes for room like any other. A live one is renewed:
+    every chat it applies to reads it in full, which nothing counts as a use,
+    so 90 days later it would expire. Derived alike on every worker, so
+    neither is an edit."""
+    if not _is_rule_key(entry.get("key")) or entry.get("protected"):
+        return
+    if entry.get("retired_reason") == OLD_RULE_ROOM:
+        entry.pop("retired_at", None)
+        entry.pop("retired_reason")
+    elif not entry.get("retired_at") and not is_superseded(entry) and not volatile(entry.get("text")) \
+            and 0 < float(entry.get("expires_at") or 0) < now + AGENT_TTL / 2:
+        entry["expires_at"] = now + AGENT_TTL
+
+
 def _in_pool(entry):
     """Whether ``entry`` competes for a place among the MAX_AGENT_LIVE agent
     facts. A learned behaviour rule does not: every chat it applies to reads
@@ -1285,6 +1306,18 @@ class FactStore:
         for key in ("entries", "archived", "tombstones"):
             if not isinstance(doc.get(key), list):
                 doc[key] = []
+        now = time.time()
+        for e in doc["entries"]:
+            if isinstance(e, dict):
+                _kept_rule(e, now)
+        back = [e for e in doc["archived"] if isinstance(e, dict) and e.get("retired_reason") == OLD_RULE_ROOM
+                and float(e.get("expires_at") or now + 1) > now]
+        for e in back:
+            _kept_rule(e, now)
+        if back:
+            came = {id(e) for e in back}
+            doc["archived"] = [e for e in doc["archived"] if id(e) not in came]
+            doc["entries"] += back
         # A Recall or a delivery renews an agent fact without rewriting it:
         # its stored expiry is a floor, extended by its latest local use.
         for e in doc["entries"] + doc["archived"]:
@@ -3039,6 +3072,8 @@ class FactStore:
             for raw in snapshot.get("entries", []):
                 entry = dict(raw, id=ident(raw))
                 entry["text"] = validate_text(entry.get("text"))
+                if entry.get("retired_reason") == OLD_RULE_ROOM:
+                    _kept_rule(entry, time.time())
                 if not isinstance(entry.get("scope", "global"), str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", entry.get("scope", "global")):
                     raise ValueError("Invalid memory scope")
                 if entry.get("key") is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", str(entry["key"])):

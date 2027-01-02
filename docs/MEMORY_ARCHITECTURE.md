@@ -359,9 +359,13 @@ synthesis-log row records the model, billing and prompt limit used.
 
 Nothing waits for the owner. A learned fact is in the list on Settings >
 Memory, editable and deletable like any other, and lives by the agent-fact
-rules (valid 90 days from its last use, least used archived past 160). A new
-learned rule past the 24-rule limit archives the learned rule changed longest
-ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
+rules (valid 90 days from its last use, least used archived past 160). A learned
+rule does not expire: every chat it applies to reads it, and that is its use
+(`facts._kept_rule`; one naming a branch still does). Past
+`behavior.MAX_LEARNED_RULES` a new one archives the learned rule changed
+longest ago (`make_room_for_rules`), never one the owner wrote or kept. Builds
+with a limit of 24 archived many more; those come back, also when a worker that
+still has that limit syncs one.
 
 **The one-time sort.** Most memories saved before this counted everywhere, also
 those about one project. After a learner pass `sorting.sort_memories` reads the

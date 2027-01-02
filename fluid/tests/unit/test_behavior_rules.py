@@ -505,7 +505,8 @@ def test_an_expired_copy_does_not_hide_a_rule_moved_into_its_slot(tmp_path, monk
     from fluid.codemode import facts
 
     store = SkillStore(tmp_path)
-    old_text = "When reporting: lead with the result."
+    old_text = "When reporting on branch feat/login: lead with the result."
+    assert facts.volatile(old_text)  # the one kind of rule that still expires
     gpt_key = behavior.rule_key("gpt", old_text)
     store.save_memory(old_text, provenance="user", durable=True, key=gpt_key, when=OWNER_WHEN)
     real = time_mod.time
