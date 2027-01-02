@@ -2835,7 +2835,7 @@ class FactStore:
             gone = [old] + [e for e in versions if e is not old and (explicit or not e.get("protected")) and (
                 standing or (e.get("retired_reason") == NOT_STANDING and e["text"] == old["text"]))]
             if explicit and _is_rule_key(old.get("key")):
-                # An archived lesson comes back when the one that replaced it
+                # A replaced lesson comes back when the one that replaced it
                 # goes. Not in the words deleted here, whichever one it was
                 # merged into (the same words for other models or another
                 # place are a lesson of their own), nor as a copy the learner
@@ -2845,7 +2845,7 @@ class FactStore:
                 def same(e):
                     return (_is_rule_key(e.get("key")) and rule_family(e["key"]) == rule_family(old["key"])
                             and counts_in(e) == counts_in(old) and same_rule(e["text"], old["text"]))
-                while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
+                while more := [e for e in records if e not in gone and is_superseded(e)
                                and (same(e) or (e.get("copy_of") == e.get("superseded_by")
                                                 and e.get("copy_of") in {global_id(g) for g in gone}))]:
                     gone += more

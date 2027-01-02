@@ -304,6 +304,19 @@ def test_deleting_words_for_other_models_or_another_place_keeps_the_archived_one
     assert [m.id for m in store.memories()] == ([] if placed else [merged.id])
 
 
+def test_deleted_words_do_not_return_from_a_lesson_the_owner_wrote_and_replaced(tmp_path):
+    """One the owner wrote is not archived when it is replaced, only hidden."""
+    store = SkillStore(tmp_path)
+    wrote, after = (store.save_memory(words, provenance="user", protected=True, key=behavior.rule_key("all", words), scope=HERE)
+                    for words in (NPM, REPLACES))
+    shown = {m.id for m in store.memories() if not facts.is_superseded(m)}
+    assert shown == {after.id} and wrote.id in {m.id for m in store.memories()}
+    store.save_memory(NPM, memory_id=after.id, key=after.key, scope=HERE, provenance="user", protected=True,
+                      expected_revision=after.revision)
+    store.delete_memory(after.id, explicit=True, purge_evidence=False)
+    assert not store.memories() and not store.archived_memories()
+
+
 def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):
     one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
     gone = teach(one, lesson(0))
