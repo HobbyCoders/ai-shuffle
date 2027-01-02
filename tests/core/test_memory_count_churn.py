@@ -54,6 +54,28 @@ async def test_actual_store_native_prefix_and_pending_counts(tmp_path, monkeypat
         await adapter.disconnect()
 
 
+def test_one_more_rule_past_a_full_list_is_no_change(tmp_path, monkeypatch):
+    from fluid.codemode import behavior
+
+    monkeypatch.setattr(behavior, "RULES_PROMPT_CHARS", 200)
+    store = SkillStore(tmp_path)
+
+    def teach(text, **kw):
+        store.save_memory(text, provenance="user", key=behavior.rule_key("all", text), **kw)
+
+    teach("When shipping: " + "tag the build and say so. " * 5, protected=True)
+    for n in range(2):
+        teach(f"When step {n} fails: stop there and ask what to do about it.", durable=True)
+    old = store.render_memory_section(None)
+    held = mr.HeldMemory(frozenset(mr.section_items(old)), 0, "fixture")
+    teach("When step 9 fails: stop there and ask what to do about it.", durable=True)
+    new = store.render_memory_section(None)
+    assert "(2 more not shown" in old and "(3 more not shown" in new
+    assert mr.plan_memory_note(new, held).kind == "none"
+    teach("When asked to stop: stop.", protected=True)
+    assert mr.plan_memory_note(store.render_memory_section(None), held).kind != "none"
+
+
 def test_omitted_off_task_same_project_fact_does_not_trigger_delta(tmp_path):
     store = SkillStore(tmp_path)
     fixture = Path(__file__).resolve().parents[2] / "fluid/tests/fixtures/memory_budget.json"

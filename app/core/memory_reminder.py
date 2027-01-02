@@ -240,6 +240,14 @@ class HeldMemory:
     task_order: tuple[str, ...] = ()
 
 
+def names_a_task(text: str) -> bool:
+    """Whether ``text`` can rank memories: not a greeting, a bare "continue" or
+    a slash command. The live adapter and a restored one must agree on it."""
+    from app.core.provider.fluid_transcript import is_slash_command_prompt
+    from fluid.codemode.relevance import query_terms
+    return not is_slash_command_prompt(text.lstrip()) and bool(query_terms(text))
+
+
 def initial_task_query(nodes: Sequence[Any]) -> str:
     """First substantive owner text, excluding host-pinned context.
 
@@ -247,7 +255,6 @@ def initial_task_query(nodes: Sequence[Any]) -> str:
     path keeps a fresh adapter from choosing a new base on a short continuation.
     Nothing is stored in the memory database or a query log.
     """
-    from fluid.codemode.relevance import query_terms
     for node in nodes:
         message = getattr(node, "message", None)
         if message is None or getattr(message, "role", None) != "user":
@@ -260,7 +267,7 @@ def initial_task_query(nodes: Sequence[Any]) -> str:
         # Quoted reminders are also irrelevant search terms; unlike _node_text,
         # this does not trust them as evidence that a snapshot was delivered.
         text = re.sub(r"<system[•-]reminder>.*?</system[•-]reminder>", "", text, flags=re.S)
-        if not text.lstrip().startswith("/") and query_terms(text):
+        if names_a_task(text):
             return text.strip()[:4000]
     return ""
 
@@ -433,6 +440,7 @@ _AGGREGATE_MEMORY_COUNT = re.compile(
     r"|\(\d+ saved facts? omitted for space(?: and \d+ archived)?; "
     r"Recall finds (?:it|them) by keyword\.\)"
     r"|\(\d+ archived facts? not shown; Recall finds (?:it|them) by keyword\.\)"
+    r"|\(\d+ more not shown for space; Recall finds them by keyword\.\)"
     r"|\(\d+ setup receipts for other checkouts not shown; Recall still finds them\.\))"
 )
 

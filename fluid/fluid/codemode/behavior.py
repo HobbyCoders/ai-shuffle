@@ -57,10 +57,17 @@ MAX_RULE_CHARS = 300
 MIN_QUOTE_CHARS = 3
 MAX_QUOTE_CHARS = 200
 # Learner-written rules live at once in one scope, a project or global
-# (user-kept rules are not counted). At the cap a new rule is refused and the learner is told to merge.
-MAX_LEARNED_RULES = 24
-# What one session's ``SECTION_HEADING`` section may hold.
-RULES_PROMPT_CHARS = 4_000
+# (user-kept rules are not counted). A stop against runaway learning, far above
+# what an owner teaches: past it the stalest rule is archived, and a lesson
+# must not be lost for its age.
+MAX_LEARNED_RULES = 200
+# What one session's ``SECTION_HEADING`` section may hold, about 55 rules. They
+# are shown up front because they are habits: their words seldom occur in the
+# request they apply to, so nothing could bring one up later.
+RULES_PROMPT_CHARS = 12_000
+# What a learner whose request is small (a local or metered model) is listed of
+# them: the conversation it reads comes first.
+SMALL_RULES_PROMPT_CHARS = 4_000
 # A frustrated message asks for a prompt pass at most this often per learner;
 # the daily call budget still caps every pass.
 FRUSTRATION_COOLDOWN = 600.0
@@ -374,12 +381,14 @@ def frustration_signal(text: Any) -> str | None:
 
 # ── rendering ───────────────────────────────────────────────────────────
 def rules_for(entries: Iterable[Any], *, project: str | None = None,
-              model: Any = None, family: str | None = None) -> list[Any]:
+              model: Any = None, family: str | None = None, task: str = "") -> list[Any]:
     """The live rules (MemoryEntry or dict) that apply to a session in
     ``project`` on ``model`` (or ``family``): ``all`` plus that family's,
-    user-kept first, then newest."""
+    user-kept first, then those sharing the most words with ``task``, then
+    newest."""
     wanted = family or family_for(model)
     from fluid.codemode.facts import counts_in, is_superseded
+    from fluid.codemode.relevance import query_terms, relevance
 
     def get(entry, name, default=None):
         return entry.get(name, default) if isinstance(entry, dict) else getattr(entry, name, default)
@@ -395,30 +404,34 @@ def rules_for(entries: Iterable[Any], *, project: str | None = None,
         if is_superseded(entry):
             continue
         out.append(entry)
-    out.sort(key=lambda e: (not get(e, "protected"), -(get(e, "updated_at") or 0.0)))
+    terms = query_terms(task)
+    out.sort(key=lambda e: (not get(e, "protected"), -relevance(str(get(e, "text") or ""), terms),
+                            -(get(e, "updated_at") or 0.0)))
     return out
 
 
 def render_section(entries: Iterable[Any], *, project: str | None = None,
-                   model: Any = None) -> str | None:
+                   model: Any = None, task: str = "") -> str | None:
     """The ``SECTION_HEADING`` prompt section for a session, or None
     when no rule applies. Rules are shown in full within
-    :data:`RULES_PROMPT_CHARS`; a rule that fails the injection screen is
-    left out."""
+    :data:`RULES_PROMPT_CHARS`, and what does not fit is counted; a rule that
+    fails the injection screen is left out."""
     from fluid.context.screening import screen_findings
 
     lines: list[str] = []
-    room = RULES_PROMPT_CHARS
-    for entry in rules_for(entries, project=project, model=model):
+    room, left = RULES_PROMPT_CHARS, 0
+    for entry in rules_for(entries, project=project, model=model, task=task):
         text = getattr(entry, "text", None) if not isinstance(entry, dict) else entry.get("text")
         text = " ".join(str(text or "").split())
         if not text or screen_findings(text):
             continue
         line = f"- {text}"
-        if len(line) + 1 > room:
-            break
+        if left or len(line) + 1 > room:
+            left += 1
+            continue
         room -= len(line) + 1
         lines.append(line)
     if not lines:
         return None
-    return f"{SECTION_HEADING}\n{SECTION_INTRO}\n\n" + "\n".join(lines)
+    more = f"\n\n({left} more not shown for space; Recall finds them by keyword.)" if left else ""
+    return f"{SECTION_HEADING}\n{SECTION_INTRO}\n\n" + "\n".join(lines) + more

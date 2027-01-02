@@ -312,8 +312,8 @@ lock for 30 seconds).
 keeps a per-session high-water mark for every session that still has a
 line in the journal), the facts and
 rules in scope, and why the chat was picked. There are no tool or cell lines
-and no subagent lines. It is bounded to the smaller of 28,000 characters
-(about 7k tokens) and the chat route's prompt limit. User turns are clipped to
+and no subagent lines. It is bounded to the smaller of 36,000 characters
+(about 9k tokens) and the chat route's prompt limit. User turns are clipped to
 2,000 characters and kept first (newest first). Replies (800) and friction
 (300) fill the rest, in order. A chat that comes back and settles again is
 reflected on its new lines alone, and a Forget during the call drops the
@@ -336,7 +336,13 @@ synthesis-log row records the model, billing and prompt limit used.
   of the few plain ways `behavior.said_everywhere` accepts
   (any other wording stays in the project), when the chat has no project (its key
   names a plain folder), or when it rewrites or replaces a global rule.
-  Each scope holds at most `behavior.MAX_LEARNED_RULES` learned rules, and Undo
+  Each scope holds at most `behavior.MAX_LEARNED_RULES` learned rules, a stop
+  against runaway learning and far above what an owner teaches. Every rule in
+  scope is shown at the start of a chat within `RULES_PROMPT_CHARS`: kept rules
+  first, then those nearest to the first request, then the newest. Replaying a
+  real owner's chats, a cap of 24 archived lessons before they were needed
+  again, and a rule's own words never matched the request it applied to, so
+  rules are shown up front and not delivered just in time. Undo
   brings back where a rule counted before.
 - `<fact kind="owner_preference" quote="…">` whose quote is found in the
   user's turns becomes a behaviour rule ("When <its when-line>: <text>")
@@ -353,9 +359,14 @@ synthesis-log row records the model, billing and prompt limit used.
 
 Nothing waits for the owner. A learned fact is in the list on Settings >
 Memory, editable and deletable like any other, and lives by the agent-fact
-rules (valid 90 days from its last use, least used archived past 160). A new
-learned rule past the 24-rule limit archives the learned rule changed longest
-ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
+rules (valid 90 days from its last use, least used archived past 160). A learned
+rule does not expire: every chat it applies to reads it, and that is its use
+(`facts.lasting`; one naming a branch still does), nor does its archived copy:
+that is the only record that it was withdrawn or replaced, and without it a
+worker that was away would bring the lesson back. Past
+`behavior.MAX_LEARNED_RULES` a new one archives the learned rule changed
+longest ago (`make_room_for_rules`), never one the owner wrote or kept. A worker
+on a build with the old limit of 24 still archives past it until it is updated.
 
 **The one-time sort.** Most memories saved before this counted everywhere, also
 those about one project. After a learner pass `sorting.sort_memories` reads the
@@ -532,8 +543,8 @@ Current per-owner defaults:
 |---|---|
 | User-saved (explicit) facts | 512 live. Past that the least used one (deliveries plus Recalls in the last 60 days, then the least recently used) moves to the archive, where it never expires, Recall finds it and saving it again brings it back. The fact just saved and ALWAYS memories go last. No save is refused for room |
 | Agent facts (agent-saved, accepted proposals and learned facts: one pool, Memory v3 phase 3b) | Valid 90 days from the last save, just-in-time delivery or Recall; facts naming one branch or worktree: 14 days. A fact's value is its deliveries plus Recalls in the last 60 days. Past 160 live agent facts the lowest-value ones (then the least recently used) move to the archive; the 40 newest are spared for their first 14 days, and behaviour rules don't count towards the 160 |
-| Archived facts | No count limit: one row each. Recall still finds them; saving one again brings it back with a fresh lifetime. An archived agent fact is removed for good 365 days after its expiry date, counted as `expired_archived`. User-saved facts in the archive are never removed |
-| Expiry | An expired agent fact moves to the archive (above). User-saved facts never expire |
+| Archived facts | No count limit: one row each. Recall still finds them; saving one again brings it back with a fresh lifetime. An archived agent fact is removed for good 365 days after its expiry date, counted as `expired_archived`. User-saved facts and learned rules in the archive are never removed (a rule naming a branch is) |
+| Expiry | An expired agent fact moves to the archive (above). User-saved facts and learned rules never expire (a rule naming a branch does) |
 | Retained fact revisions | At most 2, for at most 30 days |
 | Fact text | 2,000 characters (one fact, or one rule with its exceptions); oversize saves fail rather than truncate meaning |
 | When-line (`when`) | 1–140 characters, one line, screened for credentials and injection patterns: the situation in which a future agent should load the fact ("When choosing a model for a subagent"), not a summary. Required by Remember for a new fact; a correction keeps the old one unless a new one is given. A fact without one (older stores, the learner, harvests) is listed by a line derived from its text at render time (first sentence or clause, at most 100 characters), never stored. Memory health counts facts that have none |
@@ -543,7 +554,7 @@ Current per-owner defaults:
 | Prompt fact lines | The stable, task-independent base is an index: ALWAYS memories in full within their own 3,000 characters, then identity facts (`profile.name`, `profile.preferred_name`, `profile.pronouns`, `profile.language`, `profile.github_username`) always listed by their text cut to 120 characters, then one `- [id rN; source] <when-line>` line per other fact in scope, in 10,000 characters shared by the identity lines, the index and conflict/withheld notes. Index order: facts the task names, then the session's project, then the most useful. The model Recalls a fact by id for its text; an index-only line is not a use for memory health's usage signal or its unconfirmed-harvest repair. An additional task slice delivers at most 1,000 new fact-line characters per owner turn and at most 2,000 held total, requiring two distinct whole-word matches. It never displaces base facts. When full, oldest-admitted task-only facts that no longer match the current query can yield space to a new two-term match; matching facts and all base facts are preserved. Admission age is recovered from the provenance-marked chain, not a query log. Topic-driven changes have an 8,000-character cumulative allowance since the trusted full snapshot (including change-list wrappers and retired IDs), then explicit Recall is the fallback until a genuine restore/base update. This bounds 100-turn topic-switch history to the initial snapshot plus 8,000 characters, rather than buying another base snapshot on every switch. Actual source corrections, deletion, safety and scope removals reconcile even after the novelty allowance is spent. Task-only changes never cause a full base re-send. All selection follows owner, scope, checkout, conflict and injection screening; archived facts still require explicit Recall. No query log, model call or embeddings. Additions use the existing provenance-marked user-tail memory/change-list chain and its compaction preservation, never the cached system prefix. A closing note counts what is left out that Recall finds in that session: live facts omitted for space and archived facts in scope ("(144 saved facts omitted for space and 12 archived; Recall finds them by keyword.)"). Other projects' facts and setup receipts for other checkouts have their own notes; another worker's environment facts are neither shown nor counted |
 | Raw inference journal | 1 MiB; consumed lines are reaped first; past 90% with nothing consumed left to reap, unsynthesized lines (never explicit ones, never the slice a running pass is reading) are dropped down to half the cap with a warning, lowest value first and oldest first within each tier: successful read-only cells and calls, then other successful cells and calls, and last failed cells and calls, friction, and user and assistant prose. `journal_loss.json` counts the drops in `dropped_unsynthesized` and per kind in `dropped_by_kind` (`cell`, `tool`, `user`, `assistant`, `friction`, `other`; records from older builds have the total only); events may still be skipped under lock contention |
 | Model-assisted inference | A daily call budget per store that follows how the pass is billed: 200 attempted calls per UTC day when the learner's provider row is a flat-rate subscription (ChatGPT/Codex, SuperGrok: the rows `credential_gate.provider_row_is_subscription` treats as subscriptions), 48 for an API-key, metered or unknown provider. The decision is per learner, from the provider its passes use, so one store served by both kinds claims each pass against that pass's own limit. The owner policy setting `learner_daily_calls` (`PUT /api/v1/settings/owner-policy`; 0 = automatic, the default; fluid's own config key is `learner_daily_calls`) overrides either, clamped to 4–1,000, and is read at pass time, so a change applies from the next pass without a restart. Calls kept for consolidation scale with the budget (2 of 48, 8 of 200, at most 10). Each synthesis-log row records the budget that applied (`budget`: `daily`, `reserved`, `source` = `setting`, `subscription_default` or `metered_default`). The calls are spread over the day: by a given time a store may have used 2 calls plus its share of the day so far, a pass starts at least 15 minutes after the previous call (with a bigger budget, proportionally less, never under a minute), and it runs ahead of that pace only while the journal is past 60% of its cap; a pending Remember entry is not paced until a pass has read it. A pass makes one call per project in its slice and stops the slice before a project the day's remaining calls cannot pay for; when a later project's call fails or is refused, the entries the answered projects cover are still consumed. Input capped at 32,000 characters plus the fixed system prompt (6,000 for saved facts, the journal slice of up to 400 lines, then the skill library) when the learner model's context window is unknown or small, as for most local models; a known window raises it, up to 96,000. Successful read-only calls and cells (Read, Glob, Grep, LS, TaskList, ToolSearch) are consumed without being shown, unless they contain a top-level function/class definition or a lambda assigned to a name, import a saved skill, cannot be parsed safely, or name a path outside the session's working directory and the temp directory (home config, notes, another checkout); other working cells are shown with code and output clipped to their head and tail, failed ones whole. Output bounded by the configured synthesis token limit; a failed call backs off per model, 5 minutes doubling to 6 hours, shared by every session on the store |
-| Deletion records (tombstones) | One row per forgotten fact, kept and replicated for 365 days, no count limit. A store imported from an older version keeps its 16 KiB deletion filter read-only, so what it fenced stays fenced |
+| Deletion records (tombstones) | One row per forgotten fact, kept and replicated for 365 days, and for good when the fact was one that never expires (`lasting`), since a copy on a worker that is away doesn't either. No count limit. A store imported from an older version keeps its 16 KiB deletion filter read-only, so what it fenced stays fenced |
 
 These defaults are conservative initial policy, not benchmark-derived optimal
 values. Inference is allowed to be lossy; acknowledged explicit saves are not:
@@ -757,8 +768,19 @@ and harvests never rewrite it; an agent confirming a harvest keeps it on its
 worker.
 
 A deletion is monotonic for the deleted ID. Each Forget writes a tombstone row,
-kept and replicated for 365 days with no count limit (phase 3b replaced the
-fixed-size Bloom filter). A store imported from an older version keeps its
+kept and replicated for 365 days (for good when the fact was one that never
+expires) with no count limit (phase 3b replaced the fixed-size Bloom filter).
+
+A rule that was replaced comes back when the one that replaced it is deleted.
+Deleting a learned rule therefore also takes the replaced ones that would say the
+same again: those in the same words for the same models and place, whichever rule
+they were merged into, and the copies the learner folded into the deleted one
+(it marks each, `copy_of`, so it doesn't matter if the one that stayed was
+reworded, widened or placed in a project since). The same words taught for other
+models or another place are a rule of their own: no rule replaces itself,
+whatever its words say ("pnpm replaces npm").
+
+A store imported from an older version keeps its
 filter read-only, so what it fenced stays fenced; it is never grown. On the
 wire nothing changed: the barrier record still carries tombstones and a
 `forgotten` filter. While an older worker (which keeps only its newest 256

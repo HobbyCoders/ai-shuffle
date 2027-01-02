@@ -2115,7 +2115,7 @@ class SkillStore:
         """:meth:`render_memory_section` uncached: the section, its plan, and
         when a fact's expiry next changes it."""
         from fluid.codemode.behavior import is_rule_key, render_section
-        from fluid.codemode.facts import ARCHIVE_RETENTION, visible_on
+        from fluid.codemode.facts import ARCHIVE_RETENTION, lasting, visible_on
         # One read for live and archived facts, so the counts agree. No lock
         # file: a prompt render never waits for a writer.
         doc = self._facts.snapshot(read_only=True)
@@ -2123,7 +2123,7 @@ class SkillStore:
             float(e["expires_at"]) + kept_for
             for state, kept_for in (("entries", 0), ("archived", ARCHIVE_RETENTION))
             for e in doc[state]
-            if isinstance(e, dict) and not e.get("protected") and e.get("expires_at")
+            if isinstance(e, dict) and not lasting(e) and e.get("expires_at")
         ), default=math.inf)
         local = doc["store_id"]
         entries = [self._facts._entry(e) for e in doc["entries"] if visible_on(e, local)]
@@ -2132,7 +2132,7 @@ class SkillStore:
         # Behaviour rules render in full in their own section for the
         # session's model family, never as memory index lines.
         rules = render_section([e for e in entries if is_rule_key(e.key)],
-                               project=project, model=model)
+                               project=project, model=model, task=task_query)
         entries = [e for e in entries if not is_rule_key(e.key)]
         rules_suffix = f"\n\n{rules}" if rules else ""
         if not entries and not archived:

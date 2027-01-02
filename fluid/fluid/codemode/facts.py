@@ -52,11 +52,12 @@ VALUE_WINDOW = 60 * 86400
 # How many of the newest agent facts the live limit spares, and for how long.
 NEW_FACT_ROOM = 40
 NEW_FACT_GRACE = 14 * 86400
-# Archived facts are kept this long past their expiry (or retirement), so
-# an expiry can be undone by saving the fact again for a year, and Recall
-# finds them until then. The archive has no size cap.
+# Archived facts are kept this long past their expiry, so it can be undone by
+# saving the fact again for a year, and Recall finds them until then. What is
+# ``lasting`` is kept for good. The archive has no size cap.
 ARCHIVE_RETENTION = 365 * 86400
-# A Forget's tombstone is kept (and replicated) this long.
+# A Forget's tombstone is kept (and replicated) this long, one of a memory
+# that was ``lasting`` for good.
 TOMBSTONE_RETENTION = 365 * 86400
 # Recalls count as this much recent activity each (capped), so a fact that
 # keeps being looked up outranks one that was merely written recently.
@@ -423,7 +424,7 @@ def _contending(doc: dict, now: float) -> list[dict]:
     trimming archived. An expired copy is on its way back to the archive (see
     FactStore._maintain), so it does not contend for its old slot."""
     return [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
-            if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+            if not is_superseded(e) and not expired(e, now)]
 
 
 def _slot(e: dict) -> tuple:
@@ -991,6 +992,21 @@ def usefulness(entry):
     return activity + min(int(entry.get("uses") or 0), MAX_USE_CREDIT) * USE_CREDIT
 
 
+def lasting(entry):
+    """Whether ``entry`` neither expires nor leaves the archive by age: what
+    the owner saved, and a learned rule. Every chat a rule applies to reads it
+    in full, which nothing counts as a use, so by its dates alone it would end
+    90 days after it was taught. Its archived copy is the only record that it
+    was withdrawn or replaced: without it, a worker that was away would bring
+    the lesson back. A rule naming a branch goes stale with it, and ends."""
+    return bool(entry.get("protected")) or (
+        _is_rule_key(entry.get("key")) and not volatile(entry.get("text")))
+
+
+def expired(entry, now, kept_for=0):
+    return not lasting(entry) and entry.get("expires_at", now + 1) + kept_for <= now
+
+
 def _in_pool(entry):
     """Whether ``entry`` competes for a place among the MAX_AGENT_LIVE agent
     facts. A learned behaviour rule does not: every chat it applies to reads
@@ -1343,14 +1359,13 @@ class FactStore:
                 self._classify(entry, now)
             # Show expiry as the next write will store it (Recall, the index
             # and replication read without the lock; see _maintain).
-            expired = [e for e in doc["entries"] if isinstance(e, dict) and not e.get("protected")
-                       and e.get("expires_at", now + 1) <= now]
-            if expired:
-                gone = {id(e) for e in expired}
+            over = [e for e in doc["entries"] if isinstance(e, dict) and expired(e, now)]
+            if over:
+                gone = {id(e) for e in over}
                 doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
-                doc["archived"] += expired
-            doc["archived"] = [e for e in doc["archived"] if not isinstance(e, dict) or e.get("protected")
-                               or e.get("expires_at", now + 1) + ARCHIVE_RETENTION > now]
+                doc["archived"] += over
+            doc["archived"] = [e for e in doc["archived"]
+                               if not isinstance(e, dict) or not expired(e, now, ARCHIVE_RETENTION)]
             if derive:
                 # What the next maintenance pass derives (repaired links,
                 # settled contention), shown now. Never for a replica: a repair
@@ -1499,7 +1514,7 @@ class FactStore:
                         _learned_rules(doc, old.get("scope", "global")) < MAX_LEARNED_RULES if _is_rule_key(old.get("key"))
                         else sum(_in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE)
                     if (old.get("retired_reason") == "superseded" and room
-                            and (old.get("protected") or old.get("expires_at", now + 1) > now)):
+                            and not expired(old, now)):
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
                         if not any(e is old for e in doc["entries"]):
                             doc["entries"].append(old)
@@ -1529,18 +1544,15 @@ class FactStore:
         # so replaying an old snapshot cannot renew its lifetime. An expired
         # live fact moves to the archive, where Recall still finds it and a
         # save brings it back; ARCHIVE_RETENTION after its expiry it is
-        # removed for good. User-saved facts never expire.
+        # removed for good. What is ``lasting`` never is.
         # Lineage does not exempt inferred facts from TTL or storage caps.
         self._repair_supersession_links(doc)
-        def retained(e):
-            return bool(e.get("protected"))
-        expired = [e for e in doc["entries"] if not retained(e) and e.get("expires_at", now + 1) <= now]
-        if expired:
-            gone = {id(e) for e in expired}
+        over = [e for e in doc["entries"] if expired(e, now)]
+        if over:
+            gone = {id(e) for e in over}
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
-            doc["archived"] += expired
-        ended = [e for e in doc["archived"] if not retained(e)
-                 and e.get("expires_at", now + 1) + ARCHIVE_RETENTION <= now]
+            doc["archived"] += over
+        ended = [e for e in doc["archived"] if expired(e, now, ARCHIVE_RETENTION)]
         if ended:
             gone = {id(e) for e in ended}
             doc["archived"] = [e for e in doc["archived"] if id(e) not in gone]
@@ -1572,9 +1584,10 @@ class FactStore:
             doc["archived"] += [e for e in doc["entries"] if id(e) in gone]
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
             self._repair_supersession_links(doc)
-        # Tombstones are rows kept for a year, then removed.
-        doc["tombstones"] = [t for t in doc["tombstones"] if isinstance(t, dict)
-                             and float(t.get("deleted_at") or now) > now - TOMBSTONE_RETENTION]
+        # Tombstones are rows kept for a year, then removed. One of a memory
+        # that was ``lasting`` stays: so may a copy on a worker that is away.
+        doc["tombstones"] = [t for t in doc["tombstones"] if isinstance(t, dict) and (
+            t.get("lasting") or float(t.get("deleted_at") or now) > now - TOMBSTONE_RETENTION)]
         return before != json.dumps(doc, sort_keys=True)
 
     @staticmethod
@@ -2394,6 +2407,7 @@ class FactStore:
 
     def _apply_supersessions(self, doc, candidates=None):
         """Link clear replacements without changing/deleting predecessor text."""
+        from fluid.codemode.behavior import same_rule
         from fluid.codemode.supersession import replacement_evidence, has_replacement_signal
         from fluid.context.screening import screen_findings
         changed = []
@@ -2409,10 +2423,15 @@ class FactStore:
             for old in list(doc["entries"]):
                 if ((old.get("protected") and not new.get("protected"))
                         or not replacement_evidence(old, new)
+                        # "Use pnpm, it replaces npm" does not replace itself:
+                        # the learner folds copies, and leaves the same words
+                        # for other models or another place alone.
+                        or (_is_rule_key(old.get("key")) and same_rule(old["text"], new["text"]))
                         # One about a project speaks for no other chat.
                         or (new.get("about") and counts_in(new) not in (new.get("scope", "global"), counts_in(old)))):
                     continue
                 old["superseded_by"] = global_id(new)
+                old.pop("copy_of", None)
                 # Both are owner-saved and the successor explicitly replaces
                 # the old value: no need to ask the owner the same question.
                 old["supersession_confirmed"] = bool(new.get("protected"))
@@ -2486,6 +2505,7 @@ class FactStore:
         for old in targets:
             _stand_in(new, old, doc["store_id"])
             old.update(superseded_by=gid, supersession_confirmed=True)
+            old.pop("copy_of", None)  # of what it was, if it was one
             self._retire_entry(doc, old, "superseded")
 
     @staticmethod
@@ -2712,7 +2732,7 @@ class FactStore:
         instead of asking the wording for replacement evidence. Neither rule
         may be user-kept; the archived rule points at the one it was merged
         into."""
-        from fluid.codemode.behavior import rule_family
+        from fluid.codemode.behavior import rule_family, same_rule
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         with file_transaction(self.lock):
@@ -2740,6 +2760,9 @@ class FactStore:
             _stand_in(new, old, doc["store_id"])
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
+            old.pop("copy_of", None)
+            if merged_rule and same_rule(old["text"], new["text"]):
+                old["copy_of"] = global_id(new)  # the same lesson twice: forget() takes both
             if old.get("protected"):
                 self._bump_metadata(doc, old)
             else:
@@ -2780,6 +2803,8 @@ class FactStore:
                      "scope": e.get("scope", "global"), "deleted_at": at,
                      "fingerprints": [f for f in dict.fromkeys(fences) if f not in (spared or ())],
                      "source_session": e.get("source_session")}
+        if lasting(e):
+            tombstone["lasting"] = True  # so does every copy of it elsewhere
         if e.get("family"):
             tombstone["family"] = e["family"]
         if e.get("superseded_by"):
@@ -2809,13 +2834,29 @@ class FactStore:
             # written and did not stand.
             gone = [old] + [e for e in versions if e is not old and (explicit or not e.get("protected")) and (
                 standing or (e.get("retired_reason") == NOT_STANDING and e["text"] == old["text"]))]
+            if explicit and _is_rule_key(old.get("key")):
+                # A replaced lesson comes back when the one that replaced it
+                # goes. Not in the words deleted here, whichever one it was
+                # merged into (the same words for other models or another
+                # place are a lesson of their own), nor as a copy the learner
+                # folded into one that goes (``copy_of``), reworded since.
+                from fluid.codemode.behavior import rule_family, same_rule
+
+                def same(e):
+                    return (_is_rule_key(e.get("key")) and rule_family(e["key"]) == rule_family(old["key"])
+                            and counts_in(e) == counts_in(old) and same_rule(e["text"], old["text"]))
+                while more := [e for e in records if e not in gone and is_superseded(e)
+                               and (same(e) or (e.get("copy_of") == e.get("superseded_by")
+                                                and e.get("copy_of") in {global_id(g) for g in gone}))]:
+                    gone += more
             # The wording that still stands is not what was forgotten.
             spared = {_fence_fingerprint(stands["text"], stands.get("key"))} if stands else set()
             kept = {e["id"] for e in records if e not in gone}
             now = time.time()
             for e in gone:
                 # The tombstone row is the deletion record: kept and replicated
-                # for TOMBSTONE_RETENTION, with no count cap.
+                # for TOMBSTONE_RETENTION (a ``lasting`` memory's for good),
+                # with no count cap.
                 record = self._tombstone(e, now, None if standing else spared)
                 if e.get("retired_reason") == NOT_STANDING and not _PAST_ID.search(e["id"]):
                     # A value that lost its slot keeps its own ID. What was
@@ -3020,6 +3061,8 @@ class FactStore:
                 # An older worker passes a deletion on without its versions:
                 # what any copy says of them holds.
                 copies = [c for c in (old, t) if c]
+                if any(c.get("lasting") is True for c in copies):
+                    tombstones[t["id"]]["lasting"] = True
                 family = {v for c in copies if _family_list(c.get("family")) for v in c["family"]}
                 if family:
                     tombstones[t["id"]]["family"] = sorted(family)[:MAX_FAMILY]

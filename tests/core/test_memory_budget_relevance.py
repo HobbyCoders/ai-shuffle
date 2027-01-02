@@ -212,3 +212,31 @@ async def test_rejected_first_turn_does_not_freeze_its_task(tmp_path, monkeypatc
         assert not adapter._memory_trusted_node
     finally:
         await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opening", ["hi", "continue", "/status now"])
+async def test_a_greeting_names_no_task_for_a_live_chat_or_a_restored_one(tmp_path, monkeypatch, opening):
+    from app.core import fluid_memory
+    seed(tmp_path)
+    monkeypatch.setattr(fluid_memory, "session_memory", lambda sid, cwd: (SkillStore(tmp_path), "project:fixture"))
+    loop = NativeLoop(provider=FakeProvider(REPLY), store=MemoryStore(), model="fake")
+    await loop._ensure_session()
+    adapter = adapter_for(loop, monkeypatch)
+    try:
+        for said in (opening, "memory backend delegated approval"):
+            await adapter.send_query(said)
+            await _collect(adapter)
+        restored = adapter_for(loop, monkeypatch)
+        await restored._memory_held()
+        assert adapter._memory_initial_task == restored._memory_initial_task == "memory backend delegated approval"
+        assert adapter._memory_section() == restored._memory_section()
+    finally:
+        await adapter.disconnect()
+
+
+def test_a_path_first_request_names_a_task_and_a_command_does_not():
+    from app.core.memory_reminder import names_a_task
+
+    assert names_a_task("/api/v1/payments returns 500; fix the webhook handler")
+    assert not any(map(names_a_task, ("/status now", "  /review the webhook", "continue", "hi")))
