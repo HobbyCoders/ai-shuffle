@@ -448,3 +448,53 @@ async def test_remember_says_where_a_corrected_memory_counts(tmp_path):
     out = await remember({"text": "The website deploys with make ship.", "when": "When deploying", "memory_id": kept.id,
                           "expected_revision": kept.revision}, ctx(store))
     assert not out.is_error and f"({SITE}; " in out.text
+
+
+@pytest.mark.parametrize("project", [SHOP, None])
+@pytest.mark.parametrize("scope", [{}, {"scope": "global"}])
+async def test_remember_does_not_overwrite_what_its_chat_is_not_told(tmp_path, project, scope):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
+    await sort(store, about(website="Website"))
+    before = store._facts.snapshot()["entries"]
+    call = {"text": "It deploys to beta.", "when": "When deploying", "key": "deploy.target", **scope}
+    for revision in ({}, {"expected_revision": kept.revision}):
+        out = await remember({**call, **revision}, ctx(store, project))
+        assert out.is_error and store._facts.snapshot()["entries"] == before
+    # In the project itself it is an update, and stays there unless told otherwise.
+    for text in (call["text"], call["text"], "It deploys to gamma."):
+        out = await remember({**call, "text": text}, ctx(store, SITE))
+        assert not out.is_error
+        assert [(m.id, m.text, m.counts_in) for m in store.memories()] == [(kept.id, text, scope.get("scope", SITE))]
+
+
+async def test_tidying_does_not_bring_back_what_a_sorted_memory_replaced(tmp_path):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deploys by hand.", asked=False)
+    new = save(store, "The website deploys with make release.", asked=False, replaces=[old.id])
+    save(store, new.text, scope=SITE)
+    await sort(store, about(website="Website"))
+    before = store._facts.snapshot()["entries"]
+    assert where(store, new.id) == SITE and old.id not in [m.id for m in store.memories()]
+    assert memory_health.repair(store) == []
+    assert store._facts.snapshot()["entries"] == before
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_the_learner_repeating_what_was_replaced_changes_nothing(tmp_path, asked):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deploys by hand.", asked=asked)
+    await sort(store, about(website="Website"))
+    save(store, "The website deploys with make release.", asked=asked, replaces=[old.id])
+    before = store._facts.snapshot()
+    await synth(store, project=SITE)._apply(f'<memory scope="global">{old.text}</memory>')
+    after = store._facts.snapshot()
+    assert (after["entries"], after["archived"]) == (before["entries"], before["archived"])
+
+
+async def test_saying_the_same_elsewhere_in_other_capitals_makes_it_count_there_too(tmp_path):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys with make release.", asked=False)
+    await sort(store, about(website="Website"))
+    out = await remember({"text": "the website  deploys with Make release.", "when": "When deploying"}, ctx(store, SHOP))
+    assert not out.is_error and [(m.id, m.counts_in) for m in store.memories()] == [(kept.id, "global")]

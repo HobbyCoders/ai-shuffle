@@ -220,16 +220,17 @@ def _snapshot_plans(store, entries) -> dict[str, dict]:
 
 def _exact_duplicate_groups(entries: list[dict]) -> list[list[dict]]:
     """Facts repair may fold into one: the same text, character for
-    character, in the same scope, key and worker. Text that differs only in
-    case or spacing can name different things (``Config.toml`` and
-    ``config.toml``), so it is at most a near duplicate, which is only
-    reported. A keyed fact is its own slot (a behaviour rule for another
+    character, in the same scope, key and worker, and about the same project
+    (``about``): one stored elsewhere may have replaced what the other did
+    not. Text that differs only in case or spacing can name different things
+    (``Config.toml`` and ``config.toml``), so it is at most a near duplicate,
+    which is only reported. A keyed fact is its own slot (a behaviour rule for another
     model family, or another key that happens to hold the same value), and a
     worker-only copy does not serve the workers a shared copy does, so
     neither is a duplicate of the other."""
     groups: dict[tuple, list[dict]] = {}
     for e in entries:
-        groups.setdefault((facts.counts_in(e), e["text"],
+        groups.setdefault((e.get("scope", "global"), facts.counts_in(e), e["text"],
                            e.get("key") or None, e.get("worker") or None), []).append(e)
     return [g for g in groups.values() if len(g) > 1]
 

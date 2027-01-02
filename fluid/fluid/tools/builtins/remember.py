@@ -111,7 +111,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             store.save_memory, input.get("text"), memory_id=input.get("memory_id"),
             scope=scope, provenance="session", key=input.get("key"),
             expected_revision=input.get("expected_revision"),
-            correction_project=ctx.extra.get("memory_project"),
+            correction_project=ctx.extra.get("memory_project"), scope_default="scope" not in input,
             source_session=ctx.session_id, restore=input.get("restore") is True,
             replaces=replaces, receipt=receipt, when=input.get("when"), always=always,
             require_when=True, triggers=triggers, summary=input.get("summary"), check=check, **tier,

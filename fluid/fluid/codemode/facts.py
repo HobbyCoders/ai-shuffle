@@ -1682,7 +1682,7 @@ class FactStore:
 
     def save(self, text, memory_id=None, scope=None, provenance=None, *, protected=False,
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
-             per_worker=False, correction_project=None, replaces=None, receipt=None,
+             per_worker=False, correction_project=None, scope_default=False, replaces=None, receipt=None,
              when=None, always=None, require_when=False, automatic=False, triggers=None,
              summary=None, check=None, undo=None, _document=None):
         """Save one fact in a tier.
@@ -1703,6 +1703,9 @@ class FactStore:
         matched by key or text only against this worker's own copy, and
         replaces the shared copy older versions kept under the same key. A
         user-requested save of such a fact makes it shared again.
+
+        ``scope_default`` says nobody chose ``scope``: a memory about
+        ``correction_project`` stays about it.
 
         ``replaces`` names facts this save supersedes (see :meth:`_supersede`).
         A refused target refuses the whole save, so nothing half-applies.
@@ -1800,7 +1803,7 @@ class FactStore:
                 # a memory about a project this one is not.
                 candidates = [e for e in all_entries if e.get("key") == key and not _past_version(e)
                               and {e.get("scope", "global"), counts_in(e)} & scopes
-                              and (not e.get("about") or correction_project in (None, counts_in(e)))
+                              and (not e.get("about") or counts_in(e) in (scope, correction_project))
                               and visible_on(e, local)]
                 # A slot's confirmed predecessors keep their key in the
                 # archive; the current value is the one to correct.
@@ -1916,6 +1919,12 @@ class FactStore:
                     if _document is None:
                         self._write(doc)
                     return entry
+                if (old is not None and old.get("about") and fingerprint(old["text"]) != fp
+                        and counts_in(old) != correction_project):
+                    # Its slot is here, but this project is not told it: the
+                    # save cannot mean to correct it.
+                    raise ValueError(f"{key} is held by a memory about another project; save this one under "
+                                     "another key or for this project only; nothing was saved")
             if check is not None:
                 # The fact as it will be saved, once the target is resolved and
                 # before any write: a correction keeps its when-line unless it
@@ -1935,9 +1944,11 @@ class FactStore:
             about = (old or {}).get("about") or ""
             if undo:
                 about = undo.get("about") or about
-            elif place not in (None, about):
+            elif place not in (None, about) and not (scope_default and about == correction_project):
                 about = ""
-            replaced_place = bool(old) and about != (old.get("about") or "")
+            # An agent repeating what was replaced since changes nothing about it.
+            stale = bool(old and old.get("superseded_by") and old["text"] == text and not protected and not undo)
+            replaced_place = bool(old) and not stale and about != (old.get("about") or "")
             # What was learned carries an Undo, so there it is a version of its own.
             relocated = replaced_place and automatic
             now = time.time()
