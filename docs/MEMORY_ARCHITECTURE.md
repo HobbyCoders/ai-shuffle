@@ -319,7 +319,11 @@ this chat's lines with those of other chats by word overlap, weighted by how
 rare a word is, with no model call. A match is a reason to reflect at the first,
 second, fourth, eighth repeat and so on, so a routine opening line is not paid
 for in every chat, and the prompt names the line, the words it shares and how
-many earlier chats have it. A Forget clears the list with the journal. A
+many earlier chats have it. A Forget clears the list with the journal. A repeat
+inside a longer task message is found once about ten messages are kept; before
+that every word looks rare and the task's words hide it. In three replays each of
+the same chats, a cutoff of 0.28 had 19% more chats read than 0.33 and caught no
+more lessons, and comparing sentence by sentence noticed no more repeats. A
 language written without spaces between words finds no matches.
 
 **Input.** The input is the session's own `user`, `assistant`, `remember` and

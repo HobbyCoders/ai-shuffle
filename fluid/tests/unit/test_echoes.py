@@ -33,6 +33,24 @@ async def test_a_habit_said_plainly_twice_is_learned(tmp_path):
     assert [m.text for m in store.memories()] == ["When given a task: do the work yourself, no subagents."]
 
 
+OTHER = ("Explain what the parser returns for empty input", "The export button sits too low on the phone",
+         "Check why the upload stops at half", "Add a search field to the billing table",
+         "What does the nightly publish", "Move the account menu to the left corner",
+         "Speed up opening a long chat", "Write a migration for the invoice column",
+         "Which worker ran the last backup", "Make the sidebar colours follow the theme")
+
+
+async def test_a_habit_repeated_inside_two_different_tasks_is_noticed(tmp_path):
+    store, provider = SkillStore(tmp_path), Scripted(RULE)
+    await close(store, provider, "ses_1", "Tidy the changelog. Do it yourself and skip subagents.")
+    for n, text in enumerate(OTHER):
+        await close(store, provider, f"ses_other{n}", text)
+    assert provider.prompts == []
+    await close(store, provider, "ses_2", "Rename the logo file. Do it yourself, no subagents please.")
+    (prompt,) = provider.prompts
+    assert "also in 1 earlier chat: subagent, yourself" in prompt
+
+
 async def test_no_message_leaves_its_chat_or_is_kept(tmp_path):
     """Another chat may run on another provider: it is told words, not text."""
     store, provider = SkillStore(tmp_path), Scripted()
