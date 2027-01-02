@@ -348,6 +348,14 @@ describe('what agents learned, on the same page', () => {
 		await waitFor(() => expect(screen.queryByText(learnedRule().text)).toBeNull());
 	});
 
+	it('says where a memory that only moved came from', async () => {
+		serve([memory({ id: 'm1', new: true, scope: 'project:site', scope_label: 'Website', moved_from: 'All projects' })]);
+		await show('m1');
+		expect(await screen.findByText(/Moved from All projects to Website/)).toBeTruthy();
+		expect(screen.queryByText('Before this update')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+	});
+
 	it('brings back the earlier words, and never undoes over a draft', async () => {
 		serve([learnedRule({ previous_text: 'When a test fails: retry.' })]);
 		const model = new MemoryModel();

@@ -35,7 +35,7 @@ import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
-from fluid.codemode import reflection
+from fluid.codemode import reflection, sorting
 from fluid.codemode.behavior import is_rule_key
 from fluid.codemode.facts import MAX_INFERENCE_CALLS_PER_DAY
 from fluid.codemode.skills import (
@@ -819,7 +819,11 @@ class Synthesizer:
         billing: str | Callable[[], str | None] | None = None,
         own_session: str | None = None,
         route: Callable[[str], LearnerRoute | None] | None = None,
+        projects: Callable[[], dict[str, str]] | None = None,
     ) -> None:
+        # The host's projects, scope -> name (blocking; run in a thread), for
+        # the one-time sort (fluid.codemode.sorting). None: no sort.
+        self._projects = projects
         # The journal is shared by every chat of the store, so a pass can read
         # other chats' entries. With ``route``, an entry stamped with another
         # chat's session (not ``own_session``) is learned on that chat's own
@@ -1304,7 +1308,7 @@ class Synthesizer:
             self._log_pass("reflection", [], error=self.last_error, retry_after_s=retry,
                            counts_toward_yield=False, extra={"outcome": "error"})
             return []
-        changed = list(changed) + await self._merge_rules_safe()
+        changed = list(changed) + await self._merge_rules_safe() + await self._sort_safe()
         await self._notify(changed)
         return changed
 
@@ -1344,7 +1348,7 @@ class Synthesizer:
             except Exception as exc:  # consolidation is opportunistic, never fatal
                 self._consolidation_failed(f"{type(exc).__name__}: {exc}")
         if not (self.last_pass_failed or self.last_pass_skipped):
-            changed = list(changed) + await self._merge_rules_safe()
+            changed = list(changed) + await self._merge_rules_safe() + await self._sort_safe()
         await self._notify(changed)
         return changed
 
@@ -2010,6 +2014,23 @@ class Synthesizer:
                 pass
             self._log_pass(RULE_MERGE_KIND, [], error=error, counts_toward_yield=False,
                            retry_after_s=CONSOLIDATE_RETRY_SECONDS)
+        return []
+
+    async def _sort_safe(self) -> list[str]:
+        """The one-time sort (fluid.codemode.sorting), never fatal to the pass
+        it follows. A call that failed is claimed already and waits."""
+        if self._projects is None or not self.enabled(refresh=True):
+            return []
+        try:
+            projects = await asyncio.to_thread(self._projects)
+            with journal_lock(self._store.root / SYNTHESIS_LOCK) as held:
+                if held:
+                    return await asyncio.wait_for(sorting.sort_memories(self, projects), timeout=self._pass_timeout)
+        except InferenceBudgetExhausted:
+            self._latch_spent_day()
+        except Exception as exc:  # noqa: BLE001 — opportunistic, like the merge
+            self._log_pass(sorting.SORT_KIND, [], error=f"{type(exc).__name__}: {exc}", counts_toward_yield=False,
+                           retry_after_s=sorting.RETRY_SECONDS)
         return []
 
     async def merge_duplicate_rules(self) -> list[str]:

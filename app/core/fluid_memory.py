@@ -284,6 +284,15 @@ def learner_enabled() -> bool:
         return False
 
 
+def project_names() -> dict[str, str]:
+    """The installation's projects by the scope their memories are kept under.
+    Blocking."""
+    from app.db.projects_v2 import list_projects_v2
+
+    return {f"project:{row['id']}": row["name"] for row in list_projects_v2()
+            if row.get("name") and (row.get("settings") or {}).get("forgotten") is not True}
+
+
 def learner_billing(provider_type: str | None, auth_mode: str | None) -> str | None:
     """How a learner pass on a provider row of this shape is billed:
     ``"subscription"`` for a flat-rate sign-in (ChatGPT, SuperGrok, a Claude

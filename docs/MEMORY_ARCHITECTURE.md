@@ -357,6 +357,17 @@ rules (valid 90 days from its last use, least used archived past 160). A new
 learned rule past the 24-rule limit archives the learned rule changed longest
 ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
 
+**The one-time sort.** Most memories saved before this counted everywhere, also
+those about one project. After a learner pass `sorting.sort_memories` reads the
+global ones once per store, on the closing chat's model, with the names of the
+installation's projects, and `FactStore.move` has the ones about a single
+project count there. It goes by what a memory says, not by the chat it came
+from. Doubt, two projects of one name, a memory written on the Memory page and
+one that counted in a project before all stay as they are. A move changes only
+the scope, so a correction made on another worker meanwhile wins, and it is
+noted as learned: New and Undo on Settings > Memory. Progress is
+`meta.json["memory_sort"]`; a failed or stopped call waits six hours.
+
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word
 for word. They are not facts: they live in the store's `grants` field

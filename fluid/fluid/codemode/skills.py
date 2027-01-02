@@ -1971,6 +1971,10 @@ class SkillStore:
         return self._facts.retire(memory_id, reason=reason, expected_revision=expected_revision,
                                   automatic=automatic)
 
+    def move_memory(self, memory_id: str, scope: str, *, expected_revision: int, undo: bool = False) -> bool:
+        """Have one memory count in another place (:meth:`FactStore.move`)."""
+        return self._facts.move(memory_id, scope, expected_revision=expected_revision, undo=undo)
+
     def propose_memory_supersession(self, old_id: str, new_id: str, *, old_revision: int, new_revision: int,
                                     protected_conflict: bool = False, merged_rule: bool = False) -> bool:
         return self._facts.propose_supersession(old_id, new_id, old_revision=old_revision, new_revision=new_revision,
@@ -2670,6 +2674,18 @@ class SkillStore:
     def set_rule_merge(self, record: dict) -> None:
         meta = self._load_meta()
         meta["rule_merge"] = dict(record)
+        self._save_meta(meta)
+
+    # ``meta.json["memory_sort"]``: ``version`` once done, ``read`` (the IDs
+    # sorted so far) and ``retry_at`` (see fluid.codemode.sorting).
+
+    def memory_sort(self) -> dict:
+        record = self._load_meta().get("memory_sort")
+        return dict(record) if isinstance(record, dict) else {}
+
+    def set_memory_sort(self, record: dict) -> None:
+        meta = self._load_meta()
+        meta["memory_sort"] = dict(record)
         self._save_meta(meta)
 
     # ─── learner yield (see Synthesizer._track_yield) ─────────────────────

@@ -153,6 +153,12 @@ def _news(entry):
     return change if change and time.time() - change["at"] < NEW_FOR_SECONDS else None
 
 
+def _only_moved(entry, past):
+    """Whether only where ``entry`` counts changed since ``past``."""
+    return bool(past) and past["text"] == entry["text"] and past.get("key", entry.get("key")) == entry.get("key") and (
+        past.get("scope") not in (None, entry.get("scope", "global")))
+
+
 def _previous_text(entry, past, project_names):
     """What Undo brings back, None when it deletes: where it counted and a
     rule's earlier models are named when they changed."""
@@ -179,6 +185,7 @@ def _item(entry, status, project_names):
     protected = bool(entry.get("protected"))
     rule = _rule_fields(entry)
     news = _news(entry) if status == "active" else None
+    moved = bool(news) and _only_moved(entry, news["before"])
     return {
         "id": entry["id"],
         "revision": entry.get("revision", 1),
@@ -192,7 +199,8 @@ def _item(entry, status, project_names):
         # A lasting permission in the owner's own words: listed and deleted, never edited.
         "permission": standing.is_key(entry["id"]),
         "new": bool(news),
-        "previous_text": _previous_text(entry, news["before"], project_names) if news else None,
+        "previous_text": None if moved or not news else _previous_text(entry, news["before"], project_names),
+        "moved_from": _scope_label(news["before"]["scope"], project_names) if moved else None,
         "source": entry.get("provenance", "session"),
         "scope": scope,
         "scope_label": _scope_label(scope, project_names),
@@ -350,6 +358,12 @@ def _undo(memory_id, body):
             return {"deleted": memory_id}
         # Where it counted and its evidence come back with it, and for a rule its models.
         scope = past.get("scope")
+        if _only_moved(old, past) and all(past.get(k) == old.get(k) for k in ("provenance", "saved_by")):
+            # Only where it counts changed: the words, and whose they are, stay.
+            if not store.move_memory(memory_id, scope, expected_revision=body.expected_revision, undo=True):
+                raise HTTPException(409, "Another memory already has its place there. Edit or delete that one instead.")
+            _make_room(store, old, scope, memory_id)
+            return {"restored": _saved(store, memory_id)}
         fields = {"when": past.get("when") or old.get("when")}
         if _is_rule(old):
             key = past.get("key") or old["key"]
@@ -358,11 +372,16 @@ def _undo(memory_id, body):
         store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision, scope=scope,
                           provenance=past.get("provenance") or old.get("provenance"), durable=bool(old.get("durable")), automatic=True, undo=past,
                           **fields)
-        if _is_rule(old) and scope and scope != old.get("scope", "global"):
-            from fluid.codemode.continual import make_room_for_rules
-
-            make_room_for_rules(store, scope, {memory_id})  # it is one more there
+        _make_room(store, old, scope, memory_id)
         return {"restored": _saved(store, memory_id)}
+
+
+def _make_room(store, old, scope, memory_id):
+    """A learned rule that went back to another place is one more there."""
+    if _is_rule(old) and scope and scope != old.get("scope", "global"):
+        from fluid.codemode.continual import make_room_for_rules
+
+        make_room_for_rules(store, scope, {memory_id})
 
 
 def _forget_learned(store, memory_id, expected_revision):

@@ -45,6 +45,7 @@ export interface LearnerPass {
 	memories: number;
 	/** Near-duplicates archived into this pass's rules. */
 	merged?: number;
+	moved?: number;
 	/** Their text (null when the archive no longer holds it). */
 	merged_rules?: { id: string; text: string | null }[];
 	input_tokens: number | null;
@@ -125,6 +126,11 @@ export function passSummary(p: LearnerPass): string {
 	if (p.outcome === 'error') return `Failed${p.error_kind ? ` (${p.error_kind})` : ''}`;
 	const merged = p.merged ?? 0;
 	const mergedText = `${merged} ${merged === 1 ? 'duplicate' : 'duplicates'} merged`;
+	if (p.kind === 'memory-sort') {
+		const moved = p.moved ?? 0;
+		if (!moved) return 'Checked where memories apply · none moved';
+		return `${moved} ${moved === 1 ? 'memory' : 'memories'} moved to the project ${moved === 1 ? "it's" : "they're"} about`;
+	}
 	if (p.kind === 'rule-merge') {
 		if (!merged) return 'Checked for duplicates · none found';
 		const into = p.rules.length;

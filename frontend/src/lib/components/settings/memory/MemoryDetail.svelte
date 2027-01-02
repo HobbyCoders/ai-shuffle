@@ -162,7 +162,11 @@
 				{/if}
 				{#if item?.new}
 					<InlineBanner tone="info">
-						{item.previous_text ? 'Updated from your chats' : 'Learned from your chats'} {agoText(item.updated_at)}.
+						{#if item.moved_from}
+							Moved from {item.moved_from} to {item.scope_label}.
+						{:else}
+							{item.previous_text ? 'Updated from your chats' : 'Learned from your chats'} {agoText(item.updated_at)}.
+						{/if}
 						{#snippet actions()}
 							<button type="button" class="st-btn sm" disabled={saving || dirty} onclick={undo}>Undo</button>
 						{/snippet}

@@ -801,7 +801,7 @@ def learned_change(entry):
     words two workers wrote apart: each replaced something else, and both must
     offer the same."""
     note = entry.get("learned")
-    if not note or entry.get("protected"):
+    if not note:
         return None
     tips = _tips(entry)
     if len(tips) > 1 or _edit_key(note["edit"]) != _edit_key(tips[0]):
@@ -2665,6 +2665,49 @@ class FactStore:
             self._write(doc)
             return True
 
+    def move(self, memory_id, scope, *, expected_revision, undo=False):
+        """Have one live memory count in ``scope`` instead of where it did,
+        and change nothing else about it: not its words, who said them or
+        when, so a move never outranks a newer correction on another worker.
+        The sort of what was saved as global uses it (fluid.codemode.sorting):
+        the move is noted as learned, so the owner can undo it, also for a
+        memory saved at the user's request. ``undo`` moves it back, and notes
+        nothing. False when it cannot count there: it is gone or replaced, or
+        its slot there is taken, forgotten or full."""
+        with file_transaction(self.lock):
+            doc = self._prepare()
+            old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
+            if old is None or old.get("superseded_by") or old.get("scope", "global") == scope:
+                return False
+            if old.get("revision", 1) != expected_revision:
+                raise ValueError("Memory changed since it was read; recall it before retrying")
+            key = old.get("key")
+            fence, barrier = _fence_fingerprint(old["text"], key), doc.get("forgotten", "")
+            if (any(fence in t.get("fingerprints", []) or (key and t.get("key") == key and t.get("scope") == scope)
+                    for t in doc["tombstones"])
+                    or barrier_contains(barrier, "text:" + fence) or (key and barrier_contains(barrier, f"key:{scope}:{key}"))):
+                if undo:
+                    raise ValueError("This fact was forgotten; an explicit restore request is required")
+                return False
+            if key and any(e.get("key") == key and e.get("scope", "global") == scope for e in doc["entries"]):
+                return False
+            from fluid.codemode.behavior import MAX_LEARNED_RULES
+            if not undo and _is_rule_key(key) and not old.get("protected") and _learned_rules(doc, scope) >= MAX_LEARNED_RULES:
+                return False
+            now = time.time()
+            before = _version_kept(old, now)
+            self._bump_metadata(doc, old)
+            edit = _edit_id(old, old["text"], old.get("protected"), old["revision"], doc["store_id"])
+            old.update(scope=scope, edits=[*_edits(old), edit][-MAX_EDITS:],
+                       history=[*(old.get("history") or []), before][-MAX_HISTORY:])
+            old.pop("twins", None)
+            old.pop("learned", None)
+            if not undo:
+                _note_learned(old, now, True)
+            self._maintain(doc, keep=old["id"])
+            self._write(doc)
+            return True
+
     def retire(self, memory_id, *, reason, expected_revision=None, automatic=False):
         """Move one unprotected fact into the archive, where Recall still finds it.
 
@@ -3060,9 +3103,10 @@ class FactStore:
                     # Two edits of one fact that did not know of each other.
                     # Of two archived copies every worker takes the same: one that
                     # lost to a newer version, which nothing brings back, then by
-                    # what replaced it.
+                    # what replaced it. Of two moved apart (move), by the place.
                     first, second = sorted((old, entry), reverse=True, key=lambda e: (
-                        standing_order(e), e.get("retired_reason") == NOT_STANDING, str(e.get("superseded_by") or "")))
+                        standing_order(e), e.get("retired_reason") == NOT_STANDING, str(e.get("superseded_by") or ""),
+                        str(e.get("scope", "global"))))
                     if (second.get("retired_reason") == NOT_STANDING and not first.get("retired_at")
                             and {_edit_key(t) for t in _tips(first)} <= {_edit_key(t) for t in _tips(second)}
                             - {_edit_key(first.get("lost_as") or "")}):

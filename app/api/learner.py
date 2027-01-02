@@ -158,7 +158,9 @@ def _activity(store, rule_text: dict[str, str],
         merged = list(dict.fromkeys(c.split(":", 1)[1] for c in changed if c.startswith("merged-rule:")))
         # A pass that changed something without a model call (a deterministic
         # merge) did its work: it is not "skipped".
-        landed = bool(rules or merged)
+        # Memories the one-time sort had count in the project they are about.
+        moved = sum(1 for c in changed if c.startswith("moved-memory:"))
+        landed = bool(rules or merged or moved)
         usage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
         error = str(row.get("error") or "")
         reflected = row.get("kind") == "reflection"
@@ -172,6 +174,7 @@ def _activity(store, rule_text: dict[str, str],
             # Near-duplicate rules archived into the pass's rules, each
             # pointing at the rule it was merged into: the owner sees what went.
             "merged": len(merged),
+            "moved": moved,
             "merged_rules": [{"id": rid, "text": archived_text.get(rid) or rule_text.get(rid)}
                              for rid in merged],
             "input_tokens": int(usage.get("input_tokens") or 0) or None,
