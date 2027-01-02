@@ -204,3 +204,85 @@ async def test_two_workers_sorting_apart_end_alike(tmp_path, apart):
     (x,), (y,) = (s._facts.snapshot()["entries"] for s in (a, b))
     assert x["scope"] == y["scope"] != "global" and x["text"] == y["text"]
     assert bool(facts.learned_change(x)) == bool(facts.learned_change(y))
+
+
+async def test_what_it_replaced_does_not_come_back(tmp_path):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deploys by hand.")
+    new = save(store, "The website deploys with make release.", replaces=[old.id])
+    texts = ["When changing the website: check it on a phone.", "When changing the website: look at it on a phone."]
+    keeper, twin = (store.save_memory(t, provenance="user", durable=True, key=behavior.rule_key("all", t),
+                                      when="When working with the owner", source_session="chat") for t in texts)
+    merging = synth(store, Reply(lambda p: f'<merge-rules keep="{keeper.id}" replaces="{twin.id}"/>'))
+    assert f"merged-rule:{twin.id}" in await merging.merge_duplicate_rules()
+    live = {m.id for m in store.memories()}
+    assert await sort(store, about(website="Website")) == []
+    assert {m.id for m in store.memories()} == live == {new.id, keeper.id}
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_an_undo_wins_over_a_sort_made_apart(tmp_path, first):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    kept = save(a, "The website deploys with make release.")
+    sync(a, b)
+    for store in (a, b):
+        await sort(store, about(website="Website"))
+    a.move_memory(kept.id, "global", expected_revision=entry(a, kept.id)["revision"], undo=True)
+    for _ in range(2):
+        sync(*((a, b) if first == "a" else (b, a)))
+    for store in (a, b):
+        only, = store._facts.snapshot()["entries"]
+        assert only["scope"] == "global" and not sorting.sortable(only)
+
+
+async def test_a_memory_from_before_scopes_goes_back_to_everywhere(tmp_path):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys with make release.")
+    doc = store._facts.snapshot()
+    doc["entries"][0].pop("scope")
+    store._save_memories(doc)
+    assert await sort(store, about(website="Website"))
+    assert facts.learned_change(entry(store, kept.id))["before"]["scope"] == "global"
+
+
+async def test_a_move_that_could_not_be_written_is_tried_again(tmp_path, monkeypatch):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys with make release.")
+    move = SkillStore.move_memory
+
+    def full(*a, **k):
+        raise facts.MemoryStorageError("disk full")
+    monkeypatch.setattr(SkillStore, "move_memory", full)
+    await sort(store, about(website="Website"))
+    monkeypatch.setattr(SkillStore, "move_memory", move)
+    assert "version" not in store.memory_sort() and store.memory_sort()["read"] == []
+    store.set_memory_sort({**store.memory_sort(), "retry_at": 0})
+    assert await sort(store, about(website="Website")) == [f"moved-memory:{kept.id}"]
+
+
+async def test_a_memory_is_read_whole(tmp_path):
+    store = SkillStore(tmp_path)
+    save(store, "The website deploys with make release. " + "Then wait a while. " * 90 + "The shop does the same.")
+    model = about()
+    await sort(store, model)
+    assert "The shop does the same." in model.prompts[0]
+
+
+async def test_two_projects_for_one_memory_move_it_to_neither(tmp_path):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website and the shop deploy with make release.")
+    both = "\n".join(f'<about id="{kept.id}" project="P{n}"/>' for n in (1, 2))
+    assert await sort(store, Reply(lambda p: both)) == []
+    assert entry(store, kept.id)["scope"] == "global"
+
+
+async def test_what_landed_before_a_failure_is_on_the_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(sorting, "PROMPT_CHARS", 10)
+    store = SkillStore(tmp_path)
+    first = save(store, "The website deploys by hand.")
+    save(store, "The shop sells tea.")
+    failing = about(website="Website", shop="Shop")
+    failing.fail = {2}
+    assert await sort(store, failing) == [f"moved-memory:{first.id}"]
+    row = json.loads((tmp_path / ".synthesis-log.jsonl").read_text().splitlines()[-1])
+    assert row["changed"] == [f"moved-memory:{first.id}"] and row["error"] and row["usage"]

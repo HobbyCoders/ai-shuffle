@@ -19,12 +19,13 @@ import time
 from collections import Counter
 from typing import Any
 
+from fluid.codemode.facts import MemoryStorageError
+
 SORT_VERSION = 1
 SORT_KIND = "memory-sort"
 RETRY_SECONDS = 6 * 3600.0
-#: How much one call lists, and how much of one memory.
+#: How much one call lists. A memory is always listed whole.
 PROMPT_CHARS = 24_000
-MEMORY_CHARS = 700
 
 _ABOUT_RE = re.compile(r'<about\s+id="([A-Za-z0-9_:.\-]{1,160})"\s+project="(P[0-9]{1,4})"\s*/>')
 
@@ -65,7 +66,7 @@ def _listing(places: list[tuple[str, str]], entries: list[dict]) -> tuple[str, l
     left, shown = PROMPT_CHARS, []
     for entry in entries:
         when = " ".join(str(entry.get("when") or "").split())
-        block = f"[{entry['id']}] {when}\n{' '.join(entry['text'].split())[:MEMORY_CHARS]}\n"
+        block = f"[{entry['id']}] {when}\n{' '.join(entry['text'].split())}\n"
         if shown and len(block) > left:
             break
         left -= len(block)
@@ -74,8 +75,9 @@ def _listing(places: list[tuple[str, str]], entries: list[dict]) -> tuple[str, l
     return "\n".join(lines), shown
 
 
-async def sort_memories(synth: Any, projects: dict[str, str]) -> list[str]:
-    """Sort what is left to sort; the IDs moved, as pass-log changes.
+async def sort_memories(synth: Any, projects: dict[str, str], moved: list[str], usage: dict[str, int]) -> None:
+    """Sort what is left to sort. ``moved`` (the IDs, as pass-log changes) and
+    ``usage`` are filled as it goes: a call that fails keeps what landed.
 
     ``projects`` maps a scope to its project's name. Two projects of one name
     cannot be told apart, so memories about either stay. Each call is claimed
@@ -84,44 +86,48 @@ async def sort_memories(synth: Any, projects: dict[str, str]) -> list[str]:
     store = synth._store
     record = store.memory_sort()
     if int(record.get("version") or 0) >= SORT_VERSION or time.time() < float(record.get("retry_at") or 0):
-        return []
+        return
     named = Counter(name.casefold() for name in projects.values())
     places = sorted((scope, name) for scope, name in projects.items() if named[name.casefold()] == 1)
     if not places:
-        return []
+        return
+
+    def spent(more: Any) -> None:
+        for k, v in (more or {}).items():
+            if isinstance(v, int):
+                usage[k] = usage.get(k, 0) + v
+
     read = {str(i) for i in record.get("read") or []}
     todo = [e for e in store._facts.snapshot(read_only=True)["entries"] if e["id"] not in read and sortable(e)]
-    moved: list[str] = []
-    usage: dict[str, int] = {}
-    called = False
     while todo:
         prompt, shown = _listing(places, todo)
         synth._budget(refresh=True)
         synth._apply_target()
         synth._size_request()
         if synth._backing_off(synth.backoff_key()):
-            break
+            return
         store.set_memory_sort({"read": sorted(read), "retry_at": time.time() + RETRY_SECONDS})
-        called = True
-        text, spent = await synth._complete(prompt, SYSTEM, reserve=0)
-        for k, v in (spent or {}).items():
-            if isinstance(v, int):
-                usage[k] = usage.get(k, 0) + v
-        listed = {e["id"]: e for e in shown}
+        try:
+            text, more = await synth._complete(prompt, SYSTEM, reserve=0)
+        except Exception as exc:
+            spent(getattr(exc, "usage", None))
+            raise
+        spent(more)
+        named_for: dict[str, set[int]] = {}
         for memory_id, place in _ABOUT_RE.findall(text or ""):
-            entry, n = listed.pop(memory_id, None), int(place[1:])
-            if entry is None or not 1 <= n <= len(places):
-                continue
+            named_for.setdefault(memory_id, set()).add(int(place[1:]))
+        for entry in shown:
+            about = named_for.get(entry["id"], set())
+            if len(about) != 1 or not 1 <= (n := next(iter(about))) <= len(places):
+                continue  # two projects are not one
             try:
-                if store.move_memory(memory_id, places[n - 1][0], expected_revision=entry.get("revision", 1)):
-                    moved.append(f"moved-memory:{memory_id}")
+                if store.move_memory(entry["id"], places[n - 1][0], expected_revision=entry.get("revision", 1)):
+                    moved.append(f"moved-memory:{entry['id']}")
+            except MemoryStorageError:
+                raise  # not written: this call's memories are read again
             except ValueError:
                 continue  # changed meanwhile: its new version is as its writer wants it
         read.update(e["id"] for e in shown)
         todo = todo[len(shown):]
         store.set_memory_sort({"read": sorted(read)})
-    else:
-        store.set_memory_sort({"version": SORT_VERSION, "at": time.time()})
-    if called:
-        synth._log_pass(SORT_KIND, moved, usage=usage or None, ran=True, counts_toward_yield=False)
-    return moved
+    store.set_memory_sort({"version": SORT_VERSION, "at": time.time()})

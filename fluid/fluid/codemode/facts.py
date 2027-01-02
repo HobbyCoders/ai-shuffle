@@ -813,6 +813,12 @@ def learned_change(entry):
     return before and {"at": note["at"], "before": before}
 
 
+def _put_back(entry):
+    """Whether ``entry`` counts everywhere after it counted in one project."""
+    return entry.get("scope", "global") == "global" and any(
+        h.get("scope", "global") != "global" for h in entry.get("history") or [])
+
+
 def _valid_note(note):
     return (isinstance(note, dict) and isinstance(note.get("edit"), str) and _EDIT.fullmatch(note["edit"])
             and type(note.get("at")) in (int, float) and math.isfinite(note["at"]) and type(note.get("replaced")) is bool)
@@ -2672,8 +2678,10 @@ class FactStore:
         The sort of what was saved as global uses it (fluid.codemode.sorting):
         the move is noted as learned, so the owner can undo it, also for a
         memory saved at the user's request. ``undo`` moves it back, and notes
-        nothing. False when it cannot count there: it is gone or replaced, or
-        its slot there is taken, forgotten or full."""
+        nothing. False when it cannot count there: it is gone or replaced,
+        its slot there is taken, forgotten or full, or it replaced a memory
+        that counts elsewhere, which would then stand again
+        (:meth:`_repair_supersession_links`)."""
         with file_transaction(self.lock):
             doc = self._prepare()
             old = next((e for e in doc["entries"] if e["id"] == memory_id), None)
@@ -2691,11 +2699,14 @@ class FactStore:
                 return False
             if key and any(e.get("key") == key and e.get("scope", "global") == scope for e in doc["entries"]):
                 return False
+            if scope != "global" and any(e.get("superseded_by") == global_id(old) and e.get("scope", "global") != scope
+                                         for e in doc["entries"] + doc["archived"]):
+                return False
             from fluid.codemode.behavior import MAX_LEARNED_RULES
             if not undo and _is_rule_key(key) and not old.get("protected") and _learned_rules(doc, scope) >= MAX_LEARNED_RULES:
                 return False
             now = time.time()
-            before = _version_kept(old, now)
+            before = {**_version_kept(old, now), "scope": old.get("scope", "global")}
             self._bump_metadata(doc, old)
             edit = _edit_id(old, old["text"], old.get("protected"), old["revision"], doc["store_id"])
             old.update(scope=scope, edits=[*_edits(old), edit][-MAX_EDITS:],
@@ -3103,10 +3114,11 @@ class FactStore:
                     # Two edits of one fact that did not know of each other.
                     # Of two archived copies every worker takes the same: one that
                     # lost to a newer version, which nothing brings back, then by
-                    # what replaced it. Of two moved apart (move), by the place.
+                    # what replaced it. Of two moved apart (move) the one the
+                    # owner put back, then by the place.
                     first, second = sorted((old, entry), reverse=True, key=lambda e: (
                         standing_order(e), e.get("retired_reason") == NOT_STANDING, str(e.get("superseded_by") or ""),
-                        str(e.get("scope", "global"))))
+                        _put_back(e), str(e.get("scope", "global"))))
                     if (second.get("retired_reason") == NOT_STANDING and not first.get("retired_at")
                             and {_edit_key(t) for t in _tips(first)} <= {_edit_key(t) for t in _tips(second)}
                             - {_edit_key(first.get("lost_as") or "")}):

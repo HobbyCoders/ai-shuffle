@@ -287,10 +287,10 @@ def learner_enabled() -> bool:
 def project_names() -> dict[str, str]:
     """The installation's projects by the scope their memories are kept under.
     Blocking."""
+    from app.core.project_remote import is_live
     from app.db.projects_v2 import list_projects_v2
 
-    return {f"project:{row['id']}": row["name"] for row in list_projects_v2()
-            if row.get("name") and (row.get("settings") or {}).get("forgotten") is not True}
+    return {f"project:{row['id']}": row["name"] for row in list_projects_v2() if row.get("name") and is_live(row)}
 
 
 def learner_billing(provider_type: str | None, auth_mode: str | None) -> str | None:

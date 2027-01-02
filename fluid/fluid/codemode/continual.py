@@ -2021,17 +2021,27 @@ class Synthesizer:
         it follows. A call that failed is claimed already and waits."""
         if self._projects is None or not self.enabled(refresh=True):
             return []
+        moved: list[str] = []
+        usage: dict[str, int] = {}
+        error: str | None = None
         try:
             projects = await asyncio.to_thread(self._projects)
             with journal_lock(self._store.root / SYNTHESIS_LOCK) as held:
                 if held:
-                    return await asyncio.wait_for(sorting.sort_memories(self, projects), timeout=self._pass_timeout)
+                    await asyncio.wait_for(sorting.sort_memories(self, projects, moved, usage), timeout=self._pass_timeout)
         except InferenceBudgetExhausted:
             self._latch_spent_day()
+        except asyncio.CancelledError:
+            error = "CancelledError: stopped before every memory was read"
+            raise
         except Exception as exc:  # noqa: BLE001 — opportunistic, like the merge
-            self._log_pass(sorting.SORT_KIND, [], error=f"{type(exc).__name__}: {exc}", counts_toward_yield=False,
-                           retry_after_s=sorting.RETRY_SECONDS)
-        return []
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            # What landed is on the record also when a later call did not.
+            if moved or usage or error:
+                self._log_pass(sorting.SORT_KIND, moved, error=error, usage=usage or None, ran=bool(usage),
+                               counts_toward_yield=False, retry_after_s=sorting.RETRY_SECONDS if error else None)
+        return moved
 
     async def merge_duplicate_rules(self) -> list[str]:
         """Fold the near-duplicate learned rules a store already holds
