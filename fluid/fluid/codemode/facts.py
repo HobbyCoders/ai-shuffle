@@ -423,7 +423,7 @@ def _contending(doc: dict, now: float) -> list[dict]:
     trimming archived. An expired copy is on its way back to the archive (see
     FactStore._maintain), so it does not contend for its old slot."""
     return [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
-            if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+            if not is_superseded(e) and not expired(e, now)]
 
 
 def _slot(e: dict) -> tuple:
@@ -991,25 +991,25 @@ def usefulness(entry):
     return activity + min(int(entry.get("uses") or 0), MAX_USE_CREDIT) * USE_CREDIT
 
 
-#: Why builds with a limit of 24 learned rules archived one. Never a withdrawal:
-#: such a rule comes back, also from a worker that still has that limit.
-OLD_RULE_ROOM = "made room for a newer learned rule"
+def lasting(entry):
+    """Whether ``entry`` never expires: what the owner saved, and a live
+    learned rule. Every chat a rule applies to reads it in full, which nothing
+    counts as a use, so by its dates alone it would end 90 days after it was
+    taught. One naming a branch goes stale with it, and still does."""
+    return bool(entry.get("protected")) or (
+        _is_rule_key(entry.get("key")) and not entry.get("retired_at") and not is_superseded(entry)
+        and not volatile(entry.get("text")))
 
 
-def _kept_rule(entry, now):
-    """Undo what age alone did to a learned rule (in place). One archived for
-    the old limit competes for room like any other. A live one is renewed:
-    every chat it applies to reads it in full, which nothing counts as a use,
-    so 90 days later it would expire. Derived alike on every worker, so
-    neither is an edit."""
-    if not _is_rule_key(entry.get("key")) or entry.get("protected"):
-        return
-    if entry.get("retired_reason") == OLD_RULE_ROOM:
-        entry.pop("retired_at", None)
-        entry.pop("retired_reason")
-    elif not entry.get("retired_at") and not is_superseded(entry) and not volatile(entry.get("text")) \
-            and 0 < float(entry.get("expires_at") or 0) < now + AGENT_TTL / 2:
-        entry["expires_at"] = now + AGENT_TTL
+def expired(entry, now):
+    return not lasting(entry) and entry.get("expires_at", now + 1) <= now
+
+
+def purged_at(entry):
+    """When an archived entry is removed for good. A lesson can be far past
+    its own date when it is replaced or retired, so its time in the archive
+    counts from then."""
+    return max(float(entry.get("expires_at", math.inf)), float(entry.get("retired_at") or 0)) + ARCHIVE_RETENTION
 
 
 def _in_pool(entry):
@@ -1306,18 +1306,6 @@ class FactStore:
         for key in ("entries", "archived", "tombstones"):
             if not isinstance(doc.get(key), list):
                 doc[key] = []
-        now = time.time()
-        for e in doc["entries"]:
-            if isinstance(e, dict):
-                _kept_rule(e, now)
-        back = [e for e in doc["archived"] if isinstance(e, dict) and e.get("retired_reason") == OLD_RULE_ROOM
-                and float(e.get("expires_at") or now + 1) > now]
-        for e in back:
-            _kept_rule(e, now)
-        if back:
-            came = {id(e) for e in back}
-            doc["archived"] = [e for e in doc["archived"] if id(e) not in came]
-            doc["entries"] += back
         # A Recall or a delivery renews an agent fact without rewriting it:
         # its stored expiry is a floor, extended by its latest local use.
         for e in doc["entries"] + doc["archived"]:
@@ -1376,14 +1364,13 @@ class FactStore:
                 self._classify(entry, now)
             # Show expiry as the next write will store it (Recall, the index
             # and replication read without the lock; see _maintain).
-            expired = [e for e in doc["entries"] if isinstance(e, dict) and not e.get("protected")
-                       and e.get("expires_at", now + 1) <= now]
-            if expired:
-                gone = {id(e) for e in expired}
+            over = [e for e in doc["entries"] if isinstance(e, dict) and expired(e, now)]
+            if over:
+                gone = {id(e) for e in over}
                 doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
-                doc["archived"] += expired
+                doc["archived"] += over
             doc["archived"] = [e for e in doc["archived"] if not isinstance(e, dict) or e.get("protected")
-                               or e.get("expires_at", now + 1) + ARCHIVE_RETENTION > now]
+                               or purged_at(e) > now]
             if derive:
                 # What the next maintenance pass derives (repaired links,
                 # settled contention), shown now. Never for a replica: a repair
@@ -1532,7 +1519,7 @@ class FactStore:
                         _learned_rules(doc, old.get("scope", "global")) < MAX_LEARNED_RULES if _is_rule_key(old.get("key"))
                         else sum(_in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE)
                     if (old.get("retired_reason") == "superseded" and room
-                            and (old.get("protected") or old.get("expires_at", now + 1) > now)):
+                            and not expired(dict(old, retired_at=None), now)):
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
                         if not any(e is old for e in doc["entries"]):
                             doc["entries"].append(old)
@@ -1561,19 +1548,19 @@ class FactStore:
         # Expiry does not become a forget tombstone. It travels with the fact
         # so replaying an old snapshot cannot renew its lifetime. An expired
         # live fact moves to the archive, where Recall still finds it and a
-        # save brings it back; ARCHIVE_RETENTION after its expiry it is
-        # removed for good. User-saved facts never expire.
+        # save brings it back; ARCHIVE_RETENTION after that (``purged_at``) it is
+        # removed for good. What is ``lasting`` never expires.
         # Lineage does not exempt inferred facts from TTL or storage caps.
         self._repair_supersession_links(doc)
         def retained(e):
             return bool(e.get("protected"))
-        expired = [e for e in doc["entries"] if not retained(e) and e.get("expires_at", now + 1) <= now]
-        if expired:
-            gone = {id(e) for e in expired}
+        over = [e for e in doc["entries"] if expired(e, now)]
+        if over:
+            gone = {id(e) for e in over}
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
-            doc["archived"] += expired
+            doc["archived"] += over
         ended = [e for e in doc["archived"] if not retained(e)
-                 and e.get("expires_at", now + 1) + ARCHIVE_RETENTION <= now]
+                 and purged_at(e) <= now]
         if ended:
             gone = {id(e) for e in ended}
             doc["archived"] = [e for e in doc["archived"] if id(e) not in gone]
@@ -3072,8 +3059,6 @@ class FactStore:
             for raw in snapshot.get("entries", []):
                 entry = dict(raw, id=ident(raw))
                 entry["text"] = validate_text(entry.get("text"))
-                if entry.get("retired_reason") == OLD_RULE_ROOM:
-                    _kept_rule(entry, time.time())
                 if not isinstance(entry.get("scope", "global"), str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", entry.get("scope", "global")):
                     raise ValueError("Invalid memory scope")
                 if entry.get("key") is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", str(entry["key"])):

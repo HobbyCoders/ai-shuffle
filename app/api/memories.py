@@ -212,7 +212,7 @@ def _item(entry, status, project_names):
         "created_at": entry.get("created_at") or None,
         "updated_at": entry.get("updated_at") or None,
         "last_recalled_at": entry.get("last_recalled_at") or None,
-        "expires_at": None if protected else entry.get("expires_at") or None,
+        "expires_at": None if facts.lasting(entry) else entry.get("expires_at") or None,
         "uses": int(entry.get("uses") or 0),
     }
 

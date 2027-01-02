@@ -94,10 +94,10 @@ def test_an_older_workers_archived_rules_do_not_all_come_back(tmp_path):
         assert oldest["text"] not in learned and kept.text in {m.text for m in live}
 
 
-def _learn(store, i):
+def _learn(store, i, on=""):
     from fluid.codemode import behavior
 
-    rule = f"When doing task {i}: use tool {i}."
+    rule = f"When doing task {i}{on}: use tool {i}."
     return store.save_memory(rule, provenance="user", durable=True, key=behavior.rule_key("all", rule),
                              when="When working with the owner")
 
@@ -130,8 +130,8 @@ def test_an_expired_rule_takes_no_place_from_a_live_one(tmp_path, monkeypatch):
     from fluid.codemode import behavior
 
     old, here = SkillStore(tmp_path / "old"), SkillStore(tmp_path / "here")
-    for i in range(behavior.MAX_LEARNED_RULES + 3):
-        _learn(old, i)
+    for i in range(behavior.MAX_LEARNED_RULES + 3):  # a rule naming a branch is the one kind that expires
+        _learn(old, i, on=" on branch feat/login" if i >= behavior.MAX_LEARNED_RULES else "")
     packet = old._facts.export()
     newest = sorted(packet["entries"], key=lambda e: e["updated_at"])[-3:]
     for entry in newest:

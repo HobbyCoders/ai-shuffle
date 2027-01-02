@@ -302,7 +302,7 @@ def make_room_for_rules(store, scope: str, keep: set[str]) -> list[str]:
         if len(retired) >= over:
             break
         try:
-            if store.retire_memory(stale.id, reason="past the limit of learned rules",
+            if store.retire_memory(stale.id, reason="made room for a newer learned rule",
                                    expected_revision=stale.revision, automatic=True):
                 retired.append(stale.id)
         except ValueError:

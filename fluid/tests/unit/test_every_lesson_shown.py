@@ -1,10 +1,11 @@
 """A lesson the owner taught stays, and the chats it applies to are shown it."""
 import time
 
-from fluid.codemode import behavior, continual, facts, reflection, skills
+from fluid.codemode import behavior, continual, facts, reflection
 from fluid.codemode.continual import Synthesizer
 from fluid.codemode.skills import SkillStore
-from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS
+from fluid.engine.compact_restore import RestorationQueue, RestorationSection
+from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS, HOOK_CONTEXT_INLINE_CHARS
 
 HERE = "project:here"
 
@@ -27,7 +28,8 @@ def test_the_first_lesson_of_fifty_is_still_kept_and_shown(tmp_path):
     store = SkillStore(tmp_path)
     first = teach(store, "When given a task: do the work yourself, no subagents.")
     for n in range(50):
-        teach(store, lesson(n))
+        newest = teach(store, lesson(n))
+        assert continual.make_room_for_rules(store, HERE, {newest.id}) == []
     assert first.id in {m.id for m in store.memories()}
     assert first.text in section(store) and "not shown for space" not in section(store)
 
@@ -65,33 +67,6 @@ def rules_of(store):
     return {m.text for m in store.memories() if behavior.is_rule_key(m.key)}
 
 
-def sync(a, b):
-    b._facts.merge(a._facts.export())
-    a._facts.merge(b._facts.export())
-
-
-def test_a_worker_with_the_old_limit_takes_no_lesson_from_the_others(tmp_path):
-    new, old = SkillStore(tmp_path / "new"), SkillStore(tmp_path / "old")
-    for n in range(30):
-        teach(new, lesson(n))
-    sync(new, old)
-    # What the old build did when it learned one more: archive the oldest, as an edit every worker takes.
-    stale = next(m for m in old.memories() if m.text == lesson(0))
-    assert old.retire_memory(stale.id, reason=facts.OLD_RULE_ROOM, automatic=True)
-    for _ in range(2):
-        sync(new, old)
-        assert lesson(0) in rules_of(new) and len(rules_of(new)) == 30
-
-
-def test_a_lesson_archived_for_the_old_limit_comes_back_and_a_withdrawn_one_does_not(tmp_path):
-    store = SkillStore(tmp_path)
-    for n, why in enumerate((facts.OLD_RULE_ROOM, "no longer true", "past the limit of learned rules")):
-        assert store.retire_memory(teach(store, lesson(n)).id, reason=why, automatic=True)
-    assert rules_of(store) == {lesson(0)}
-    teach(store, lesson(3))  # a write keeps it
-    assert rules_of(SkillStore(tmp_path)) == {lesson(0), lesson(3)}
-
-
 def test_a_lesson_does_not_expire_for_being_read_in_every_chat(tmp_path, monkeypatch):
     store = SkillStore(tmp_path)
     teach(store, lesson(0))
@@ -101,6 +76,24 @@ def test_a_lesson_does_not_expire_for_being_read_in_every_chat(tmp_path, monkeyp
     assert {m.text for m in store.memories()} == {lesson(0)}
     teach(store, lesson(1))
     assert rules_of(store) == {lesson(0), lesson(1)}
+
+
+def test_a_lesson_replaced_long_after_it_was_taught_can_still_be_brought_back(tmp_path, monkeypatch):
+    store = SkillStore(tmp_path)
+    old, other = teach(store, lesson(0)), teach(store, lesson(1))
+    real = time.time
+    late = [facts.AGENT_TTL + 2 * facts.ARCHIVE_RETENTION]
+    monkeypatch.setattr(facts.time, "time", lambda: real() + late[0])
+    for memory in (old, other):
+        store.retire_memory(memory.id, reason="made room for a newer learned rule", automatic=True)
+    teach(store, lesson(2))
+    assert [archived for _, archived in store.memories_by_id([old.id, other.id])] == [True, True]
+    assert teach(store, lesson(0)).id == old.id and rules_of(store) == {lesson(0), lesson(2)}
+    section(store)
+    late[0] += facts.ARCHIVE_RETENTION + 60
+    teach(store, lesson(3))
+    assert rules_of(store) == {lesson(0), lesson(2), lesson(3)}
+    assert store.memories_by_id([other.id]) == []
 
 
 def owner(text):
@@ -164,7 +157,40 @@ def test_a_group_too_long_for_one_merge_call_is_listed_in_parts(tmp_path):
     assert len(seen) == len(set(seen)) >= 149
 
 
-def test_a_compaction_has_room_to_put_all_of_it_back():
-    """Memory at every limit, and 4,000 characters for what goes back after it."""
-    memory = (facts.MAX_PROMPT_CHARS + facts.ALWAYS_CHARS + skills.ACT_SUMMARY_CHARS + behavior.RULES_PROMPT_CHARS)
-    assert memory + 4_000 <= COMPACT_CONTEXT_MAX_CHARS
+def test_an_expired_date_neither_ends_a_lesson_nor_wears_out_the_copy_kept_of_the_list(tmp_path, monkeypatch):
+    """A copy a worker on an older build sends late carries the old date."""
+    store, other = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    teach(store, lesson(0))
+    gone = teach(store, lesson(1))
+    store.retire_memory(gone.id, reason="no longer true", automatic=True)
+    packet = store._facts.export()
+    real = time.time
+    monkeypatch.setattr(facts.time, "time", lambda: real() + 2 * facts.AGENT_TTL)
+    other._facts.merge(packet)
+    assert rules_of(other) == {lesson(0)}
+    assert other._facts.export() == other._facts.export()  # nothing to publish again
+    drawn = []
+    monkeypatch.setattr(SkillStore, "_render_memory", lambda self, *a, _real=SkillStore._render_memory: (
+        drawn.append(1), _real(self, *a))[1])
+    assert lesson(0) in section(other) and section(other) and len(drawn) == 1
+
+
+def test_a_compaction_puts_back_memory_at_every_limit(tmp_path):
+    store = SkillStore(tmp_path)
+    for n in range(facts.ALWAYS_CHARS // 75):
+        store.save_memory(f"Always rule {n:02d}: " + "x" * 60, provenance="user", protected=True, always=True, scope=HERE)
+    for n in range(facts.MAX_AGENT_LIVE):
+        store.save_memory(f"Fact {n} about the build", when=f"When running `make target{n}` " + "y" * 90,
+                          provenance="session", durable=True, scope=HERE)
+    for n in range(90):
+        teach(store, lesson(n))
+    memory = section(store)
+    assert "more not shown for space" in memory and "omitted for space" in memory
+    queue = RestorationQueue("cmp", COMPACT_CONTEXT_MAX_CHARS)
+    queue.add([RestorationSection(name="instructions", text="i" * 8_000, cuttable=True),
+               RestorationSection(name="memory", text=memory, priority=3, cuttable=True)])
+    sent = ""
+    while queue.waiting:
+        sent += queue.take(HOOK_CONTEXT_INLINE_CHARS)
+        queue.acknowledge()
+    assert "more not shown for space" in sent and len(memory) > 24_000

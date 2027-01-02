@@ -2115,15 +2115,15 @@ class SkillStore:
         """:meth:`render_memory_section` uncached: the section, its plan, and
         when a fact's expiry next changes it."""
         from fluid.codemode.behavior import is_rule_key, render_section
-        from fluid.codemode.facts import ARCHIVE_RETENTION, visible_on
+        from fluid.codemode.facts import lasting, purged_at, visible_on
         # One read for live and archived facts, so the counts agree. No lock
         # file: a prompt render never waits for a writer.
         doc = self._facts.snapshot(read_only=True)
         valid_until = min((
-            float(e["expires_at"]) + kept_for
-            for state, kept_for in (("entries", 0), ("archived", ARCHIVE_RETENTION))
+            float(e["expires_at"]) if state == "entries" else purged_at(e)
+            for state in ("entries", "archived")
             for e in doc[state]
-            if isinstance(e, dict) and not e.get("protected") and e.get("expires_at")
+            if isinstance(e, dict) and not lasting(e) and e.get("expires_at")
         ), default=math.inf)
         local = doc["store_id"]
         entries = [self._facts._entry(e) for e in doc["entries"] if visible_on(e, local)]

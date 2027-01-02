@@ -243,8 +243,9 @@ class HeldMemory:
 def names_a_task(text: str) -> bool:
     """Whether ``text`` can rank memories: not a greeting, a bare "continue" or
     a slash command. The live adapter and a restored one must agree on it."""
+    from app.core.provider.fluid_transcript import is_slash_command_prompt
     from fluid.codemode.relevance import query_terms
-    return not text.lstrip().startswith("/") and bool(query_terms(text))
+    return not is_slash_command_prompt(text.lstrip()) and bool(query_terms(text))
 
 
 def initial_task_query(nodes: Sequence[Any]) -> str:

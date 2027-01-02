@@ -233,3 +233,10 @@ async def test_a_greeting_names_no_task_for_a_live_chat_or_a_restored_one(tmp_pa
         assert adapter._memory_section() == restored._memory_section()
     finally:
         await adapter.disconnect()
+
+
+def test_a_path_first_request_names_a_task_and_a_command_does_not():
+    from app.core.memory_reminder import names_a_task
+
+    assert names_a_task("/api/v1/payments returns 500; fix the webhook handler")
+    assert not any(map(names_a_task, ("/status now", "  /review the webhook", "continue", "hi")))

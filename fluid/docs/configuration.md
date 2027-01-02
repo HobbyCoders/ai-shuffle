@@ -625,7 +625,7 @@ What the child CLI is given, and what it is not:
   message that carried the note into the summary, so without this the model
   works without it until the next user message. The provider gets 5 seconds;
   one that fails, overruns or returns nothing is logged and skipped, and the
-  hook answers as before. Its sections share a 32,000-character bound: each
+  hook answers as before. Its sections share a 40,000-character bound: each
   has its own optional bound, they claim room in `priority` order and keep
   their given order in the note, and a section that does not fit whole is
   cut (only when marked `cuttable`, and only if at least 1,000 characters of
