@@ -51,7 +51,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
-from fluid.codemode import standing
+from fluid.codemode import echoes, standing
 from fluid.context.screening import redact_secrets
 
 LEARNER_SWITCH = "FLUID_MEMORY_LEARNER"
@@ -632,7 +632,8 @@ REFLECT_SYSTEM = """\
 You read one finished chat between the owner and an AI coding agent, once,
 and decide what later chats should know. The harness picked this chat because
 the owner corrected the agent, was frustrated, asked for something to be
-remembered, or the same friction repeated. Most chats still need little or
+remembered, may have said the same in an earlier chat, or the same friction
+repeated. Most chats still need little or
 nothing; never invent a lesson to fill the answer.
 
 Read [user] lines as the owner's words, [assistant] lines as the agent's
@@ -714,7 +715,7 @@ def owner_said(entries: list[dict]) -> str:
 
 
 def build_input(synth: Any, entries: list[dict], signals: list[str],
-                limit: int) -> str:
+                limit: int, said_before: Iterable[echoes.Echo] = ()) -> str:
     """The reflection prompt within ``limit`` characters: why the session was
     picked, the facts and rules in scope, then the conversation. When it does
     not fit, user turns are kept first, newest first; replies and friction
@@ -723,6 +724,7 @@ def build_input(synth: Any, entries: list[dict], signals: list[str],
     head += synth._memory_lines()
     head += synth._rule_lines(owner_said(entries))
     head += _brief_lines(entries)
+    head += echoes.lines_for(list(said_before))
     entries = [e for e in entries if e.get("kind") != PROMPT_KIND]
     head_text = "\n".join(head)
     room = max(2_000, min(limit, REFLECTION_INPUT_CHARS) - len(head_text) - 200)
@@ -1005,6 +1007,11 @@ async def _mark(synth: Any, state: ReflectionState, session: str, entries: list[
     except OSError as exc:
         # Not marked: the chat's next close reads these turns again.
         synth.last_error = f"reflection state not saved: {exc}"
+        return
+    try:
+        await asyncio.to_thread(echoes.note, synth._store, session, entries)
+    except OSError:
+        pass  # a repeat of these lines goes unnoticed, nothing more
 
 
 async def reflect(synth: Any) -> list[str]:
@@ -1073,6 +1080,9 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
     projects = Counter(e.get("project") for e in entries if e.get("project"))
     project = projects.most_common(1)[0][0] if projects else synth._project
     signals = gate(entries, continued=through > 0)
+    said_before = await asyncio.to_thread(echoes.find, store, session, entries)
+    if echoes.worth_a_call(said_before):
+        signals.append("said before")
     if not signals and not words:
         await _mark(synth, state, session, read)
         synth.last_pass_skipped = True
@@ -1115,7 +1125,7 @@ async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict
                                        "permissions": len(granted)})
                 advance_cursor(store, state)
                 return granted
-            prompt = build_input(synth, entries, signals, synth._prompt_limit)
+            prompt = build_input(synth, entries, signals, synth._prompt_limit, said_before)
             text, usage = await synth._complete(prompt, REFLECT_SYSTEM, reserve=0)
         except standing.Forgotten:
             return []

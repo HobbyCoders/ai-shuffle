@@ -300,12 +300,34 @@ when a user turn after an agent reply reads as a correction (starting "no",
 "from now on", "next time", "I meant", "that's not right" and similar), a
 user turn carries the frustration
 mark the journal already sets, the user asked to remember something, or the
-same friction signal appeared at least twice. Text inside code doesn't count.
+same friction signal appeared at least twice, or a line of the owner's is close
+to one he wrote in an earlier chat (**Said before**, below). Text inside code
+doesn't count.
 A chat that fails the gate is marked reflected and logged as
 `{"kind": "reflection", "outcome": "skipped", "reason": "no_signal", "ran":
 false}` with no call. Other skip reasons are `backoff` (the chat's model is
 backing off after a failure) and `busy` (another pass holds the synthesis
 lock for 30 seconds).
+
+**Said before.** One chat rarely shows that a request is a habit: replayed over
+a real owner's chats, a learner that sees one chat at a time let "do it
+yourself, no subagents" go in chat after chat as a choice for that task. So
+`codemode/echoes.py` keeps, per owner message, the stems of its subject words
+(`.owner-words.json`: 90 days, 2,000 messages, this worker only). It never keeps
+the message: a chat's text goes to no other chat's model. `echoes.find` compares
+this chat's lines with those of other chats by word overlap, weighted by how
+rare a word is, with no model call. A match is a reason to reflect at the first,
+second, fourth, eighth repeat and so on, so a routine opening line is not paid
+for in every chat, and the prompt names the line, the words it shares and how
+many earlier chats have it. A Forget clears the list with the journal. Whole
+messages are compared, so a short request inside a long task is often missed the
+first time, and more so before about ten messages are kept, when every word looks
+rare: of 19 requests made again, 12 were noticed. In three replays each of the
+same chats, a cutoff of 0.28 noticed 15, had 19% more chats read for lessons and
+caught no more lessons. Comparing sentence by sentence noticed no more repeats. A
+message that names a password, key, token or the like outside code keeps no words,
+since what stands next to the name may be the thing itself. A
+language written without spaces between words finds no matches.
 
 **Input.** The input is the session's own `user`, `assistant`, `remember` and
 `friction` journal lines newer than its last reflection (`.reflection-state.json`

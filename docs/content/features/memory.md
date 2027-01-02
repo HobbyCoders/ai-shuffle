@@ -52,6 +52,7 @@ It reflects on the whole chat in one further call, but only when the chat gave i
 
 - you corrected the agent ("no, use the other branch") or sounded frustrated: swearing, words like "useless" or "this sucks", phrases like "I told you" or "how many times", or a message in capitals;
 - you asked it to remember something ("remember this: …");
+- you asked for something you've asked for before in another chat. It notices by comparing the main words of your messages, which it keeps on that computer for 90 days. It doesn't keep the messages themselves, and asking an agent to forget something clears the list;
 - the same friction kept happening, such as a path that kept not existing or work done twice.
 
 Words inside code don't count. A chat with none of these gets no reflection, and **Learning** says so. If you come back to a chat and it settles again, the learner reads only the new part.
