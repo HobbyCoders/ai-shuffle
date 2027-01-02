@@ -808,15 +808,20 @@ async def test_a_rule_a_project_has_its_own_version_of_can_still_be_learned_for_
         own.id: ("tablet.", SITE), learned.id: (" phone.", "global")}
 
 
-@pytest.mark.parametrize("scope, name", [({}, None), ({"scope": "project"}, None), ({"scope": "global"}, "profile.name")])
-async def test_a_sorted_memory_takes_the_users_name_only_when_told_for_everywhere(tmp_path, scope, name):
+@pytest.mark.parametrize("scope", [{}, {"scope": "project"}, {"scope": "global"}])
+async def test_a_sorted_memory_takes_the_users_name_only_when_told_for_everywhere(tmp_path, scope):
     store = SkillStore(tmp_path)
     kept = save(store, "On the website, the user goes by Sam.")
-    save(store, "The user's preferred name is Alex.")
+    alex = save(store, "The user's preferred name is Alex.")
     await sort(store, about(website="Website"))
-    out = await remember({"text": "The user's preferred name is Pat on the website.", "user_requested": True,
-                          "memory_id": kept.id, "expected_revision": kept.revision, **scope}, ctx(store, SITE))
+    call = {"text": "The user's preferred name is Pat on the website.", "user_requested": True,
+            "memory_id": kept.id, "expected_revision": kept.revision, **scope}
+    out = await remember(call, ctx(store, SITE))
+    everywhere = scope.get("scope") == "global"
+    if everywhere:  # the name he has there is corrected by its own ID
+        assert out.is_error and f"profile.name exists as [{alex.id} r1]" in out.text
+        out = await remember({**call, "memory_id": alex.id, "expected_revision": 1}, ctx(store, SITE))
     assert not out.is_error
-    live = {m.text: m for m in store.memories()}
-    assert live["The user's preferred name is Pat on the website."].key == name
-    assert ("The user's preferred name is Alex." in live) == (name is None)
+    assert {m.text: m.key for m in store.memories()} == {
+        call["text"]: "profile.name" if everywhere else None,
+        **({kept.text: None} if everywhere else {alex.text: "profile.name"})}

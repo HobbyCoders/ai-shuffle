@@ -418,6 +418,69 @@ def is_superseded(entry: "dict | Any") -> bool:
                 or get("supersession_confirmed") or get("retired_reason") == "superseded"))
 
 
+def _contending(doc: dict, now: float) -> list[dict]:
+    """The memories that hold their key: the current ones, and one capacity
+    trimming archived. An expired copy is on its way back to the archive (see
+    FactStore._maintain), so it does not contend for its old slot."""
+    return [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
+            if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+
+
+def _slot(e: dict) -> tuple:
+    """Where one value of a key stands. Two copies of a rule told in different
+    places are no dispute."""
+    return e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or ""
+
+
+def _keep_names(before: dict, doc: dict, saved: str, named: set, asked: bool, automatic: bool) -> None:
+    """Refuse the save of the memory ``saved``, done in ``doc`` but not
+    written, for what it did to the keys, its own or those of a memory it
+    brought back. None of the owner's words lose theirs (settlement archives
+    what does) unless the save named that memory by ID (``named``). And a key
+    whose value was replaced is free only for a save the owner asked for
+    (``asked``): the learner has nothing to put there, nor has an agent where the owner's words
+    did the replacing."""
+    now = time.time()
+    was = [e for e in _contending(before, now) if e.get("key")]
+    stand = {e["id"]: e for e in _contending(doc, now) if e.get("key")}
+    rows = {e["id"]: e for e in doc["entries"] + doc["archived"]}
+    after = {global_id(e): e for e in rows.values()}
+    entry = rows.get(saved) or {}
+    slot = _slot(entry) if entry.get("key") else None
+
+    def replaced_elsewhere(e):
+        """Words that say they replace a value held elsewhere link it, as ever."""
+        by = after.get(rows.get(e["id"], e).get("superseded_by"))
+        return by is not None and not (by.get("key") and _slot(by) == _slot(e))
+
+    lost = next((e for e in was if e.get("protected") and e["id"] not in {saved, *named, *stand}
+                 and not replaced_elsewhere(e)), None)
+    if lost is None and slot and saved not in stand:
+        lost = next((e for e in stand.values() if _slot(e) == slot), None)
+    if lost is not None:
+        ref = f"{lost['key']} exists as [{lost['id']} r{lost.get('revision', 1)}]"
+        if _slot(lost) != slot:
+            older = next((f"[{e['id']}]" for e in stand.values() if _slot(e) == _slot(lost)), "an older value")
+            raise ValueError(f"{ref}; this save would bring {older} back in its place. Forget {older} first")
+        raise ValueError(f"{ref}; pass memory_id={lost['id']} expected_revision={lost.get('revision', 1)} "
+                         "to update it, folding in what still holds")
+    if asked:
+        return
+    gained = {_slot(e) for e in stand.values()} - {_slot(e) for e in was}
+    known = before["entries"] + before["archived"]
+    by_id = {global_id(e): e for e in known}
+    for e in known:
+        node, seen = e, set()
+        if not e.get("superseded_by") or not e.get("key") or _slot(e) not in gained:
+            continue
+        while node is not None and id(node) not in seen:
+            seen.add(id(node))
+            node = by_id.get(node.get("superseded_by"))
+            if automatic or (node or {}).get("protected"):
+                raise ValueError(f"[{e['id']}] was itself replaced by [{e['superseded_by']}]; "
+                                 "correct that fact instead")
+
+
 def always_applies(entry: "dict | Any") -> bool:
     """An ALWAYS memory: owner-saved, flagged always, live and current."""
     get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
@@ -1548,16 +1611,11 @@ class FactStore:
         merge brings it back to compete for room); a retired one does not."""
         now = time.time()
         named = _families(doc["entries"] + doc["archived"] + doc["tombstones"])
-        # An expired copy is on its way back to the archive (see _maintain),
-        # so it does not contend for its old slot.
-        live = [e for e in doc["entries"] + [a for a in doc["archived"] if not a.get("retired_at")]
-                if not is_superseded(e) and (e.get("protected") or e.get("expires_at", now + 1) > now)]
+        live = _contending(doc, now)
 
         def places(e):
             family = [("family", named(global_id(e)))]
-            # Two copies of a rule told in different places are no dispute.
-            return family + ([("key", e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or "")]
-                             if e.get("key") else [])
+            return family + ([("key", *_slot(e))] if e.get("key") else [])
 
         def wording(e):
             # Two copies of one behaviour rule that differ only in spacing,
@@ -1766,10 +1824,27 @@ class FactStore:
         with file_transaction(self.lock) if _document is None else nullcontext():
             doc = self._prepare() if _document is None else _document
             all_entries = doc["entries"] + doc["archived"]
+            before = {k: [dict(e) for e in doc[k]] for k in ("entries", "archived")} if _document is None else None
             local = doc["store_id"]
             old = next((e for e in all_entries if e["id"] == memory_id), None) if memory_id else None
             if memory_id and (old is None or not visible_on(old, local)):
                 raise ValueError("Unknown memory ID; a rewrite cannot insert a new fact")
+
+            def commit(saved):
+                if _document is None:
+                    # A value one pass brings back may take a key in the next,
+                    # which would otherwise be the next opening of the store.
+                    for _ in range(len(all_entries) + 2):
+                        if not self._maintain(doc, keep=saved):
+                            break
+                    else:
+                        raise ValueError("Saved memories did not settle; nothing was saved")
+                    # Putting an earlier version back is a choice of its own (see ``past``).
+                    if past is None and not undo:
+                        _keep_names(before, doc, saved, {e["id"] for e in targets}, protected, automatic)
+                    self._write(doc)
+
+            targets = []
             if automatic and memory_id and expected_revision is None:
                 raise ValueError("Background learning rewrites a fact only at the revision "
                                  "it was shown; nothing was saved")
@@ -1917,6 +1992,16 @@ class FactStore:
                                 # never turned into a rule (or back).
                                 and not (_is_rule_key(key) or _is_rule_key(e.get("key")))
                                 and fingerprint(e["text"]) == fp))]
+
+                live = {id(e) for e in _contending(doc, time.time())}
+                # Written over a replaced value, other words would stay as
+                # hidden as it is. And an archived memory in the same words
+                # would come back under the name it had, not the one asked for.
+                matches = [e for e in matches if (fingerprint(e["text"]) == fp or not e.get("superseded_by")) and not (
+                    key and id(e) not in live and not e.get("superseded_by") and e.get("retired_reason") != NOT_STANDING
+                    and e.get("key") not in (None, key))]
+                # A name is its current value's, before any memory in the same words.
+                matches.sort(key=lambda e: not (id(e) in live and key and e.get("key") == key))
                 old = next((e for e in matches if e.get("retired_reason") != NOT_STANDING), None)
                 if old is None and matches:
                     # Its words are an older version of a memory: only a save
@@ -1933,8 +2018,8 @@ class FactStore:
                         restore=restore, per_worker=per_worker, correction_project=correction_project,
                         replaces=replaces, receipt=receipt, when=when, always=always, require_when=require_when,
                         automatic=automatic, triggers=triggers, summary=summary, check=check, _document=doc)
-                    if _document is None:
-                        self._write(doc)
+                    targets = [{"id": r} for r in receipt["replaced"]]  # what it named there, it named here
+                    commit(entry.id)
                     return entry
             if check is not None:
                 # The fact as it will be saved, once the target is resolved and
@@ -1957,6 +2042,10 @@ class FactStore:
             if about and is_named(key) and past is None and not undo and (scope or "global") == "global":
                 raise ValueError(f"[{old['id']}] is about one project, and a key holds one value for every project; "
                                  "save it without the key, or with scope=global if it holds everywhere")
+            if (old and past is None and not protected and not undo and old.get("superseded_by")
+                    and (is_superseded(old) or any(e is old for e in doc["archived"])) and fingerprint(old["text"]) != fp):
+                raise ValueError(f"[{old['id']}] was itself replaced by [{old['superseded_by']}]; "
+                                 "correct that fact instead")
             replaced_place = bool(old) and not stale and about != (old.get("about") or "")
             # What was learned carries an Undo, so there it is a version of its own.
             relocated = replaced_place and automatic
@@ -1986,8 +2075,6 @@ class FactStore:
                 targets = self._replacement_targets(
                     doc, replaces, text=text, protected=protected, scope=new_scope,
                     worker=new_worker, self_id=old["id"] if old else None, receipt=receipt)
-            else:
-                targets = []
             if stale and (archived_old or is_superseded(old)) and not rekey:
                 # Before anything about it, or what it would replace, is written.
                 if expected_revision is not None and old.get("revision", 1) != expected_revision:
@@ -2005,8 +2092,7 @@ class FactStore:
                         self._supersede(doc, old, targets)
                         self._maintain(doc, keep=old["id"])
                         receipt["replaced"] = self._replaced(old, targets)
-                        if _document is None:
-                            self._write(doc)
+                        commit(old["id"])
                     return self._entry(old)  # already saved at the user's request
                 if durable:
                     raise ValueError("This fact was saved at the user's request; an agent cannot "
@@ -2064,8 +2150,7 @@ class FactStore:
                 if replaced_place:
                     _set_metadata(old, "about", about, doc["store_id"])
                 self._maintain(doc, keep=old["id"])
-                if _document is None:
-                    self._write(doc)
+                commit(old["id"])
                 return self._entry(old)
             if (old and past is None and not rekey and not relocated and not resolves and old["text"] == text
                     and same_authority and old.get("protected", False) == protected and bool(old.get("durable")) == is_durable):
@@ -2077,8 +2162,7 @@ class FactStore:
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
                         doc["entries"].append(old)
                         self._maintain(doc, keep=old["id"])
-                        if _document is None:
-                            self._write(doc)
+                        commit(old["id"])
                     return self._entry(old)
                 if old.get("superseded_by"):
                     if targets:
@@ -2125,10 +2209,10 @@ class FactStore:
                     self._supersede(doc, old, targets)
                 self._maintain(doc, keep=old["id"])
                 receipt["replaced"] = self._replaced(old, targets)
-                if _document is None:
-                    self._write(doc)
+                commit(old["id"])
                 return self._entry(old)
-            if old and old.get("protected") and expected_revision is None:
+            # A bare revision names no memory.
+            if old and old.get("protected") and (expected_revision is None or not memory_id):
                 ref = f"[{old['id']} r{old.get('revision', 1)}]"
                 fix = f"pass memory_id={old['id']} expected_revision={old.get('revision', 1)}"
                 if key and old.get("key") == key:
@@ -2276,8 +2360,7 @@ class FactStore:
                                                        correction_project)
                 except Exception:  # noqa: BLE001 — a hint never fails the save
                     _log.debug("similar-facts hint failed", exc_info=True)
-            if _document is None:
-                self._write(doc)
+            commit(entry["id"])
             return self._entry(entry)
 
     @staticmethod
