@@ -2132,7 +2132,7 @@ class SkillStore:
         # Behaviour rules render in full in their own section for the
         # session's model family, never as memory index lines.
         rules = render_section([e for e in entries if is_rule_key(e.key)],
-                               project=project, model=model)
+                               project=project, model=model, task=task_query)
         entries = [e for e in entries if not is_rule_key(e.key)]
         rules_suffix = f"\n\n{rules}" if rules else ""
         if not entries and not archived:

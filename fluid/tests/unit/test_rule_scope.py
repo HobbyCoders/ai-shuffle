@@ -230,7 +230,8 @@ def test_one_projects_lessons_take_no_room_from_anothers(tmp_path):
         assert held.count(HERE) == behavior.MAX_LEARNED_RULES and held.count(THERE) == 1
 
 
-def test_room_is_made_only_after_every_lesson_of_a_pass_is_saved(tmp_path):
+def test_room_is_made_only_after_every_lesson_of_a_pass_is_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(behavior, "MAX_LEARNED_RULES", 24)  # so the learner is shown every rule
     store = SkillStore(tmp_path)
     teach(store, HERE, rule())
     (oldest,) = store.memories()

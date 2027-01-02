@@ -312,8 +312,8 @@ lock for 30 seconds).
 keeps a per-session high-water mark for every session that still has a
 line in the journal), the facts and
 rules in scope, and why the chat was picked. There are no tool or cell lines
-and no subagent lines. It is bounded to the smaller of 28,000 characters
-(about 7k tokens) and the chat route's prompt limit. User turns are clipped to
+and no subagent lines. It is bounded to the smaller of 36,000 characters
+(about 9k tokens) and the chat route's prompt limit. User turns are clipped to
 2,000 characters and kept first (newest first). Replies (800) and friction
 (300) fill the rest, in order. A chat that comes back and settles again is
 reflected on its new lines alone, and a Forget during the call drops the
@@ -336,7 +336,13 @@ synthesis-log row records the model, billing and prompt limit used.
   of the few plain ways `behavior.said_everywhere` accepts
   (any other wording stays in the project), when the chat has no project (its key
   names a plain folder), or when it rewrites or replaces a global rule.
-  Each scope holds at most `behavior.MAX_LEARNED_RULES` learned rules, and Undo
+  Each scope holds at most `behavior.MAX_LEARNED_RULES` learned rules, a stop
+  against runaway learning and far above what an owner teaches. Every rule in
+  scope is shown at the start of a chat within `RULES_PROMPT_CHARS`: kept rules
+  first, then those nearest to the first request, then the newest. Replaying a
+  real owner's chats, a cap of 24 archived lessons before they were needed
+  again, and a rule's own words never matched the request it applied to, so
+  rules are shown up front and not delivered just in time. Undo
   brings back where a rule counted before.
 - `<fact kind="owner_preference" quote="…">` whose quote is found in the
   user's turns becomes a behaviour rule ("When <its when-line>: <text>")

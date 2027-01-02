@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 from fluid.codemode import reflection, sorting
 from fluid.codemode.behavior import is_rule_key
 from fluid.codemode.facts import MAX_INFERENCE_CALLS_PER_DAY
+from fluid.codemode.relevance import query_terms, relevance
 from fluid.codemode.skills import (
     JOURNAL_MAX_BYTES,
     LEARNER_SILENCE_ALARM_SECONDS,
@@ -2595,11 +2596,13 @@ class Synthesizer:
             lines.append(rendered)
         return lines
 
-    def _rule_lines(self) -> list[str]:
+    def _rule_lines(self, said: str = "") -> list[str]:
         """The current behaviour rules in scope (id, applies_to, scope,
         owner flag, text) and the default rule family (this learner's session model) for
         [user] lines journaled without a model. Bounded by
-        behavior.RULES_PROMPT_CHARS, like the section sessions render."""
+        behavior.RULES_PROMPT_CHARS, like the section sessions render; the
+        rules nearest to what the owner ``said`` come first, so the learner
+        rewrites one rather than adding a second."""
         from fluid.codemode.behavior import RULES_PROMPT_CHARS, family_for, rule_family
 
         family = family_for(self._session_model)
@@ -2607,7 +2610,8 @@ class Synthesizer:
         rules = [m for m in self._store.memories()
                  if is_rule_key(m.key)
                  and (m.counts_in == "global" or (project is not None and m.counts_in == project))]
-        rules.sort(key=lambda m: -(m.updated_at or m.created_at or 0.0))
+        terms = query_terms(said)
+        rules.sort(key=lambda m: (-relevance(m.text, terms), -(m.updated_at or m.created_at or 0.0)))
         self._rule_revisions = {}
         if not rules:
             # Most passes have no rules yet: one short line keeps ordinary
