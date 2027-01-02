@@ -155,9 +155,9 @@
 			"globs": ["frontend/tests/journeys/settings-memory.journey.mjs", "frontend/src/lib/components/settings/memory/**", "frontend/src/lib/settings/entries/memory.ts"]
 		},
 		{
-			"why": "Owner adds and deletes a behaviour rule and switches the learner off and on; fresh chat prompts carry the saved rule and drop it after deletion",
-			"journeys": ["settings-learned-behaviour"],
-			"globs": ["frontend/tests/journeys/settings-learned-behaviour.journey.mjs", "frontend/src/lib/components/settings/learning/**", "frontend/src/lib/settings/entries/learning.ts", "app/api/learner.py", "app/core/owner_settings.py", "fluid/fluid/codemode/behavior.py", "fluid/fluid/codemode/skills.py"]
+			"why": "Owner adds a memory every chat is told, switches learning off and on and deletes it; fresh chat prompts carry it and drop it after deletion",
+			"journeys": ["settings-memory-learning"],
+			"globs": ["frontend/tests/journeys/settings-memory-learning.journey.mjs", "frontend/src/lib/components/settings/memory/**", "frontend/src/lib/settings/entries/memory.ts", "app/api/memories.py", "app/api/learner.py", "app/core/owner_settings.py", "fluid/fluid/codemode/behavior.py", "fluid/fluid/codemode/skills.py"]
 		},
 		{
 			"why": "The page is one card beside the sidebar, top bar included, in the desktop app's window and in a browser",
@@ -231,7 +231,7 @@
 		},
 		{
 			"why": "Settings navigation and its history (the page and item on screen, the address, Back, reload) decide what every journey that opens Settings sees: a change to them runs every one of those journeys on the pull request, not only after the merge (#2121 went red on main through journeys the map left out)",
-			"journeys": ["away-all-chats", "back-navigation", "claude-account-switch", "claude-api-models", "claude-cli-models", "desktop-startup", "keyboard-nav", "model-picker", "model-picker-provider-artwork", "model-tuning-speed", "provider-account-switch", "queue-while-busy", "rewind-transcript", "settings-address", "settings-detail-link", "settings-draft-save-back", "settings-learned-behaviour", "settings-memory", "settings-memory-health", "settings-narrow-collection", "settings-vault", "side-panels"],
+			"journeys": ["away-all-chats", "back-navigation", "claude-account-switch", "claude-api-models", "claude-cli-models", "desktop-startup", "keyboard-nav", "model-picker", "model-picker-provider-artwork", "model-tuning-speed", "provider-account-switch", "queue-while-busy", "rewind-transcript", "settings-address", "settings-detail-link", "settings-draft-save-back", "settings-memory-learning", "settings-memory", "settings-memory-health", "settings-narrow-collection", "settings-vault", "side-panels"],
 			"globs": ["frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/SettingsIndex.svelte", "frontend/src/lib/components/layout/view/ViewPanel.svelte", "frontend/src/lib/components/layout/view/ViewShell.svelte", "frontend/src/lib/stores/view-panel.svelte.ts", "frontend/src/lib/stores/layout.svelte.ts"]
 		},
 		{

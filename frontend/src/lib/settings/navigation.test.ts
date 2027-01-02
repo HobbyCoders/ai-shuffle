@@ -46,6 +46,33 @@ describe('settings targets', () => {
 		expect(decodeTarget(null)).toBeNull();
 	});
 
+	it('opens the Memory page for every old Learned behaviour address', () => {
+		expect(decodeTarget('learning')).toEqual({ category: 'memory' });
+		expect(decodeTarget('category=learning&item=setup')).toEqual({ category: 'memory', item: 'learning' });
+		expect(decodeTarget('category=learning&item=activity')).toEqual({ category: 'memory', item: 'learning' });
+		expect(decodeTarget('category=learning&item=guidance')).toEqual({ category: 'memory', item: 'guidance' });
+		expect(decodeTarget('category=learning&item=new-rule')).toEqual({ category: 'memory', item: 'new-memory' });
+		// A rule keeps its id: it is the same memory.
+		expect(decodeTarget('category=learning&item=m42')).toEqual({ category: 'memory', item: 'm42' });
+		expect(decodeTarget('category=learning&item=setup&anchor=learning.enabled')).toEqual({
+			category: 'memory',
+			item: 'learning',
+			anchor: 'memory.learning'
+		});
+		expect(decodeTarget('category=toString')).toBeNull();
+	});
+
+	it('reopens a place saved on the old page, without replacing the one saved on Memory', () => {
+		const restored = (selected: Record<string, string>) => {
+			sessionStorage.setItem('settings.nav', JSON.stringify({ category: 'learning', selected }));
+			const nav = new SettingsNavigation();
+			return [nav.category, nav.selectedItem('memory')];
+		};
+		expect(restored({ learning: 'setup' })).toEqual(['memory', 'learning']);
+		expect(restored({ learning: 'r1', memory: 'm1' })).toEqual(['memory', 'm1']);
+		expect(restored({ memory: 'm1', learning: 'r1' })).toEqual(['memory', 'm1']);
+	});
+
 	it('sends old License anchors to the Cloud page', () => {
 		expect(decodeTarget('category=system&anchor=system.license')).toEqual({ category: 'cloud', anchor: 'cloud.account' });
 		expect(decodeTarget('category=system&anchor=system.licenseKey&open=system.licenseKey')).toEqual({

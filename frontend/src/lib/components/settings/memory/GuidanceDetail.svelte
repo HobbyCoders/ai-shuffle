@@ -1,15 +1,16 @@
 <script lang="ts">
 	/**
 	 * Read-only: the instructions AI Shuffle ships for each model family. They
-	 * come with the app; learned rules add to them, never change them.
+	 * come with the app; what agents learn adds to them, never changes them.
 	 */
 	import { BookOpen } from 'lucide-svelte';
 	import DetailPane from '../shell/DetailPane.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
-	import type { LearningModel } from './learning-model.svelte';
+	import InlineBanner from '../rows/InlineBanner.svelte';
+	import type { LearnerModel } from './learner-model.svelte';
 
 	interface Props {
-		model: LearningModel;
+		model: LearnerModel;
 	}
 
 	let { model }: Props = $props();
@@ -20,13 +21,23 @@
 	name="Built-in guidance"
 	icon={BookOpen}
 	badge="Read only"
-	subtitle="Ships with AI Shuffle. Learned rules add to it and never change it."
-	category="learning"
+	subtitle="Ships with AI Shuffle. Your memories add to it and never change it."
+	category="memory"
 	item="guidance"
 	width="reading"
 >
+	{#snippet banner()}
+		{#if model.loadError}
+			<InlineBanner tone="warn">
+				<span role="alert">{model.loadError}</span>
+				{#snippet actions()}
+					<button type="button" class="st-btn sm" disabled={model.loading} onclick={() => model.load()}>Retry</button>
+				{/snippet}
+			</InlineBanner>
+		{/if}
+	{/snippet}
 	{#snippet children()}
-		{#if !blocks.length}
+		{#if !blocks.length && !model.loadError}
 			<p class="st-empty">{model.data ? 'No built-in guidance.' : 'Loading…'}</p>
 		{/if}
 		{#each blocks as b (b.title)}

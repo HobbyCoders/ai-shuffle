@@ -187,7 +187,7 @@ async def test_a_quoted_owner_preference_is_a_learned_behaviour_rule(tmp_path):
     [rule] = [m for m in store.memories() if is_rule(m)]
     assert rule.text == "When answering a status check: Keep the reply short."
     entry = next(e for e in store._facts.snapshot()["entries"] if e["id"] == rule.id)
-    assert not entry.get("protected")  # learned, revertible from Learned behaviour
+    assert not entry.get("protected")  # learned, can be undone on the Memory page
     assert facts_of(store) == []
     [row] = reflections(store)
     assert row["rules"] == 1 and row["facts"] == 0

@@ -1,6 +1,8 @@
 <script lang="ts">
 	/**
-	 * One saved memory. Text, when-line and (for a rule about a command, file
+	 * One memory, or a new one (`NEW_MEMORY`). What every chat is told has a
+	 * choice of models instead of a when-line; what was just learned can be
+	 * undone, and nothing asks to be kept or approved. Text, when-line and (for a rule about a command, file
 	 * or tool) its one-line summary stay in the form until Save. A save
 	 * or delete is checked against the version the form was opened from, so a
 	 * newer version is never overwritten and the draft is never lost to one.
@@ -10,9 +12,10 @@
 	import DetailPane from '../shell/DetailPane.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
 	import SettingRow from '../rows/SettingRow.svelte';
+	import SelectField from '../rows/SelectField.svelte';
 	import TextField from '../rows/TextField.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
-	import { agoText, compact, dateText, savedByText, type MemoryModel } from './memory-model.svelte';
+	import { NEW_MEMORY, agoText, compact, dateText, savedByText, type MemoryModel } from './memory-model.svelte';
 
 	interface Props {
 		model: MemoryModel;
@@ -27,7 +30,11 @@
 	// svelte-ignore state_referenced_locally
 	model.ensure(id);
 
+	// svelte-ignore state_referenced_locally
+	const adding = id === NEW_MEMORY;
 	const item = $derived(model.item(id));
+	const everyChat = $derived(model.everyChat(id));
+	const textChars = $derived(everyChat ? (model.limits.rule_chars ?? 300) : model.limits.text_chars);
 	const form = $derived(model.forms[id]);
 	const dirty = $derived(model.dirty(id));
 	const saving = $derived(model.saving === id);
@@ -42,6 +49,7 @@
 	const showSummary = $derived(!!item?.act_time || !!form?.base.summary);
 
 	const status = $derived.by(() => {
+		if (adding) return { tone: 'off', text: 'Not saved' } as const;
 		if (dirty) return { tone: 'warn', text: 'Unsaved changes' } as const;
 		if (item?.status === 'archived') return { tone: 'off', text: 'Archived' } as const;
 		return { tone: 'ok', text: 'Active' } as const;
@@ -50,12 +58,14 @@
 	const subtitle = $derived(
 		item
 			? [
-					item.always ? 'Applies to every chat' : '',
+					item.rule && item.scope !== 'global' ? 'Every chat in this project is told this' : item.rule || item.always ? 'Every chat is told this' : '',
 					item.this_worker_only ? 'Only on this worker' : ''
 				]
 					.filter(Boolean)
 					.join(' · ')
-			: ''
+			: adding
+				? 'Agents use it from the next chat'
+				: ''
 	);
 
 	function lastUsed(uses: number, at: number | null): string {
@@ -68,10 +78,11 @@
 	const notes = $derived.by(() => {
 		if (!item) return [];
 		const lines: string[] = [];
-		if (item.status === 'archived') lines.push('This memory is archived, so agents aren’t using it. Saving makes it active again.');
-		if (item.tier === 'agent') lines.push('An agent saved this. Saving makes it yours, and it’s kept until you change it.');
-		if (item.tier === 'learned') lines.push('This was learned automatically. Saving makes it yours, and it’s kept until you change it.');
-		if (item.status === 'active' && item.expires_at) lines.push(`Archived automatically if unused by ${dateText(item.expires_at)}.`);
+		if (item.status === 'archived') lines.push('This memory is archived, so agents aren’t using it. Restore it to use it again.');
+		if (item.permission) lines.push('A lasting permission you gave, in your own words. To end it, tell an agent or delete it here.');
+		if (item.tier === 'agent') lines.push('An agent saved this. If you edit it, it’s yours and stays as you wrote it.');
+		if (item.tier === 'learned') lines.push('Learned from one of your chats. It keeps itself up to date, so there’s nothing to do here. If you edit it, it’s yours and stays as you wrote it.');
+		if (item.status === 'active' && item.expires_at) lines.push(`Archived on its own if it isn’t needed by ${dateText(item.expires_at)}.`);
 		return lines;
 	});
 
@@ -80,6 +91,12 @@
 		if (!saved) return;
 		if (saved !== id) settingsNav.replaceItem(saved, CATEGORY);
 		flashSaved();
+	}
+
+	async function undo() {
+		const done = await model.undo(id);
+		if (done === 'deleted') settingsNav.clearSelection(CATEGORY);
+		else if (done) flashSaved();
 	}
 
 	async function remove() {
@@ -92,7 +109,7 @@
 {#if form}
 	<div class="mem-detail">
 		<DetailPane
-			name="Saved memory"
+			name={adding ? 'New memory' : 'Memory'}
 			status={status.tone}
 			statusText={status.text}
 			badge={item?.scope_label}
@@ -104,6 +121,7 @@
 				? [
 						{ label: 'Saved by', value: savedByText(item) },
 						{ label: 'Project', value: item.scope_label },
+						...(item.rule ? [{ label: 'Models', value: item.rule.applies_label }] : []),
 						{ label: 'Created', value: dateText(item.created_at) || 'Unknown' },
 						{ label: 'Last used', value: lastUsed(item.uses, item.last_recalled_at) }
 					]
@@ -124,9 +142,11 @@
 				{#if dirty && !settingsNav.stacked}
 					<button type="button" class="st-btn ghost" disabled={saving} onclick={() => model.discard(id)}>Discard</button>
 				{/if}
-				<button type="button" class="st-btn primary" disabled={!model.canSave(id)} onclick={save}>
-					{saving ? 'Saving…' : 'Save'}
-				</button>
+				{#if !item?.permission}
+					<button type="button" class="st-btn primary" disabled={!model.canSave(id)} onclick={save}>
+						{saving ? 'Saving…' : adding ? 'Add' : item?.status === 'archived' && !dirty ? 'Restore' : 'Save'}
+					</button>
+				{/if}
 			{/snippet}
 			{#snippet banner()}
 				{#if remote === 'deleted'}
@@ -136,6 +156,14 @@
 						Changed elsewhere, your edits kept
 						{#snippet actions()}
 							<button type="button" class="st-btn sm" onclick={() => model.loadLatest(id)}>Load latest</button>
+						{/snippet}
+					</InlineBanner>
+				{/if}
+				{#if item?.new}
+					<InlineBanner tone="info">
+						{item.previous_text ? 'Updated from your chats' : 'Learned from your chats'} {agoText(item.updated_at)}.
+						{#snippet actions()}
+							<button type="button" class="st-btn sm" disabled={saving || dirty} onclick={undo}>Undo</button>
 						{/snippet}
 					</InlineBanner>
 				{/if}
@@ -157,17 +185,22 @@
 							<textarea
 								class="st-area mem-text"
 								aria-label="What to remember"
+								readonly={item?.permission}
+								placeholder="For example: when a test fails, read the whole log before retrying"
 								aria-invalid={problems.text ? 'true' : undefined}
 								aria-describedby="{uid}-text"
 								bind:value={form.text}
 							></textarea>
 							<div class="mem-foot" id="{uid}-text">
 								<span class="mem-problem" role={problems.text ? 'alert' : undefined}>{dirty ? (problems.text ?? '') : ''}</span>
-								<span class="mem-count" class:over={textLength > model.limits.text_chars}>{textLength.toLocaleString()} / {model.limits.text_chars.toLocaleString()}</span>
+								{#if !item?.permission}
+									<span class="mem-count" class:over={textLength > textChars}>{textLength.toLocaleString()} / {textChars.toLocaleString()}</span>
+								{/if}
 							</div>
 						{/snippet}
 					</SettingRow>
-					<SettingRow label="When this applies" hint="When agents should load this memory">
+					{#if adding || (!item?.rule && !item?.permission)}
+					<SettingRow label="When this applies" hint={adding ? 'Leave empty to tell every chat' : 'When agents should load this memory'}>
 						{#snippet expanded()}
 							<TextField
 								bind:value={form.when}
@@ -183,6 +216,15 @@
 							</div>
 						{/snippet}
 					</SettingRow>
+					{/if}
+					{#if everyChat}
+						<SettingRow label="Models" hint="Every model, or one model family">
+							<SelectField label="Models" value={form.appliesTo} options={model.models} width={200} onchange={(v) => (form.appliesTo = v)} />
+						</SettingRow>
+					{/if}
+					{#if item?.new && item.previous_text}
+						<SettingRow label="Before this update" hint={item.previous_text} wrapHint />
+					{/if}
 					{#if showSummary}
 						<SettingRow label="Rule before acting" hint="One line agents read before running the command or editing the file">
 							{#snippet expanded()}

@@ -1,13 +1,16 @@
 <script lang="ts">
 	/**
-	 * Settings > Memory: everything agents have saved to remember, with search
-	 * and filters, plus one fixed item: Memory health. Learned behaviour rules
-	 * have their own page (Settings > Learned behaviour).
+	 * Settings > Memory: everything agents remember in one list, with search and
+	 * filters: what you said, what an agent saved and what was learned from your
+	 * chats. Three fixed items sit above it: Learning (the switch, its limit and
+	 * recent passes), Built-in guidance and Memory health.
+	 * Nothing here waits for an answer. What was just learned is marked New and
+	 * can be undone.
 	 * Each memory is edited with an explicit Save. Unsaved edits are kept when
 	 * another row or page opens, and a tab close asks first.
 	 */
 	import { onDestroy, onMount } from 'svelte';
-	import { Brain, Pin } from 'lucide-svelte';
+	import { BookOpen, Brain, GraduationCap, HeartPulse, Pin } from 'lucide-svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
 	import CollectionPage from '../shell/CollectionPage.svelte';
@@ -17,12 +20,16 @@
 	import SelectField from '../rows/SelectField.svelte';
 	import MemoryDetail from './MemoryDetail.svelte';
 	import MemoryHealthDetail from './MemoryHealthDetail.svelte';
+	import LearningDetail from './LearningDetail.svelte';
+	import GuidanceDetail from './GuidanceDetail.svelte';
+	import { LearnerModel, setupSummary } from './learner-model.svelte';
 	import { memorySummary } from '../pages/memory-health';
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
-	import { MEMORY_HEALTH_ITEM } from '$lib/settings/entries/memory';
+	import { GUIDANCE_ITEM, LEARNING_ITEM, MEMORY_HEALTH_ITEM } from '$lib/settings/entries/memory';
 	import type { StatusTone } from '$lib/settings/types';
 	import {
 		FILTER_OPTIONS,
+		NEW_MEMORY,
 		acquireMemoryModel,
 		memoryMeta,
 		releaseMemoryModel,
@@ -34,9 +41,11 @@
 	const CATEGORY = 'memory' as const;
 	const HEALTH = MEMORY_HEALTH_ITEM;
 	const model = acquireMemoryModel();
+	const learner = new LearnerModel();
 
 	onMount(() => {
 		void model.load();
+		void learner.load();
 		// The health row reads its warning without being opened (#1042); a
 		// request already on its way (the detail pane's) is shared.
 		void memoryHealth.refresh();
@@ -54,13 +63,17 @@
 	});
 
 	const selected = $derived(settingsNav.selectedItem(CATEGORY));
-	const known = $derived(!!selected && (!!model.item(selected) || !!model.forms[selected]));
+	const known = $derived(!!selected && (selected === NEW_MEMORY || !!model.item(selected) || !!model.forms[selected]));
 	const total = $derived(model.items.length);
-	const count = $derived(model.visible.length === total ? total : `${model.visible.length} of ${total}`);
+	const count = $derived.by(() => {
+		const shown = model.visible.length === total ? `${total}` : `${model.visible.length} of ${total}`;
+		return model.newCount ? `${shown} · ${model.newCount} new` : shown;
+	});
 	const scopeOptions = $derived([{ value: '', label: 'All places' }, ...model.scopes.map((s) => ({ value: s, label: s }))]);
 
 	const EMPTY_FILTER: Record<MemoryFilter, string> = {
 		active: 'No active memories.',
+		new: 'Nothing new in the last few days.',
 		archived: 'No archived memories.',
 		all: 'No memories yet.'
 	};
@@ -84,12 +97,21 @@
 		healthData ? (healthData.state === 'healthy' ? 'ok' : 'warn') : healthLoad === 'error' ? 'off' : undefined
 	);
 
+	/* Setup is one owner policy; a failed read must not look like "off". */
+	const learningSummary = $derived(
+		learner.data ? setupSummary(learner.data.setup) : learner.loadError ? 'Unavailable' : 'Loading…'
+	);
+
+	const everyChatText = (m: MemoryItem) =>
+		m.scope === 'global' || !m.rule ? 'Every chat is told this' : 'Every chat in this project is told this';
 	const summary = (m: MemoryItem) => (model.dirty(m.id) ? 'Unsaved changes' : memoryMeta(m));
 </script>
 
 <CollectionPage
 	category={CATEGORY}
 	count={model.loaded ? count : undefined}
+	addLabel="Add memory"
+	onAdd={() => settingsNav.selectItem(NEW_MEMORY, CATEGORY)}
 	filterPlaceholder="Search memories"
 	filterIcon="search"
 	listLabel="Saved memories"
@@ -111,7 +133,26 @@
 	{/snippet}
 	{#snippet list()}
 		<div class="mem-list" data-setting-anchor="memory.list">
-			<div class="st-card"><ListItem id={HEALTH} name="Memory health" category={CATEGORY} summary={healthSummary} status={healthTone} /></div>
+			<div class="st-card">
+				<ListItem
+					id={LEARNING_ITEM}
+					name="Learning"
+					icon={GraduationCap}
+					showIcon
+					category={CATEGORY}
+					summary={learningSummary}
+					status={learner.data ? (learner.data.setup.enabled ? 'ok' : 'off') : undefined}
+				/>
+				<ListItem
+					id={GUIDANCE_ITEM}
+					name="Built-in guidance"
+					icon={BookOpen}
+					showIcon
+					category={CATEGORY}
+					summary="Instructions AI Shuffle ships for each model family"
+				/>
+				<ListItem id={HEALTH} name="Memory health" icon={HeartPulse} showIcon category={CATEGORY} summary={healthSummary} status={healthTone} />
+			</div>
 			{#if model.loadError}
 				<InlineBanner tone="warn">
 					<span role="alert">{model.loadError}</span>
@@ -130,10 +171,13 @@
 					<ListItem id={m.id} name={m.text} category={CATEGORY} summary={summary(m)}>
 						{#snippet lead()}
 							<span class="mark">
-								{#if m.always}
-									<span class="glyph" title="Applies to every chat"><Pin aria-hidden="true" /></span><span class="st-vh">Applies to every chat.</span>
+								{#if m.always || m.rule}
+									<span class="glyph" title={everyChatText(m)}><Pin aria-hidden="true" /></span><span class="st-vh">{everyChatText(m)}.</span>
 								{/if}
 							</span>
+						{/snippet}
+						{#snippet badges()}
+							{#if m.new}<span class="mem-new">New</span>{/if}
 						{/snippet}
 					</ListItem>
 				{/each}
@@ -144,7 +188,7 @@
 					</button>
 				{/if}
 				{#if total === 0}
-					<EmptyDetail icon={Brain} message="No memories yet. When you or an agent saves something to remember, it appears here." idle />
+					<EmptyDetail icon={Brain} message="No memories yet. Agents pick things up as you work with them, and it appears here." idle />
 				{:else if model.visible.length === 0}
 					{#if model.narrowed}
 						<EmptyDetail message="Nothing matches." actionLabel="Clear" onAction={() => model.clearSearch()} />
@@ -158,6 +202,10 @@
 	{#snippet detail()}
 		{#if selected === HEALTH}
 			<MemoryHealthDetail />
+		{:else if selected === LEARNING_ITEM}
+			<LearningDetail model={learner} listed={(id) => !!model.item(id)} />
+		{:else if selected === GUIDANCE_ITEM}
+			<GuidanceDetail model={learner} />
 		{:else if selected && known}
 			{#key selected}
 				<MemoryDetail {model} id={selected} />
@@ -223,6 +271,20 @@
 	.mark :global(svg.lucide) {
 		width: 13px;
 		height: 13px;
+	}
+	.mem-new {
+		display: inline-flex;
+		align-items: center;
+		margin-left: 6px;
+		padding: 0 7px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 18px;
+		white-space: nowrap;
+		color: var(--st-primary);
+		background: var(--st-primary-soft);
+		box-shadow: inset 0 0 0 1px var(--st-primary-line);
 	}
 	.mem-more {
 		width: 100%;

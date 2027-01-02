@@ -2117,7 +2117,7 @@ class SkillStore:
         entries = [self._facts._entry(e) for e in doc["entries"] if visible_on(e, local)]
         archived = [self._facts._entry(e) for e in doc["archived"]
                     if visible_on(e, local) and not is_rule_key(e.get("key"))]
-        # Learned behaviour rules render in full in their own section for the
+        # Behaviour rules render in full in their own section for the
         # session's model family, never as memory index lines.
         rules = render_section([e for e in entries if is_rule_key(e.key)],
                                project=project, model=model)

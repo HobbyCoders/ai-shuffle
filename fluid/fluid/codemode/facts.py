@@ -2092,7 +2092,8 @@ class FactStore:
                 if same:
                     entry["family"] = sorted({*(entry.get("family") or []), *same})[-MAX_FAMILY:]
             if is_durable:
-                entry.update(durable=True, saved_by="agent")
+                # Only the Memory page reads it: what was learned carries an Undo.
+                entry.update(durable=True, saved_by="learner" if automatic else "agent")
             if not protected:
                 entry["expires_at"] = min(entry["expires_at"], now + lifetime(entry))
             if not is_durable:

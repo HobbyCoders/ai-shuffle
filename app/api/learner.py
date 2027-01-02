@@ -1,85 +1,29 @@
-"""Owner-only view and control of the memory learner's behaviour rules.
+"""Owner-only view of the memory learner: its setup, recent passes and the
+guidance AI Shuffle ships.
 
 The memory learner is session reflection (fluid.codemode.reflection; the
-continuous learner in fluid.codemode.continual is its rollback). Next to
-facts it writes *behaviour rules* ("When X: do Y") taken from moments where
-the owner corrected the agent or was frustrated with it. Rules are facts in
-the same store under a ``behavior.<family>.<digest>`` key, so they sync to
-every worker like any memory. This router lists them with the learner's
-setup and recent passes, and lets the owner add, edit, keep, undo or delete
-a rule. The on/off switch and the daily call budget live in the owner policy
-(``/api/v1/settings/owner-policy``).
+continuous learner in fluid.codemode.continual is its rollback). What it
+learns is listed, edited and undone with every other memory in
+app.api.memories. The on/off switch and the daily call budget live in the
+owner policy (``/api/v1/settings/owner-policy``).
 """
 from __future__ import annotations
 
 import json
-import logging
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from fastapi import APIRouter, Depends
 
 from app.api.auth import require_admin
-from app.api.memories import (
-    _VERSION_CHARS,
-    _metadata_version,
-    _project_names,
-    _require_metadata_version,
-    _run,
-    _visible,
-)
+from app.api.memories import _run
 from app.core.fluid_memory import store_for_owner
-from fluid.codemode import behavior, facts, reflection
-from fluid.codemode.transactions import file_transaction
+from fluid.codemode import behavior, reflection
 
-logger = logging.getLogger(__name__)
-_NOT_FOUND = "This rule could not be found on this worker."
-_NOT_RULE = "This memory is not a behaviour rule."
-# A learner rule counts as new for this long after it was written or changed.
-NEW_FOR_SECONDS = 3 * 86400
 ACTIVITY_ROWS = 30
-_RULE_WHEN = "When working with the owner (behaviour rule)"
 
-
-class LearnerRoute(APIRoute):
-    def get_route_handler(self):
-        handler = super().get_route_handler()
-
-        async def plain_validation(request):
-            try:
-                return await handler(request)
-            except RequestValidationError:
-                # Do not echo rejected input.
-                raise HTTPException(422, "Provide rule text, who it applies to, and the version of the rule you opened.") from None
-
-        return plain_validation
-
-
-router = APIRouter(prefix="/api/v1/learner", tags=["learner"], route_class=LearnerRoute,
-                   dependencies=[Depends(require_admin)])
-
-
-class RuleCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    text: StrictStr
-    applies_to: StrictStr
-
-
-class RuleUpdate(RuleCreate):
-    expected_revision: int = Field(ge=1, strict=True)
-    expected_metadata_version: StrictStr = Field(min_length=1, max_length=_VERSION_CHARS)
-
-
-class RuleVersion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_revision: int = Field(ge=1, strict=True)
-    expected_metadata_version: StrictStr = Field(min_length=1, max_length=_VERSION_CHARS)
+router = APIRouter(prefix="/api/v1/learner", tags=["learner"], dependencies=[Depends(require_admin)])
 
 
 # ── status ───────────────────────────────────────────────────────────────
@@ -186,50 +130,6 @@ def _reflection_outcome(row: dict, error: str) -> str:
     return "skipped" if row.get("ran") is False else "error" if error else "ok"
 
 
-# ── rules ────────────────────────────────────────────────────────────────
-def _previous_text(previous: dict, family: str, scope: str) -> str | None:
-    """What Undo restores, naming the earlier family or reach when the
-    learner changed it."""
-    text = previous.get("text")
-    if text and previous.get("scope") not in (None, scope):
-        text = f"{'All projects' if previous['scope'] == 'global' else 'One project only'}: {text}"
-    was = behavior.rule_family(previous.get("key")) if previous.get("key") else None
-    if text and was and was != family:
-        return f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"
-    return text
-
-
-def _rule_item(entry, project_names, now) -> dict[str, Any]:
-    family = behavior.rule_family(entry.get("key")) or behavior.ALL
-    kept = bool(entry.get("protected"))
-    history = entry.get("history") or []
-    scope = entry.get("scope", "global")
-    return {
-        "id": entry["id"],
-        "revision": entry.get("revision", 1),
-        "metadata_version": _metadata_version(entry),
-        "text": entry["text"],
-        "applies_to": family,
-        "applies_label": behavior.FAMILY_LABELS.get(family, family),
-        "kept": kept,
-        "new": not kept and now - float(entry.get("updated_at") or 0) < NEW_FOR_SECONDS,
-        # What an undo brings back; None means undo deletes the rule.
-        "previous_text": None if kept or not history else _previous_text(history[-1], family, scope),
-        "scope_label": ("All projects" if scope == "global" else
-                        project_names.get(scope[8:], "One project") if scope.startswith("project:")
-                        else "One project"),
-        "created_at": entry.get("created_at") or None,
-        "updated_at": entry.get("updated_at") or None,
-        "expires_at": None if kept else entry.get("expires_at") or None,
-    }
-
-
-def _rule_rows(doc) -> list[dict]:
-    return [entry for entry in doc["entries"]
-            if behavior.is_rule_key(entry.get("key")) and _visible(entry, doc["store_id"])
-            and not facts.is_superseded(entry)]
-
-
 # ── activity ─────────────────────────────────────────────────────────────
 def _activity(store, rule_text: dict[str, str],
               archived_text: dict[str, str] | None = None) -> list[dict]:
@@ -312,160 +212,16 @@ def _guidance() -> list[dict]:
 def _overview():
     store = store_for_owner("local", initialize=False)
     doc = store._facts.snapshot(read_only=True)
-    rows = _rule_rows(doc)
-    names = _project_names(rows)
-    now = time.time()
-    rules = [_rule_item(entry, names, now) for entry in rows]
-    rules.sort(key=lambda r: (not r["new"], r["kept"], -(r["updated_at"] or 0)))
+    text = {state: {e["id"]: e["text"] for e in doc[state] if behavior.is_rule_key(e.get("key"))}
+            for state in ("entries", "archived")}
     return {
         "setup": _setup(store),
-        "rules": rules,
-        "activity": _activity(store, {r["id"]: r["text"] for r in rules},
-                              {e["id"]: e["text"] for e in doc["archived"]
-                               if behavior.is_rule_key(e.get("key"))}),
+        "activity": _activity(store, text["entries"], text["archived"]),
         "guidance": _guidance(),
-        "applies_to": [{"value": v, "label": behavior.FAMILY_LABELS.get(v, v)} for v in behavior.APPLIES_TO],
-        "limits": {"rule_chars": behavior.MAX_RULE_CHARS, "learned_rules": behavior.MAX_LEARNED_RULES},
     }
-
-
-def _find_rule(store, rule_id):
-    doc = store._facts.snapshot(read_only=True)
-    for entry in doc["entries"]:
-        if entry["id"] == rule_id and _visible(entry, doc["store_id"]):
-            if not behavior.is_rule_key(entry.get("key")):
-                raise HTTPException(404, _NOT_RULE)
-            return entry
-    raise HTTPException(404, _NOT_FOUND)
-
-
-def _require_free_key(store, old, key, scope=None) -> None:
-    """Refuse to move a rule onto a key another rule already holds in its
-    scope: of two rows sharing one key only one stands. (The fact store
-    refuses it too; this gives the owner a clear message.)"""
-    rule_id, held = old["id"], old.get("scope", "global")
-    scope = scope or held
-    if old.get("key") == key and scope == held:
-        return
-    doc = store._facts.snapshot(read_only=True)
-    for entry in doc["entries"]:
-        if (entry["id"] != rule_id and entry.get("key") == key
-                and entry.get("scope", "global") == scope and _visible(entry, doc["store_id"])):
-            raise HTTPException(409, "Another rule already says this for those models. "
-                                     "Edit or delete that one instead.")
-
-
-def _applies(raw) -> str:
-    applies = behavior.normalize_applies_to(raw)
-    if applies is None:
-        raise HTTPException(422, "Choose which models the rule applies to.")
-    return applies
-
-
-def _text(raw) -> str:
-    try:
-        return behavior.validate_rule(raw)
-    except ValueError as exc:
-        reason = str(exc)
-        raise HTTPException(422, reason[:1].upper() + reason[1:] + ".") from None
-
-
-def _saved(store, rule_id):
-    entry = _find_rule(store, rule_id)
-    return _rule_item(entry, _project_names([entry]), time.time())
-
-
-def _create(body: RuleCreate):
-    applies, text = _applies(body.applies_to), _text(body.text)
-    store = store_for_owner("local")
-    saved = store.save_memory(text, scope="global", provenance="user", protected=True,
-                              key=behavior.rule_key(applies, text), when=_RULE_WHEN)
-    return _saved(store, saved.id)
-
-
-def _update(rule_id, body: RuleUpdate):
-    applies, text = _applies(body.applies_to), _text(body.text)
-    store = store_for_owner("local")
-    with file_transaction(store._facts.lock):
-        old = _find_rule(store, rule_id)
-        _require_metadata_version(old, body.expected_metadata_version)
-        digest = str(old["key"]).rsplit(".", 1)[-1]
-        key = f"{behavior.KEY_PREFIX}{applies}.{digest}"
-        _require_free_key(store, old, key)
-        # Saved by the owner, the rule is kept: the learner reads it but
-        # never rewrites it, and it no longer fades.
-        saved = store.save_memory(text, memory_id=rule_id, expected_revision=body.expected_revision,
-                                  provenance="user", protected=True, key=key, when=_RULE_WHEN)
-        return _saved(store, saved.id)
-
-
-def _undo(rule_id, body: RuleVersion):
-    """Undo the learner's last change to a rule: bring back the text it
-    replaced, or delete a rule the learner added (with a deletion barrier,
-    so the same rule is not learned again). Kept rules have nothing to undo."""
-    store = store_for_owner("local")
-    with file_transaction(store._facts.lock):
-        old = _find_rule(store, rule_id)
-        _require_metadata_version(old, body.expected_metadata_version)
-        if old.get("protected"):
-            raise HTTPException(409, "You kept this rule, so there is no learner change to undo. Edit or delete it instead.")
-        if time.time() - float(old.get("updated_at") or 0) >= NEW_FOR_SECONDS:
-            raise HTTPException(409, "Undo is only available for three days after the learner changes a rule. Edit or delete it instead.")
-        history = old.get("history") or []
-        if history and history[-1].get("text"):
-            # The models and the projects it counted for come back with it.
-            key, scope = history[-1].get("key") or old["key"], history[-1].get("scope")
-            _require_free_key(store, old, key, scope)
-            store.save_memory(history[-1]["text"], memory_id=rule_id,
-                              expected_revision=body.expected_revision, provenance=old.get("provenance"),
-                              durable=True, key=key, scope=scope, when=old.get("when") or _RULE_WHEN)
-            if scope and scope != old.get("scope", "global"):
-                from fluid.codemode.continual import make_room_for_rules
-
-                make_room_for_rules(store, scope, {rule_id})  # it is one more there
-            return {"restored": _saved(store, rule_id)}
-        if not _forget_rule(store, rule_id, body.expected_revision):
-            raise HTTPException(404, _NOT_FOUND)
-        return {"deleted": rule_id}
-
-
-def _forget_rule(store, rule_id, expected_revision) -> bool:
-    """Delete a rule on every worker and stop it being learned again, without
-    purging the learner's unread chat evidence (a memory Forget does that)."""
-    return store.delete_memory(rule_id, explicit=True, expected_revision=expected_revision,
-                               purge_evidence=False)
-
-
-def _delete(rule_id, expected_revision, expected_metadata_version):
-    store = store_for_owner("local")
-    with file_transaction(store._facts.lock):
-        _require_metadata_version(_find_rule(store, rule_id), expected_metadata_version)
-        if not _forget_rule(store, rule_id, expected_revision):
-            raise HTTPException(404, _NOT_FOUND)
 
 
 @router.get("")
 async def learner_overview():
     return await _run(_overview)
 
-
-@router.post("/rules", status_code=201)
-async def create_rule(body: RuleCreate):
-    return await _run(_create, body)
-
-
-@router.put("/rules/{rule_id}")
-async def update_rule(rule_id: str, body: RuleUpdate):
-    return await _run(_update, rule_id, body)
-
-
-@router.post("/rules/{rule_id}/undo")
-async def undo_rule(rule_id: str, body: RuleVersion):
-    return await _run(_undo, rule_id, body)
-
-
-@router.delete("/rules/{rule_id}", status_code=204)
-async def delete_rule(rule_id: str, expected_revision: Annotated[int, Query(ge=1)],
-                      expected_metadata_version: Annotated[str, Query(min_length=1, max_length=_VERSION_CHARS)]):
-    await _run(_delete, rule_id, expected_revision, expected_metadata_version)
-    return Response(status_code=204)

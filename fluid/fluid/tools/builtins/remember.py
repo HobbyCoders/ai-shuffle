@@ -76,7 +76,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     if is_rule_key(input.get("key")) and not user_requested:
         # A behaviour-rule key renders as an instruction in every session;
         # only the owner (or the learner, from the owner's own words) adds one.
-        return ToolOutcome(text="Not saved: a behavior.* key is a learned behaviour rule and "
+        return ToolOutcome(text="Not saved: a behavior.* key is a rule every chat is told and "
                                 "needs user_requested=true (the owner asked for it).",
                            is_error=True)
     always = input.get("always")

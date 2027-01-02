@@ -19,7 +19,7 @@ most one model call, and only when the session gave a reason to.
   stream. Bounded by :data:`REFLECTION_INPUT_CHARS` (about 7k tokens).
 - **Where it goes.** Nothing waits for the owner. A rule or a preference
   quoting the owner's words is saved at once as a learned behaviour rule
-  (agent tier, revertible on Settings > Learned behaviour). Every other
+  (agent tier, undone on Settings > Memory). Every other
   fact is saved at once as an agent-saved fact (:func:`promote`, the
   ``automatic`` save: it never rewrites a fact the owner saved or one two
   workers dispute, and the agent tier's own capacity rule archives the least
@@ -853,7 +853,7 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
             continue
         scope_attr = attrs.get("scope") or ("project" if kind == PROJECT else "global")
         if kind == OWNER_PREFERENCE and quote and "<" not in body:
-            # The owner said it: a learned behaviour rule, with the same
+            # The owner said it: a behaviour rule, with the same
             # quote, permission, injection, scope and cap checks as any rule.
             # One those checks refuse is saved as a fact instead.
             tag = (f'<rule applies_to="all" scope="{scope_attr}" quote="{quote}" '
