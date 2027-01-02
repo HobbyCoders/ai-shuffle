@@ -1631,11 +1631,12 @@ class FactStore:
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
              per_worker=False, correction_project=None, replaces=None, receipt=None,
              when=None, always=None, require_when=False, automatic=False, triggers=None,
-             summary=None, check=None, saved_by=None, _document=None):
+             summary=None, check=None, undo=False, _document=None):
         """Save one fact in a tier.
 
-        ``saved_by`` overrides who is recorded as having saved it; an undo
-        passes it, so putting words back is not taken for learning them.
+        ``undo`` puts the last earlier version back: who saved that one is
+        kept, and the version it takes away is marked ``undone`` in the
+        history with the revision that did it, so no later undo revives it.
 
         ``automatic`` marks background learning (the learner, consolidation).
         Checked under the store lock, it may rewrite a fact only by
@@ -2003,14 +2004,9 @@ class FactStore:
                 # brought back: without a fresh time either would be ranked by
                 # its old one and put straight back (_bound_learned_rules,
                 # _settle_conflicts).
-                relearned = archived_old and _is_rule_key(old.get("key")) and not old.get("protected")
+                relearned = archived_old and not old.get("protected") and (automatic or _is_rule_key(old.get("key")))
                 if old.pop("retired_at", None) or relearned:
                     old["updated_at"] = self._write_time(doc, now)
-                    if automatic and archived_old and (
-                            _is_rule_key(old.get("key")) or old.get("saved_by") in ("learner", "undo")):
-                        # Its words came back, not the ones before them: an
-                        # undo takes it away instead of restoring those.
-                        old["saved_by"] = "relearned"
                     # Undoing a retirement is an edit replicas must see, or
                     # their retired copy would win the next merge.
                     old.pop("retired_reason", None)
@@ -2060,6 +2056,7 @@ class FactStore:
             # A past version that had no slot takes none from the one it replaces.
             key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
+            restored = history[-1] if undo and history else None
             if old and (old["text"] != text or rekey):
                 history.append(_version_kept(old, now))
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
@@ -2080,6 +2077,8 @@ class FactStore:
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
             entry.pop("contested", None)  # fenced above
+            if restored is not None and history[-1] is not restored:
+                history[-1]["undone"] = entry["revision"]
             # A rewrite is a new value: it lives again even if curation had
             # retired the old one.
             entry.pop("retired_at", None)
@@ -2110,8 +2109,8 @@ class FactStore:
                     entry["saved_by"] = "user"
                 else:
                     entry.pop("saved_by", None)
-            if saved_by:
-                entry["saved_by"] = saved_by
+            if is_durable and restored is not None and restored.get("saved_by"):
+                entry["saved_by"] = restored["saved_by"]
             if past is not None:
                 # It comes back as it is listed, stamps and all, plus what this
                 # save changes: not as the one it replaces had it.

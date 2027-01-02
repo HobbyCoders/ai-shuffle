@@ -378,7 +378,7 @@ def test_adding_what_another_memory_already_says_names_the_problem(world):
     assert [m["when"] for m in active(client)] == [first["when"]]
 
 
-def test_adding_an_older_version_points_to_the_archive(world, tmp_path):
+def test_adding_an_older_version_points_to_the_memory_that_stands(world, tmp_path):
     client, store = world
     other = SkillStore(tmp_path / "other")
     fact = store.save_memory("Deploys go to staging.", durable=True)
@@ -388,7 +388,7 @@ def test_adding_an_older_version_points_to_the_archive(world, tmp_path):
     store._facts.merge(other._facts.export())
     past = next(m for m in client.get(MEMORIES).json()["items"] if m["status"] == "archived")
     added = client.post(MEMORIES, json={"text": past["text"], "when": "When deploying"})
-    assert added.status_code == 409 and "Archived" in added.json()["detail"]
+    assert added.status_code == 409 and "Edit that memory" in added.json()["detail"]
 
 
 def test_undo_brings_back_what_the_words_rest_on(world):
@@ -412,3 +412,25 @@ def test_a_rule_learned_again_from_the_archive_is_new_and_undo_removes_it(world)
     assert (item["status"], item["new"], item["previous_text"]) == ("active", True, None)
     assert undo(client, item).json() == {"deleted": entry.id}
     assert store.memories() == []
+
+
+@pytest.mark.parametrize("gone", ["retired", "expired"])
+@pytest.mark.parametrize("durable", [True, False])
+def test_no_way_back_from_the_archive_revives_words_he_undid(world, gone, durable):
+    client, store = world
+    fact = store.save_memory("The cache lives in tmp.", durable=durable, automatic=True)
+    store.save_memory("The cache lives in var.", memory_id=fact.id, expected_revision=fact.revision, automatic=True)
+    back = undo(client, rule(client, fact.id)).json()["restored"]
+    assert (back["text"], back["new"]) == ("The cache lives in tmp.", False)
+    if gone == "retired":
+        assert store.retire_memory(fact.id, reason="test", expected_revision=back["revision"])
+    else:
+        doc = store._facts._prepare()
+        next(e for e in doc["entries"] if e["id"] == fact.id)["expires_at"] = time.time() - 60
+        store._facts._write(doc)
+    assert store.memories() == []
+    # Reflection learns the same words again, and always saves them durable.
+    store.save_memory("The cache lives in tmp.", durable=True, automatic=True)
+    item = rule(client, fact.id)
+    assert (item["status"], item["new"], item["previous_text"]) == ("active", True, None)
+    assert undo(client, item).json() == {"deleted": fact.id}
