@@ -797,13 +797,19 @@ def learned_change(entry):
     it says: ``{"at": …, "before": …}``, the version an undo brings back, or
     None for one it added or brought back from the archive (an undo deletes
     it). None when someone else wrote it last. Bound to the edit, not the
-    revision, which a sync moves without anything being learned."""
+    revision, which a sync moves without anything being learned. None too for
+    words two workers wrote apart: each replaced something else, and both must
+    offer the same."""
     note = entry.get("learned")
-    if not note or entry.get("protected") or _edit_key(note["edit"]) not in map(_edit_key, _tips(entry)):
+    if not note or entry.get("protected"):
+        return None
+    tips = _tips(entry)
+    if len(tips) > 1 or _edit_key(note["edit"]) != _edit_key(tips[0]):
         return None
     if not note["replaced"]:
         return {"at": note["at"], "before": None}
-    before = next((h for h in entry.get("history") or [] if h.get("at") == note["at"] and h.get("text")), None)
+    # Newest first: a save can also keep an older worker's open wordings then.
+    before = next((h for h in reversed(entry.get("history") or []) if h.get("at") == note["at"] and h.get("text")), None)
     return before and {"at": note["at"], "before": before}
 
 

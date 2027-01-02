@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.api import auth, memories
 from app.core import fluid_memory, owner_auth
-from fluid.codemode import behavior
+from fluid.codemode import behavior, facts
 from fluid.codemode.skills import SkillStore
 from fluid.codemode.transactions import suppress_changes
 
@@ -484,3 +484,45 @@ def test_a_sync_neither_makes_an_undo_news_nor_loses_what_is(world, tmp_path):
     synced = next(m for m in active(client) if m["text"] == "The cache lives in shm.")
     assert (synced["new"], synced["previous_text"]) == (True, "The cache lives in run.")
     assert undo(client, synced).json()["restored"]["text"] == "The cache lives in run."
+
+
+def test_a_detected_name_is_learned_and_can_be_undone(world):
+    client, store = world
+    assert fluid_memory.save_detected_owner_fact("The owner's preferred name is Ada.", "profile.name", "detected")
+    (item,) = active(client)
+    assert (item["tier"], item["new"]) == ("learned", True)
+    assert undo(client, item).json() == {"deleted": item["id"]}
+
+
+def test_undo_restores_the_live_words_not_an_older_workers_open_wording(world):
+    client, store = world
+    entry = learned(store, "When done: say so.")
+    doc = store._facts._prepare()
+    held = next(e for e in doc["entries"] if e["id"] == entry.id)
+    held.update(conflicted=True, alternatives=["When done: say nothing.", "When done: say so."])
+    store._facts._write(doc)
+    live = rule(client, entry.id)
+    store.save_memory("When done: list everything.", memory_id=entry.id, expected_revision=live["revision"],
+                      provenance="user", durable=True, automatic=True, key=entry.key)
+    assert rule(client, entry.id)["previous_text"] == "When done: say so."
+
+
+def test_the_same_words_learned_apart_offer_the_same_on_both_workers(world, tmp_path):
+    client, store = world
+    peer = SkillStore(tmp_path / "peer")
+    first = store.save_memory("The cache lives in tmp.", durable=True, automatic=True, key="project.cache")
+    peer._facts.merge(store._facts.export())
+    there = peer.memories()[0]
+    store.save_memory("The cache lives in var.", memory_id=first.id, expected_revision=first.revision,
+                      durable=True, automatic=True, key="project.cache")
+    assert peer.retire_memory(there.id, reason="test", expected_revision=there.revision)
+    peer.save_memory("The cache lives in var.", durable=True, automatic=True, key="project.cache")
+    mine, theirs = store._facts.export(), peer._facts.export()
+    for _ in range(2):
+        store._facts.merge(theirs)
+        peer._facts.merge(mine)
+        mine, theirs = store._facts.export(), peer._facts.export()
+    for side in (store, peer):
+        (entry,) = side._facts.snapshot(read_only=True)["entries"]
+        assert entry["text"] == "The cache lives in var." and facts.learned_change(entry) is None
+    assert active(client)[0]["new"] is False

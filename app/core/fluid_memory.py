@@ -61,7 +61,7 @@ def save_detected_owner_fact(text: str, key: str, source: str) -> bool:
             return False
         store.save_memory(
             text, scope="global", key=key, provenance="session",
-            source_session=source, protected=False, durable=False,
+            source_session=source, protected=False, durable=False, automatic=True,
         )
     return True
 
