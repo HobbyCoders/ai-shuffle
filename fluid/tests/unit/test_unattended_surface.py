@@ -9,16 +9,22 @@ import socket
 import sys
 
 import pytest
-
 from fluid.cli import __main__ as cli_main
 from fluid.cli.__main__ import run_once
-from fluid.cli.config import mark_unattended
-from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS, PromptProfile, compose_base_prompt
+from fluid.cli.config import host_of, make_engine, mark_unattended
+from fluid.cli.host import Worker
+from fluid.cli.prompt import (
+    UNATTENDED_DEFERRED_TOOLS,
+    PromptProfile,
+    compose_base_prompt,
+)
 from fluid.config.loader import BUILTIN_DEFAULTS
 from fluid.config.model import HarnessConfig
+from fluid.events import UserTurn
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolRegistry
+
 from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
 
 # A stock `fluid chat` / `fluid run` on a terminal: the full standalone surface.
@@ -141,6 +147,7 @@ async def test_the_claude_leg_is_told_which_bash_can_leave_a_server_running():
     is on fluid's Bash, so a worker reads it and a session without it is not
     sent to it."""
     from fluid.engine.delegated import DelegatedLoop
+
     from tests.unit.test_delegated import _cmd
 
     registry = ToolRegistry()
@@ -150,6 +157,8 @@ async def test_the_claude_leg_is_told_which_bash_can_leave_a_server_running():
     try:
         mark_unattended(loop)
         bash = registry.get("Bash").description
+        mark_unattended(loop)
+        assert registry.get("Bash").description == bash
     finally:
         await loop.aclose()
     assert "(nohup COMMAND" in bash and "CLI's own Bash starts ends with the run" in bash
@@ -157,6 +166,47 @@ async def test_the_claude_leg_is_told_which_bash_can_leave_a_server_running():
         text = compose_base_prompt(PromptProfile(attended=False, delegated=True, tools=tools))
         assert "anything the CLI's own Bash started, after this run ends" in text
         assert "mcp__fluid_bundled__Bash" not in text
+
+
+@pytest.mark.parametrize(("leg", "attended", "expected"), [
+    ("code mode", False, "(nohup COMMAND"),
+    ("code mode, no Bash", False, None),
+    ("claude, fluid's Bash denied", False, "anything the CLI's own Bash started"),
+    ("code mode", True, None),
+])
+async def test_a_subagent_is_told_what_outlives_the_run(tmp_path, leg, attended, expected):
+    """A worker reads its agent body instead of the base prompt, and here its
+    request has no Bash description either."""
+    claude = leg.startswith("claude")
+    denied = ["mcp__fluid_bundled__Bash"] if claude else ["Bash"] if "no Bash" in leg else []
+    config = HarnessConfig.from_dict(dict(
+        BUILTIN_DEFAULTS, cwd=str(tmp_path), code_mode=not claude,
+        tools={"allowed": None, "disallowed": denied},
+    ))
+    provider = None if claude else ScriptedProvider([_text("done")])
+    engine = make_engine(config, MemoryStore(), provider=provider, attended=attended,
+                         provider_name="claude" if claude else None)
+    host = host_of(engine)
+    worker = Worker(task_id="w", kind="task", description="helper")
+    child = None
+    try:
+        child = await host._build_child(None, worker)
+        if claude:
+            system = child.system
+        else:
+            await host._run_child(child, worker.worker_session_id, UserTurn(content="go"))
+            request = provider.requests[0]
+            assert "Bash" not in {t["name"] for t in request.tools}
+            system = _system(request)
+    finally:
+        if child is not None:
+            await child.aclose()
+        await host.aclose()
+        await engine.aclose()
+    if expected:
+        assert system.count(expected) == 1
+    else:
+        assert "after this run ends" not in system
 
 
 async def test_an_allowed_tool_stays_loaded_when_toolsearch_is_not_allowed(tmp_path, monkeypatch):

@@ -773,6 +773,33 @@ plain line, never buried.
 needs them."""
 
 
+def after_this_run(
+    tools: frozenset[str], *, delegated: bool, tool_docs: bool,
+) -> str | None:
+    """What a one-shot run, or a subagent of one, may count on after it ends.
+
+    Its process takes every monitored command with it. Bash's description says
+    how to leave a server up, so the recipe is here only when the request lacks
+    that description. The ``claude`` CLI's own Bash cannot leave one up, and
+    the session may list no other.
+    """
+    if delegated:
+        return (
+            "Do not rely on a background task, or on anything the CLI's own "
+            "Bash started, after this run ends. Fluid's own Bash, where "
+            "listed, says how to leave a server running."
+        )
+    if "Bash" not in tools:
+        return None
+    from fluid.tools.builtins.bash import DETACHED_SERVER
+
+    return "Do not rely on a background task after this run ends: " + (
+        "a server that must stay up is started with Bash, detached, as its "
+        "description says." if tool_docs else
+        "start a server that must stay up with Bash as " + DETACHED_SERVER
+    )
+
+
 def _tools_section(p: PromptProfile) -> str | None:
     t = p.tools
     bullets: list[str] = []
@@ -818,25 +845,10 @@ def _tools_section(p: PromptProfile) -> str | None:
             "Monitor and keep working meanwhile."
             + ("" if p.attended else " Do not rely on them after this run ends.")
         )
-    if not p.attended and ("Bash" in t or p.delegated):
-        # The run's process ends with its answer and takes every monitored
-        # command with it. Bash's description says how to leave a server up;
-        # the ``claude`` CLI's own Bash cannot, and the session may list no other.
-        if p.delegated:
-            after = (
-                "Do not rely on a background task, or on anything the CLI's own "
-                "Bash started, after this run ends. Fluid's own Bash, where "
-                "listed, says how to leave a server running."
-            )
-        else:
-            from fluid.tools.builtins.bash import DETACHED_SERVER
-
-            after = "Do not rely on a background task after this run ends: " + (
-                "a server that must stay up is started with Bash, detached, as "
-                "its description says." if p.tool_docs else
-                "start a server that must stay up with Bash as " + DETACHED_SERVER
-            )
-        bullets.append("- " + after)
+    if not p.attended:
+        after = after_this_run(t, delegated=p.delegated, tool_docs=p.tool_docs)
+        if after:
+            bullets.append("- " + after)
     if "Task" in t:
         bullets.append(
             "- Use Task to delegate self-contained, context-heavy work when "

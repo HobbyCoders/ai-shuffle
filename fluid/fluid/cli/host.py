@@ -900,34 +900,6 @@ class CliHost:
             session_id = meta.session_id
         worker.worker_session_id = session_id
 
-        body = (definition.body.strip() if definition is not None else "") or GENERIC_SUBAGENT_PROMPT
-        from fluid.cli.config import _session_model
-        from fluid.codemode.skills import DEFAULT_SKILLS_ROOT
-
-        compiled = compile_prompt(PromptInputs(
-            base=body,
-            cwd=self.config.cwd,
-            include_env=False,
-            include_global_instructions=self.config.instruction_files.enabled,
-            include_project_instructions=self.config.instruction_files.enabled,
-            include_skills=False,
-            include_agents=False,
-            include_plugins=False,
-            # Subagents share the learner's memory snapshot: a worker that
-            # doesn't know the user's conventions re-derives (or violates)
-            # them, and its journal evidence feeds the same store.
-            memories_dir=(
-                (self.config.skills_dir or str(DEFAULT_SKILLS_ROOT))
-                if self.config.continual
-                else None
-            ),
-            setting_sources=self.config.setting_sources,
-            # The worker's own model picks its family's behaviour rules: its
-            # definition's, else the one build_engine gives it below.
-            model=(definition.model if definition is not None and definition.model
-                   else _session_model(self.config, self.provider_name)),
-        ))
-
         registry = ToolRegistry()
         register_builtins(registry)
         # The worker's surface sits inside the parent's: a read-only session
@@ -966,6 +938,50 @@ class CliHost:
             disallowed=disallowed,
         )
 
+        from fluid.cli.config import _session_model, is_unattended, mark_unattended
+        from fluid.cli.prompt import (
+            after_this_run,
+            effective_builtin_tools,
+            is_delegated_provider,
+        )
+
+        body = (definition.body.strip() if definition is not None else "") or GENERIC_SUBAGENT_PROMPT
+        if is_unattended(self.engine):
+            # The worker does not read the base prompt, and its filter or code
+            # mode can keep Bash's description from it.
+            delegated = is_delegated_provider(self.config, self.provider_name)
+            after = after_this_run(
+                effective_builtin_tools(allowed, disallowed), delegated=delegated,
+                tool_docs=delegated or not self.config.code_mode,
+            )
+            if after:
+                body += "\n\n" + after
+        from fluid.codemode.skills import DEFAULT_SKILLS_ROOT
+
+        compiled = compile_prompt(PromptInputs(
+            base=body,
+            cwd=self.config.cwd,
+            include_env=False,
+            include_global_instructions=self.config.instruction_files.enabled,
+            include_project_instructions=self.config.instruction_files.enabled,
+            include_skills=False,
+            include_agents=False,
+            include_plugins=False,
+            # Subagents share the learner's memory snapshot: a worker that
+            # doesn't know the user's conventions re-derives (or violates)
+            # them, and its journal evidence feeds the same store.
+            memories_dir=(
+                (self.config.skills_dir or str(DEFAULT_SKILLS_ROOT))
+                if self.config.continual
+                else None
+            ),
+            setting_sources=self.config.setting_sources,
+            # The worker's own model picks its family's behaviour rules: its
+            # definition's, else the one build_engine gives it below.
+            model=(definition.model if definition is not None and definition.model
+                   else _session_model(self.config, self.provider_name)),
+        ))
+
         permissions = None
         parent_perms = getattr(self.engine, "permissions", None)
         if parent_perms is not None:
@@ -997,8 +1013,6 @@ class CliHost:
         )
         if definition is not None and definition.model:
             child.model = definition.model
-        from fluid.cli.config import is_unattended, mark_unattended
-
         if is_unattended(self.engine):
             # Nobody can answer the parent's questions; nor the worker's.
             mark_unattended(child)

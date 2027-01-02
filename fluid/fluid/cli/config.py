@@ -294,6 +294,8 @@ def mark_unattended(engine: Any) -> None:
     from fluid.tools.builtins import ask_user, bash, monitor
     from fluid.tools.fragments import ONE_SHOT_RUN_KEY
 
+    if is_unattended(engine):
+        return  # The descriptions below are amended once.
     engine.ctx.extra["auto_answer_questions"] = ask_user.answer_unattended
     engine.ctx.extra[ONE_SHOT_RUN_KEY] = True
     registry = getattr(engine, "registry", None)
