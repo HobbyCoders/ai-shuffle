@@ -216,8 +216,10 @@ _ORDER = re.compile(r"\W*(?:(?:ok|please|and|so|also)\b\W*)*(?P<never>(?:no(?! (
 # website"; any later "no" is one of _NOT.
 _REPLY = re.compile(r"^\W*no(?=[,.!;:]|$| (?:you|i|we|it|that|the)\b)", re.I)
 # What went wrong, not what the lesson leaves out: "stop guessing", "stop using
-# npm", "stop giving me essays", full stop: a word more may name a project.
-_COMPLAINT = re.compile(r"\W*stop (?:\w+ing|using \w+|(?:giving|sending|showing|telling|asking|writing) me(?: \w+){1,2})[.!]+")
+# npm", "stop giving me essays", full stop: any other word may name a project.
+_COMPLAINT = re.compile(
+    r"\W*stop (?:\w+ing|using \w+|(?:giving|sending|showing|telling|asking|writing) me (?:(?:so many|such|these|long|huge) )*"
+    r"(?:essays?|novels?|walls? of text|paragraphs?|summar(?:y|ies)|reports?|lists?|options?|questions?|details?|logs?))[.!]+")
 # An exception or this project named anywhere in the message, before or after.
 _EXCEPT = re.compile(r"\b(?:except|exceptions?|exclud\w+|exempt\w*|however|(?:al)?though|unless|apart from"
                      r"|aside from|other than|besides|but|only|here|the (?:rest|others?)|otherwise|else"

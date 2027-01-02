@@ -132,6 +132,7 @@ def test_only_words_that_say_every_project_make_a_lesson_count_everywhere(tmp_pa
     "no pnpm on the website.", "pnpm on the website is a hard no.", "on the website it's a no, as I said.", "pnpm on the website; no.",
     "stop using pnpm on the website.", "stop using pnpm, not on the website.",
     "stop applying the pnpm rule to the website.", "stop switching the website to pnpm.", "stop changing website-two.",
+    "stop asking me in Sandbox.", "stop sending me Atlas builds.", "stop sending me Atlas.",
     "stop using pnpm; it breaks the website.", "stop switching\nthe website to pnpm.",
     "the website can keep npm. For the rest:", "the website is exempt.", "this repo is different.", "the website stays as it is though."])
 def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception, gap):
@@ -144,7 +145,7 @@ def test_an_exception_keeps_a_lesson_in_its_project_wherever_it_stands(exception
                 entry = {"kind": "user", "by": "owner", "text": said}
                 assert not behavior.said_everywhere("in every project", quote, [entry]), (said, quote)
     for said in (f"No, you used npm again.{gap}{plain}", f"no you used npm again.{gap}{apart}", f"No.{gap}{opened}",
-                 f"Stop guessing.{gap}{plain}", f"Stop giving me long essays.{gap}{opened}", f"No, stop using npm.{gap}{apart}"):
+                 f"Stop guessing.{gap}{plain}", f"Stop giving me essays.{gap}{opened}", f"Stop giving me such long essays!{gap}{plain}", f"No, stop using npm.{gap}{apart}"):
         assert behavior.said_everywhere("in every project", "use pnpm", [{"kind": "user", "by": "owner", "text": said}]), said
 
 
