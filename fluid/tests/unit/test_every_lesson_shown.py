@@ -78,22 +78,62 @@ def test_a_lesson_does_not_expire_for_being_read_in_every_chat(tmp_path, monkeyp
     assert rules_of(store) == {lesson(0), lesson(1)}
 
 
-def test_a_lesson_replaced_long_after_it_was_taught_can_still_be_brought_back(tmp_path, monkeypatch):
+def pass_time(monkeypatch, seconds):
+    now = time.time
+    monkeypatch.setattr(facts.time, "time", lambda: now() + seconds)
+
+
+YEARS = facts.AGENT_TTL + 2 * facts.ARCHIVE_RETENTION
+
+
+def test_a_withdrawn_lesson_stays_withdrawn_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):
     store = SkillStore(tmp_path)
-    old, other = teach(store, lesson(0)), teach(store, lesson(1))
-    real = time.time
-    late = [facts.AGENT_TTL + 2 * facts.ARCHIVE_RETENTION]
-    monkeypatch.setattr(facts.time, "time", lambda: real() + late[0])
-    for memory in (old, other):
-        store.retire_memory(memory.id, reason="made room for a newer learned rule", automatic=True)
-    teach(store, lesson(2))
-    assert [archived for _, archived in store.memories_by_id([old.id, other.id])] == [True, True]
-    assert teach(store, lesson(0)).id == old.id and rules_of(store) == {lesson(0), lesson(2)}
-    section(store)
-    late[0] += facts.ARCHIVE_RETENTION + 60
-    teach(store, lesson(3))
-    assert rules_of(store) == {lesson(0), lesson(2), lesson(3)}
-    assert store.memories_by_id([other.id]) == []
+    gone = teach(store, lesson(0))
+    fact = store.save_memory("The web service listens on port 8080.", provenance="session", durable=True)
+    before = store._facts.export()
+    store.retire_memory(gone.id, reason="no longer true", automatic=True)
+    store.retire_memory(fact.id, reason="no longer true", automatic=True)
+    pass_time(monkeypatch, YEARS)
+    teach(store, lesson(1))
+    store._facts.merge(before)
+    assert rules_of(store) == {lesson(1)}
+    assert [archived for _, archived in store.memories_by_id([gone.id])] == [True]
+    assert store.memories_by_id([fact.id]) == []  # a fact still goes a year after it expired
+    assert teach(store, lesson(0)).id == gone.id and rules_of(store) == {lesson(0), lesson(1)}
+
+
+def test_workers_that_each_withdrew_a_lesson_keep_agreeing(tmp_path, monkeypatch):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    here = teach(one, lesson(0))
+    two._facts.merge(one._facts.export())
+    there = next(m for m in two.memories())
+    one.retire_memory(here.id, reason="no longer true", automatic=True)
+    pass_time(monkeypatch, 60 * 86400)
+    two.retire_memory(there.id, reason="no longer true", automatic=True)
+    first, second = one._facts.export(), two._facts.export()
+    for _ in range(3):
+        one._facts.merge(second)
+        two._facts.merge(first)
+        first, second = one._facts.export(), two._facts.export()
+    for later in (facts.AGENT_TTL + facts.ARCHIVE_RETENTION - 30 * 86400, YEARS):
+        pass_time(monkeypatch, later)
+        assert not rules_of(one) and not rules_of(two)
+        assert one.memories_by_id([here.id]) and two.memories_by_id([there.id])
+
+
+def test_the_lesson_a_sync_has_no_room_for_is_archived_not_lost(tmp_path, monkeypatch):
+    monkeypatch.setattr(behavior, "MAX_LEARNED_RULES", 3)
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    oldest = teach(one, lesson(0))
+    teach(one, lesson(1))
+    two._facts.merge(one._facts.export())
+    pass_time(monkeypatch, YEARS)
+    teach(one, lesson(2))
+    teach(two, lesson(3))
+    one._facts.merge(two._facts.export())
+    assert rules_of(one) == {lesson(1), lesson(2), lesson(3)}
+    teach(one, lesson(3))
+    assert [archived for _, archived in one.memories_by_id([oldest.id])] == [True]
 
 
 def test_an_old_lesson_returns_when_the_one_that_replaced_it_is_taken_back(tmp_path, monkeypatch):
@@ -108,12 +148,25 @@ def test_an_old_lesson_returns_when_the_one_that_replaced_it_is_taken_back(tmp_p
     assert rules_of(store) == {lesson(0)}
 
 
-def test_only_a_lesson_in_use_is_permanent():
-    """The Memory page shows an archived one's date; a prompt is drawn again when it goes."""
-    entry = {"key": behavior.rule_key("all", lesson(0)), "text": lesson(0), "expires_at": 1.0}
-    assert facts.lasting(entry) and not facts.expired(entry, 2.0)
-    for ended in ({"retired_at": 1.0}, {"superseded_by": "other:m1"}, {"text": "When on branch feat/login: squash."}):
-        assert not facts.lasting({**entry, **ended}) and facts.expired({**entry, **ended}, 2.0)
+def test_two_workers_versions_of_one_lesson_settle_to_one_even_years_later(tmp_path, monkeypatch):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    key = behavior.rule_key("all", lesson(0))
+    for store, words in ((one, lesson(1)), (two, lesson(2))):
+        store.save_memory(words, provenance="user", durable=True, key=key, scope=HERE)
+    pass_time(monkeypatch, YEARS)
+    first, second = one._facts.export(), two._facts.export()
+    one._facts.merge(second)
+    two._facts.merge(first)
+    assert len(rules_of(one)) == 1 and rules_of(one) == rules_of(two)
+
+
+def test_a_lesson_about_a_branch_ends_with_it(tmp_path, monkeypatch):
+    store = SkillStore(tmp_path)
+    gone = teach(store, "When on branch feat/login: squash the commits.")
+    teach(store, lesson(0))
+    pass_time(monkeypatch, YEARS)
+    teach(store, lesson(1))
+    assert rules_of(store) == {lesson(0), lesson(1)} and store.memories_by_id([gone.id]) == []
 
 
 def owner(text):

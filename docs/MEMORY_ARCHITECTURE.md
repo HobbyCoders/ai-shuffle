@@ -361,7 +361,9 @@ Nothing waits for the owner. A learned fact is in the list on Settings >
 Memory, editable and deletable like any other, and lives by the agent-fact
 rules (valid 90 days from its last use, least used archived past 160). A learned
 rule does not expire: every chat it applies to reads it, and that is its use
-(`facts.lasting`; one naming a branch still does). Past
+(`facts.lasting`; one naming a branch still does), nor does its archived copy:
+that is the only record that it was withdrawn or replaced, and without it a
+worker that was away would bring the lesson back. Past
 `behavior.MAX_LEARNED_RULES` a new one archives the learned rule changed
 longest ago (`make_room_for_rules`), never one the owner wrote or kept. A worker
 on a build with the old limit of 24 still archives past it until it is updated.
@@ -541,8 +543,8 @@ Current per-owner defaults:
 |---|---|
 | User-saved (explicit) facts | 512 live. Past that the least used one (deliveries plus Recalls in the last 60 days, then the least recently used) moves to the archive, where it never expires, Recall finds it and saving it again brings it back. The fact just saved and ALWAYS memories go last. No save is refused for room |
 | Agent facts (agent-saved, accepted proposals and learned facts: one pool, Memory v3 phase 3b) | Valid 90 days from the last save, just-in-time delivery or Recall; facts naming one branch or worktree: 14 days. A fact's value is its deliveries plus Recalls in the last 60 days. Past 160 live agent facts the lowest-value ones (then the least recently used) move to the archive; the 40 newest are spared for their first 14 days, and behaviour rules don't count towards the 160 |
-| Archived facts | No count limit: one row each. Recall still finds them; saving one again brings it back with a fresh lifetime. An archived agent fact is removed for good 365 days after its expiry date, counted as `expired_archived`. User-saved facts in the archive are never removed |
-| Expiry | An expired agent fact moves to the archive (above). User-saved facts never expire |
+| Archived facts | No count limit: one row each. Recall still finds them; saving one again brings it back with a fresh lifetime. An archived agent fact is removed for good 365 days after its expiry date, counted as `expired_archived`. User-saved facts and learned rules in the archive are never removed (a rule naming a branch is) |
+| Expiry | An expired agent fact moves to the archive (above). User-saved facts and learned rules never expire (a rule naming a branch does) |
 | Retained fact revisions | At most 2, for at most 30 days |
 | Fact text | 2,000 characters (one fact, or one rule with its exceptions); oversize saves fail rather than truncate meaning |
 | When-line (`when`) | 1–140 characters, one line, screened for credentials and injection patterns: the situation in which a future agent should load the fact ("When choosing a model for a subagent"), not a summary. Required by Remember for a new fact; a correction keeps the old one unless a new one is given. A fact without one (older stores, the learner, harvests) is listed by a line derived from its text at render time (first sentence or clause, at most 100 characters), never stored. Memory health counts facts that have none |

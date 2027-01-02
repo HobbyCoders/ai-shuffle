@@ -25,7 +25,7 @@ A command's result arrives after the command has run, so a rule about a command,
 Agents don't save where a piece of work stands, such as "continuing the fix in PR #123", as a memory: that goes in the chat's working notes. If you ask for it anyway, it's saved. When an agent saves a memory that looks like one it already has, it's shown the existing one so it can update it instead of keeping two. Facts about a worker's setup, such as which Python has pytest, are checked fresh at the start of each chat rather than saved as memories; ones saved before expire on their own.
 
 - Saving a memory an agent wrote makes it yours, and it's kept until you change it.
-- A memory an agent saved that no chat has used for 90 days (it wasn't added to a chat or looked up) moves to **Archived**. Agents can still find it by searching, and archived ones are deleted a year later. Memories you saved never expire.
+- A memory an agent saved that no chat has used for 90 days (it wasn't added to a chat or looked up) moves to **Archived**. Agents can still find it by searching, and archived ones are deleted a year later. Memories you saved and what it learned from your corrections never expire, unless it is about one branch.
 - **Restore** makes an archived memory active again. If it is an older version, the one it replaces is archived.
 - You never have to settle a disagreement. When two of your workers saved different versions while apart, one stands on all of them: what you said or saved comes before what an agent wrote, then the newest. The other version is archived, where agents can still find it.
 - A memory is never refused for lack of room. When there are too many, the least used are archived.

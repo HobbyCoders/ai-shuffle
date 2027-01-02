@@ -52,9 +52,9 @@ VALUE_WINDOW = 60 * 86400
 # How many of the newest agent facts the live limit spares, and for how long.
 NEW_FACT_ROOM = 40
 NEW_FACT_GRACE = 14 * 86400
-# Archived facts are kept this long past their expiry (or retirement), so
-# an expiry can be undone by saving the fact again for a year, and Recall
-# finds them until then. The archive has no size cap.
+# Archived facts are kept this long past their expiry, so it can be undone by
+# saving the fact again for a year, and Recall finds them until then. What is
+# ``lasting`` is kept for good. The archive has no size cap.
 ARCHIVE_RETENTION = 365 * 86400
 # A Forget's tombstone is kept (and replicated) this long.
 TOMBSTONE_RETENTION = 365 * 86400
@@ -992,24 +992,18 @@ def usefulness(entry):
 
 
 def lasting(entry):
-    """Whether ``entry`` never expires: what the owner saved, and a live
-    learned rule. Every chat a rule applies to reads it in full, which nothing
-    counts as a use, so by its dates alone it would end 90 days after it was
-    taught. One naming a branch goes stale with it, and still does."""
+    """Whether ``entry`` neither expires nor leaves the archive by age: what
+    the owner saved, and a learned rule. Every chat a rule applies to reads it
+    in full, which nothing counts as a use, so by its dates alone it would end
+    90 days after it was taught. Its archived copy is the only record that it
+    was withdrawn or replaced: without it, a worker that was away would bring
+    the lesson back. A rule naming a branch goes stale with it, and ends."""
     return bool(entry.get("protected")) or (
-        _is_rule_key(entry.get("key")) and not entry.get("retired_at") and not is_superseded(entry)
-        and not volatile(entry.get("text")))
+        _is_rule_key(entry.get("key")) and not volatile(entry.get("text")))
 
 
-def expired(entry, now):
-    return not lasting(entry) and entry.get("expires_at", now + 1) <= now
-
-
-def purged_at(entry):
-    """When an archived entry is removed for good. A lesson can be far past
-    its own date when it is replaced or retired, so its time in the archive
-    counts from then."""
-    return max(float(entry.get("expires_at", math.inf)), float(entry.get("retired_at") or 0)) + ARCHIVE_RETENTION
+def expired(entry, now, kept_for=0):
+    return not lasting(entry) and entry.get("expires_at", now + 1) + kept_for <= now
 
 
 def _in_pool(entry):
@@ -1369,8 +1363,8 @@ class FactStore:
                 gone = {id(e) for e in over}
                 doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
                 doc["archived"] += over
-            doc["archived"] = [e for e in doc["archived"] if not isinstance(e, dict) or e.get("protected")
-                               or purged_at(e) > now]
+            doc["archived"] = [e for e in doc["archived"]
+                               if not isinstance(e, dict) or not expired(e, now, ARCHIVE_RETENTION)]
             if derive:
                 # What the next maintenance pass derives (repaired links,
                 # settled contention), shown now. Never for a replica: a repair
@@ -1519,7 +1513,7 @@ class FactStore:
                         _learned_rules(doc, old.get("scope", "global")) < MAX_LEARNED_RULES if _is_rule_key(old.get("key"))
                         else sum(_in_pool(e) for e in doc["entries"]) < MAX_AGENT_LIVE)
                     if (old.get("retired_reason") == "superseded" and room
-                            and not expired(dict(old, retired_at=None), now)):
+                            and not expired(old, now)):
                         doc["archived"] = [e for e in doc["archived"] if e is not old]
                         if not any(e is old for e in doc["entries"]):
                             doc["entries"].append(old)
@@ -1548,19 +1542,16 @@ class FactStore:
         # Expiry does not become a forget tombstone. It travels with the fact
         # so replaying an old snapshot cannot renew its lifetime. An expired
         # live fact moves to the archive, where Recall still finds it and a
-        # save brings it back; ARCHIVE_RETENTION after that (``purged_at``) it is
-        # removed for good. What is ``lasting`` never expires.
+        # save brings it back; ARCHIVE_RETENTION after its expiry it is
+        # removed for good. What is ``lasting`` never is.
         # Lineage does not exempt inferred facts from TTL or storage caps.
         self._repair_supersession_links(doc)
-        def retained(e):
-            return bool(e.get("protected"))
         over = [e for e in doc["entries"] if expired(e, now)]
         if over:
             gone = {id(e) for e in over}
             doc["entries"] = [e for e in doc["entries"] if id(e) not in gone]
             doc["archived"] += over
-        ended = [e for e in doc["archived"] if not retained(e)
-                 and purged_at(e) <= now]
+        ended = [e for e in doc["archived"] if expired(e, now, ARCHIVE_RETENTION)]
         if ended:
             gone = {id(e) for e in ended}
             doc["archived"] = [e for e in doc["archived"] if id(e) not in gone]
