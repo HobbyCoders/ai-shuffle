@@ -2407,6 +2407,7 @@ class FactStore:
 
     def _apply_supersessions(self, doc, candidates=None):
         """Link clear replacements without changing/deleting predecessor text."""
+        from fluid.codemode.behavior import same_rule
         from fluid.codemode.supersession import replacement_evidence, has_replacement_signal
         from fluid.context.screening import screen_findings
         changed = []
@@ -2422,10 +2423,15 @@ class FactStore:
             for old in list(doc["entries"]):
                 if ((old.get("protected") and not new.get("protected"))
                         or not replacement_evidence(old, new)
+                        # "Use pnpm, it replaces npm" does not replace itself:
+                        # the learner folds copies, and leaves the same words
+                        # for other models or another place alone.
+                        or (_is_rule_key(old.get("key")) and same_rule(old["text"], new["text"]))
                         # One about a project speaks for no other chat.
                         or (new.get("about") and counts_in(new) not in (new.get("scope", "global"), counts_in(old)))):
                     continue
                 old["superseded_by"] = global_id(new)
+                old.pop("copy_of", None)
                 # Both are owner-saved and the successor explicitly replaces
                 # the old value: no need to ask the owner the same question.
                 old["supersession_confirmed"] = bool(new.get("protected"))
@@ -2499,6 +2505,7 @@ class FactStore:
         for old in targets:
             _stand_in(new, old, doc["store_id"])
             old.update(superseded_by=gid, supersession_confirmed=True)
+            old.pop("copy_of", None)  # of what it was, if it was one
             self._retire_entry(doc, old, "superseded")
 
     @staticmethod

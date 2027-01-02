@@ -169,28 +169,81 @@ def test_a_copy_folded_on_one_worker_is_deleted_with_the_lesson_on_another(tmp_p
         assert not store.memories() and not store.archived_memories()
 
 
+def told(store, words, family="all", scope=HERE, **kw):
+    return store.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=scope, **kw)
+
+
+REPLACES = "When deploying the dashboard: pnpm replaces npm."
+
+
 @pytest.mark.parametrize("first, second", [(("claude", HERE), ("gpt", HERE)), (("all", HERE), ("all", "global")),
                                            (("all", "placed"), ("all", "global"))])
-def test_deleting_a_lesson_leaves_the_same_words_taught_for_other_models_or_another_place(tmp_path, first, second):
+def test_the_same_words_for_other_models_or_another_place_are_a_lesson_of_their_own(tmp_path, first, second):
     store, other = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
-    words = "When deploying the dashboard: pnpm replaces npm."
-
-    def told(to, family, scope):
-        return to.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=scope)
-    if first[1] == "placed":  # sorted into a project here, while another worker learned it for every one
-        stays = told(store, first[0], "global")
+    stays = told(store, REPLACES, first[0], "global" if first[1] == "placed" else first[1])
+    if first[1] == "placed":
         assert store.place_memory(stays.id, HERE, expected_revision=stays.revision)
-        time.sleep(0.002)
-        told(other, *second)
-        store._facts.merge(other._facts.export())
-        store.curate(force=True)
-    else:
-        stays = told(store, *first)
-        told(store, *second)
-    [goes] = store.memories()
-    assert goes.id != stays.id  # "replaces" reads as a replacement
+    time.sleep(0.002)
+    told(other, REPLACES, *second)
+    store._facts.merge(other._facts.export())
+    store.curate(force=True)
+    fold(store)
+    [goes] = [m for m in store.memories() if m.id != stays.id]
     store.delete_memory(goes.id, explicit=True, purge_evidence=False)
     assert [m.id for m in store.memories()] == [stays.id]
+
+
+def test_a_weekly_check_before_the_fold_does_not_take_a_copy_for_a_replacement(tmp_path):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    told(one, REPLACES)
+    time.sleep(0.002)
+    told(two, REPLACES)
+    one._facts.merge(two._facts.export())
+    one.curate(force=True)
+    fold(one)
+    [stays] = one.memories()
+    one.delete_memory(stays.id, explicit=True, purge_evidence=False)
+    assert not one.memories() and not one.archived_memories()
+
+
+NPM = "When deploying the dashboard: install with npm."
+
+
+def folded_pair(tmp_path):
+    store, other = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    told(store, NPM)
+    told(other, NPM)
+    store._facts.merge(other._facts.export())
+    fold(store)
+    [stays], [copy] = store.memories(), store.archived_memories()
+    return store, stays, copy
+
+
+def reword(store, memory, words, **kw):
+    revision = next(m.revision for m, _ in store.memories_by_id([memory.id]))
+    store.save_memory(words, memory_id=memory.id, key=behavior.rule_key("all", words), scope=HERE, provenance="user",
+                      expected_revision=revision, **kw)
+
+
+def test_a_copy_the_owner_restored_and_reworded_is_no_copy_any_more(tmp_path):
+    store, stays, copy = folded_pair(tmp_path)
+    reword(store, copy, lesson(1), protected=True)
+    reword(store, stays, lesson(2), protected=True, replaces=[copy.id])
+    assert rules_of(store) == {lesson(2)}
+    store.delete_memory(stays.id, explicit=True, purge_evidence=False)
+    assert rules_of(store) == {lesson(1)}
+
+
+def test_a_copy_that_stood_in_for_its_lesson_is_no_copy_any_more(tmp_path):
+    store, stays, copy = folded_pair(tmp_path)
+    store.retire_memory(stays.id, reason="no longer true", automatic=True)
+    assert [m.id for m in store.memories()] == [copy.id]
+    time.sleep(0.002)
+    reword(store, stays, REPLACES, durable=True)
+    store.curate(force=True)
+    assert rules_of(store) == {REPLACES}
+    store.delete_memory(stays.id, explicit=True, purge_evidence=False)
+    assert rules_of(store) == {NPM}
 
 
 def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):
