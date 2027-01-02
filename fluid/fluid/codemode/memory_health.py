@@ -207,7 +207,7 @@ def _words(text: str) -> frozenset[str]:
 
 
 def _scopes(entries: list[dict]) -> list[str]:
-    scopes = sorted({e.get("scope", "global") for e in entries} - {"global"})
+    scopes = sorted({facts.counts_in(e) for e in entries} - {"global"})
     return scopes or ["global"]
 
 
@@ -229,7 +229,7 @@ def _exact_duplicate_groups(entries: list[dict]) -> list[list[dict]]:
     neither is a duplicate of the other."""
     groups: dict[tuple, list[dict]] = {}
     for e in entries:
-        groups.setdefault((e.get("scope", "global"), e["text"],
+        groups.setdefault((facts.counts_in(e), e["text"],
                            e.get("key") or None, e.get("worker") or None), []).append(e)
     return [g for g in groups.values() if len(g) > 1]
 
@@ -237,7 +237,7 @@ def _exact_duplicate_groups(entries: list[dict]) -> list[list[dict]]:
 def _near_duplicate_groups(entries: list[dict]) -> list[list[str]]:
     """Clusters of different facts in one scope that share most content
     words. Reported only: whether they mean the same thing is a judgment."""
-    items = [(e["id"], e.get("scope", "global"), _words(e["text"])) for e in entries]
+    items = [(e["id"], facts.counts_in(e), _words(e["text"])) for e in entries]
     items = [i for i in items if len(i[2]) >= NEAR_DUPLICATE_MIN_WORDS]
     parent = {i[0]: i[0] for i in items}
 

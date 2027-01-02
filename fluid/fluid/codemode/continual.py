@@ -2832,12 +2832,15 @@ class Synthesizer:
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
             keeper_scope = scope or (old.counts_in if old is not None else None) or "global"
+            # A rule the sort placed in a project is stored for every one, and
+            # only rules stored alike can be folded (propose_supersession).
+            stored = old.scope if old is not None and old.counts_in == keeper_scope else keeper_scope
             # Every listed operand's scope is checked first, the owner's own
             # and other models' rules too: whatever the merge then skips, a
             # keeper that says another scope's rule must not be saved here.
             other_scope = [other for other in replaced if other != rule_id
                            and listed.get(other) is not None
-                           and listed[other].counts_in != keeper_scope]
+                           and (listed[other].counts_in, listed[other].scope) != (keeper_scope, stored)]
             if (old is not None and old.counts_in != keeper_scope
                     and any(other != rule_id and listed.get(other) is not None
                             for other in replaced)):

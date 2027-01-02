@@ -133,7 +133,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     if saved.always:
         kind += "; always applies"
     text = (
-        f"Saved [{saved.id}] revision {saved.revision} ({saved.scope}; {kind}). "
+        f"Saved [{saved.id}] revision {saved.revision} ({saved.counts_in}; {kind}). "
         "Committed locally and available to new sessions now. Worker replication "
         "is asynchronous; this receipt does not confirm another worker received it."
     )

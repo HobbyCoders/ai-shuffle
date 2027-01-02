@@ -374,8 +374,10 @@ its slot, what it replaced and how its text syncs are as if it had not moved,
 and an older worker, which does not know the field, goes on telling every chat.
 Whatever picks memories for a chat asks `facts.counts_in`, never the scope.
 Settings > Memory shows it as New with Undo, which clears the note; the newest
-stamp wins on every worker. Saving the memory for another place, or having it
-replace one that is told elsewhere, clears it too.
+stamp wins on every worker, whoever wrote the words it is beside. Saving the
+memory for another place, or having it replace one that is told elsewhere,
+clears it too. Widening what was learned keeps the place in its history, and
+Undo brings that back.
 
 **Standing permissions** (`fluid/codemode/standing.py`) are the one kind of
 memory that lets an agent act. Each is a whole message the owner wrote, word

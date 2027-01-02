@@ -554,3 +554,18 @@ def test_an_edit_keeps_a_sorted_memory_in_its_project_and_ends_undo(world):
         "text": "The website deploys with make ship.", "when": "When deploying", **version(rule(client, saved.id))})
     assert edited.status_code == 200, edited.text
     assert edited.json()["scope_label"] == "Website" and edited.json()["new"] is False
+
+
+@pytest.mark.parametrize("text", ["When reporting: lead with the result.", "When reporting: lead with the blocker."])
+def test_undoing_a_widened_rule_takes_it_back_to_the_project_it_was_sorted_to(world, text):
+    client, store = world
+    first = "When reporting: lead with the result."
+    entry = store.save_memory(first, provenance="user", durable=True, key=behavior.rule_key("all", first))
+    store.place_memory(entry.id, "project:pv2-web", expected_revision=entry.revision)
+    store.save_memory(text, memory_id=entry.id, expected_revision=entry.revision, scope="global", provenance="user",
+                      durable=True, automatic=True, key=entry.key)
+    item = rule(client, entry.id)
+    assert item["new"] and item["scope_label"] == "All projects" and item["previous_text"] == f"Website: {first}"
+    assert undo(client, item).status_code == 200
+    back = rule(client, entry.id)
+    assert (back["text"], back["scope_label"], back["new"]) == (first, "Website", False)

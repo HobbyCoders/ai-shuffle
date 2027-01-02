@@ -6,9 +6,11 @@ import re
 import time
 
 import pytest
-from fluid.codemode import SkillStore, behavior, facts, jit_delivery, sorting
+from fluid.codemode import SkillStore, behavior, facts, jit_delivery, memory_health, sorting
 from fluid.providers.base import StreamChunk
+from fluid.tools.builtins.remember import handler as remember
 
+from .test_memory_replaces import ctx
 from .test_rule_dedupe import Reply, synth
 from .test_standing_permission import LEAVE, give
 
@@ -342,3 +344,107 @@ async def test_a_rule_for_every_project_is_not_merged_into_one_placed_in_a_proje
     assert synth(store)._rule_groups()
     await sort(store, about(website="Website"))
     assert not synth(store)._rule_groups()
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+@pytest.mark.parametrize("edited_too", [False, True])
+async def test_an_undo_holds_when_the_owner_edits_the_words_elsewhere(tmp_path, first, edited_too):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    save(a, "The website deploys with make release.", asked=False)
+    await sort(a, about(website="Website"))
+    sync(a, b)
+    (here,), (there,) = a.memories(), b.memories()
+    b.save_memory("The website deploys with make ship.", memory_id=there.id, expected_revision=there.revision,
+                  protected=True, provenance="user", when="When deploying")
+    assert a.place_memory(here.id, "", expected_revision=here.revision)
+    if edited_too:
+        save(a, "The website deploys with make all.", asked=False, memory_id=here.id, expected_revision=here.revision)
+    for _ in range(3):
+        sync(*((a, b) if first == "a" else (b, a)))
+    for store in (a, b):
+        only, = store._facts.snapshot()["entries"]
+        assert (only["text"], facts.counts_in(only)) == ("The website deploys with make ship.", "global")
+
+
+async def test_a_refused_save_leaves_it_where_it_was(tmp_path):
+    store = SkillStore(tmp_path)
+    text = "The website deploys with make release."
+    kept = save(store, text, asked=False)
+    await sort(store, about(website="Website"))
+    before = entry(store, kept.id)
+    for refused in ({"replaces": ["m999"]}, {"memory_id": kept.id, "expected_revision": 9}):
+        with pytest.raises(ValueError):
+            save(store, text, asked=False, scope="global", **refused)
+        assert entry(store, kept.id) == before
+
+
+@pytest.mark.parametrize("scope", [None, "global", "own"])
+async def test_a_keyed_correction_finds_only_what_its_project_is_told(tmp_path, scope):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys to alpha.", asked=False, key="deploy.target")
+    await sort(store, about(website="Website"))
+    before = entry(store, kept.id)
+
+    def correct(project):
+        return save(store, "It deploys to beta.", asked=False, key="deploy.target", expected_revision=1,
+                    scope=project if scope == "own" else scope, correction_project=project)
+    if scope == "own":
+        assert correct(SHOP).id != kept.id  # a slot of its own
+    else:
+        with pytest.raises(ValueError, match="memory_id"):
+            correct(SHOP)
+    assert entry(store, kept.id) == before
+    assert correct(SITE).id == kept.id
+    assert where(store, kept.id) == ("global" if scope == "global" else SITE)
+
+
+async def test_tidying_does_not_drop_the_copy_other_projects_are_told(tmp_path):
+    store = SkillStore(tmp_path)
+    text = "The website deploys with make release."
+    placed = save(store, text)
+    await sort(store, about(website="Website"))
+    doc = store._facts.snapshot()
+    twin = {**doc["entries"][0], "id": "other:m1", "origin": "other", "clock": {"other": 1}, "protected": False, "durable": True}
+    twin.pop("about"), twin.pop("about_at")
+    assert memory_health._exact_duplicate_groups([doc["entries"][0], dict(twin, about=SITE)])
+    assert not memory_health._exact_duplicate_groups([doc["entries"][0], twin])
+    assert where(store, placed.id) == SITE
+
+
+@pytest.mark.parametrize("keep_placed", [True, False])
+async def test_rules_stored_apart_are_refused_before_the_keeper_is_rewritten(tmp_path, keep_placed):
+    store = SkillStore(tmp_path)
+    texts = ["When changing the website: check it on a phone.", "When changing a page: look at it on a phone."]
+    placed, own = (store.save_memory(t, provenance="user", durable=True, key=behavior.rule_key("all", t), scope=s,
+                                     when="When working with the owner", source_session="chat")
+                   for t, s in zip(texts, ("global", SITE)))
+    await sort(store, about(website="Website"))
+    keeper, other = (placed, own) if keep_placed else (own, placed)
+    said = "no, always check every page on a phone first"
+    learner = synth(store, project=SITE)
+    learner._rule_lines()
+    errors = []
+    learner._apply_rules(f'<rule id="{keeper.id}" replaces="{other.id}" applies_to="all" quote="{said}">'
+                         "When changing a page: check it on a phone first.</rule>",
+                         [{"kind": "user", "by": "owner", "session": "s1", "text": said}], errors)
+    assert any("another scope" in e for e in errors) and sorted(m.text for m in store.memories()) == sorted(texts)
+
+
+async def test_remember_hints_only_at_what_the_chat_is_told(tmp_path):
+    store = SkillStore(tmp_path)
+    save(store, "The website staging server deploys nightly from the release branch with make.")
+    await sort(store, about(website="Website"))
+    for project, hints in ((SHOP, 0), (SITE, 1)):
+        receipt = {}
+        save(store, f"The staging server deploys nightly from the release branch with {project[8:]} make.", asked=False,
+             scope="global", correction_project=project, receipt=receipt)
+        assert len([s for s in receipt["similar"] if "website" in s["text"]]) == hints
+
+
+async def test_remember_says_where_a_corrected_memory_counts(tmp_path):
+    store = SkillStore(tmp_path)
+    kept = save(store, "The website deploys with make release.", asked=False)
+    await sort(store, about(website="Website"))
+    out = await remember({"text": "The website deploys with make ship.", "when": "When deploying", "memory_id": kept.id,
+                          "expected_revision": kept.revision}, ctx(store))
+    assert not out.is_error and f"({SITE}; " in out.text

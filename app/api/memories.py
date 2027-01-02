@@ -123,7 +123,7 @@ def _require_metadata_version(entry, expected):
 def _project_names(entries):
     # Undo may bring a rule back to the project it was learned in.
     scopes = {scope for entry in entries for scope in
-              (facts.counts_in(entry), (entry.get("history") or [{}])[-1].get("scope"))}
+              (facts.counts_in(entry), facts.counts_in((entry.get("history") or [{}])[-1]))}
     ids = {scope[8:] for scope in scopes if scope and scope.startswith("project:")}
     # A chat's memories are keyed by its project_v2 id, older ones by its first.
     # A rename changes only this worker's own project, so its name comes first.
@@ -158,7 +158,7 @@ def _moved(entry):
     last days (fluid.codemode.sorting), and it was not written since."""
     at = facts.metadata_stamp(entry, "about")[0]
     return (facts.counts_in(entry) != entry.get("scope", "global") and time.time() - at < NEW_FOR_SECONDS
-            and at >= (entry.get("updated_at") or 0))
+            and at > (entry.get("updated_at") or 0))
 
 
 def _previous_text(entry, past, project_names):
@@ -167,8 +167,8 @@ def _previous_text(entry, past, project_names):
     if not past:
         return None
     text = past["text"]
-    if past.get("scope") not in (None, entry.get("scope", "global")):
-        text = f"{_scope_label(past['scope'], project_names)}: {text}"
+    if past.get("scope") and facts.counts_in(past) != facts.counts_in(entry):
+        text = f"{_scope_label(facts.counts_in(past), project_names)}: {text}"
     was = behavior.rule_family(past.get("key")) if _is_rule(entry) else None
     if was and was != behavior.rule_family(entry["key"]):
         text = f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"

@@ -370,10 +370,10 @@ def _stand_in(new: dict, old: dict, store_id: str) -> None:
         _set_metadata(new, "about", "", store_id)
 
 
-def _set_metadata(entry: dict, field: str, value: object, store_id: str) -> None:
+def _set_metadata(entry: dict, field: str, value: object, store_id: str, *, at: float | None = None) -> None:
     """Write one metadata field locally with a stamp newer than its current
     one (a hybrid clock: wall time, or just past a skewed replica's stamp)."""
-    now = time.time()
+    now = time.time() if at is None else at
     prior = metadata_stamp(entry, field)[0]
     entry[field + "_at"] = [now if now > prior else math.nextafter(prior, math.inf), store_id]
     if field == "when":
@@ -892,7 +892,7 @@ def _version_kept(entry, now):
     Every rule version names its family, so undo brings the family back and a
     deletion fences each text for the family it was held under."""
     past = {"text": entry["text"], "at": now, "revision": entry.get("revision", 1)}
-    for field in ("when", "scope", "provenance", "saved_by"):
+    for field in ("when", "scope", "about", "provenance", "saved_by"):
         if entry.get(field):
             past[field] = entry[field]
     if _is_rule_key(entry.get("key")):
@@ -1796,9 +1796,12 @@ class FactStore:
                 # exists, rather than guessing a correction's target scope.
                 scopes = {scope} if scope is not None else {"global", correction_project}
                 scopes.discard(None)
-                # A past version is corrected only by its ID, above.
+                # A past version is corrected only by its ID, above, and so is
+                # a memory about a project this one is not.
                 candidates = [e for e in all_entries if e.get("key") == key and not _past_version(e)
-                              and e.get("scope", "global") in scopes and visible_on(e, local)]
+                              and {e.get("scope", "global"), counts_in(e)} & scopes
+                              and (not e.get("about") or correction_project in (None, counts_in(e)))
+                              and visible_on(e, local)]
                 # A slot's confirmed predecessors keep their key in the
                 # archive; the current value is the one to correct.
                 current = [e for e in candidates
@@ -1927,11 +1930,16 @@ class FactStore:
                         "when": when if when is not None else written_when(old or {})}
                 if screen_findings(act_line(rule)) or screen_findings(act_line(rule, bare=True)):
                     raise ValueError("summary matches an injection pattern")
-            if old and old.get("about") and place not in (None, old["about"]) and not undo:
-                # Saved for another place: it is not about that project alone.
-                _set_metadata(old, "about", "", doc["store_id"])
-                if old["text"] == text and _document is None:
-                    self._write(doc)  # a repeat may change nothing else
+            # The project it is about from now on. Saved for another place it is
+            # not about that one alone; an undo brings back the one it had.
+            about = (old or {}).get("about") or ""
+            if undo:
+                about = undo.get("about") or about
+            elif place not in (None, about):
+                about = ""
+            replaced_place = bool(old) and about != (old.get("about") or "")
+            # What was learned carries an Undo, so there it is a version of its own.
+            relocated = replaced_place and automatic
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but
             # changes its key: that is a revision, not a repeat of the same save.
@@ -1962,7 +1970,9 @@ class FactStore:
             if old and old.get("protected") and not protected:
                 if (durable and old["text"] == text
                         and not self._metadata_differs(old, when, always, triggers, summary)):
-                    if targets:
+                    if replaced_place:
+                        _set_metadata(old, "about", about, doc["store_id"])
+                    if targets or replaced_place:
                         self._supersede(doc, old, targets)
                         self._maintain(doc, keep=old["id"])
                         receipt["replaced"] = self._replaced(old, targets)
@@ -2012,7 +2022,7 @@ class FactStore:
             # worker-tagged fact, even when its text/metadata did not change.
             same_authority = not old or not protected or (
                 not old.get("worker") and (not provenance or old.get("provenance") == provenance))
-            if (old and past is None and not rekey and not archived_old and not resolves and old["text"] == text
+            if (old and past is None and not rekey and not relocated and not archived_old and not resolves and old["text"] == text
                     and not targets and self._metadata_differs(old, when, always, triggers, summary)
                     and same_authority and old.get("protected", False) == protected
                     and (protected or bool(old.get("durable")) == is_durable)):
@@ -2022,11 +2032,13 @@ class FactStore:
                 # the revision, clock, updated_at and history stay as they are.
                 self._edit_metadata(doc, old, when, always, protected=protected, triggers=triggers, summary=summary,
                                     expected_revision=expected_revision, exclude=())
+                if replaced_place:
+                    _set_metadata(old, "about", about, doc["store_id"])
                 self._maintain(doc, keep=old["id"])
                 if _document is None:
                     self._write(doc)
                 return self._entry(old)
-            if (old and past is None and not rekey and not resolves and old["text"] == text
+            if (old and past is None and not rekey and not relocated and not resolves and old["text"] == text
                     and same_authority and old.get("protected", False) == protected and bool(old.get("durable")) == is_durable):
                 if not (protected or durable):
                     if archived_old and not old.get("retired_at") and old.get("expires_at", now + 1) <= now:
@@ -2050,6 +2062,8 @@ class FactStore:
                     self._edit_metadata(doc, old, when, always, protected=protected, triggers=triggers, summary=summary,
                                         expected_revision=expected_revision,
                                         exclude={e["id"] for e in targets})
+                if replaced_place:
+                    _set_metadata(old, "about", about, doc["store_id"])
                 # Saving the same fact again is a use: renew a durable fact's
                 # lifetime and bring an archived one back. No new revision.
                 if durable:
@@ -2119,7 +2133,7 @@ class FactStore:
             # A past version that had no slot takes none from the one it replaces.
             key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
-            replaced = bool(old and (old["text"] != text or rekey))
+            replaced = bool(old and (old["text"] != text or rekey or relocated))
             if replaced:
                 history.append(_version_kept(old, now))
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
@@ -2139,6 +2153,8 @@ class FactStore:
                          **_rule_fences(entry, key, text, history, reserve),
                          # A save is a use: the value lives a full lifetime again.
                          expires_at=0 if protected else now + AGENT_TTL)
+            if replaced_place:
+                _set_metadata(entry, "about", about, local, at=now)
             entry.pop("contested", None)  # fenced above
             entry.pop("learned", None)
             if automatic and not undo:
@@ -2392,11 +2408,13 @@ class FactStore:
     def _merge_written_for(self, target, local, incoming, prefer, *, builds_on):
         """Settle two copies' metadata where one text won. A when-line, a
         summary or triggers move only to a text that builds on theirs; whether
-        the memory applies always is the owner's choice about the memory."""
+        the memory applies always is the owner's choice about the memory, and
+        the project it is about is the memory's too."""
         if builds_on:
             self._merge_metadata(target, local, incoming, prefer)
-        elif target.get("protected"):
-            self._merge_metadata(target, local, incoming, prefer, fields=("always",))
+        else:
+            self._merge_metadata(target, local, incoming, prefer,
+                                 fields=("always", "about") if target.get("protected") else ("about",))
 
     def _merge_past_metadata(self, entries, copies):
         """What was written for some words that are archived (their when-line,
@@ -2441,7 +2459,8 @@ class FactStore:
         replicas) keep ``prefer``'s value, the side whose clock dominates;
         with no such side the larger value wins, so every replica settles
         the same way. An owner's copy takes nothing from an agent's, not
-        even where it says nothing: it would pass it on as the owner's."""
+        even where it says nothing: it would pass it on as the owner's. But
+        ``about`` says nothing in his name: its newest stamp counts."""
         def rank(entry, field):
             stamp = metadata_stamp(entry, field)
             explicit = field == "when" and stamp != _NO_STAMP and entry.get("when_basis") is None
@@ -2450,7 +2469,7 @@ class FactStore:
         for field in fields or METADATA_FIELDS:
             a, b = rank(local, field), rank(incoming, field)
             owners = [e for e in (local, incoming) if e.get("protected")]
-            if target.get("protected") and len(owners) == 1:
+            if target.get("protected") and len(owners) == 1 and field != "about":
                 source = owners[0]
             elif a != b:
                 source = local if a > b else incoming
@@ -2488,7 +2507,8 @@ class FactStore:
             if (e is new or e["id"] in exclude or e.get("superseded_by")
                     or not visible_on(e, local)
                     or not (e.get("scope", "global") == scope
-                            or (scope == "global" and project and e.get("scope") == project))):
+                            or (scope == "global" and project and e.get("scope") == project))
+                    or counts_in(e) not in (counts_in(new), project)):
                 continue
             theirs = terms(e["text"])
             shared = len(mine & theirs)
