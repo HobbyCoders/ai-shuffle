@@ -432,13 +432,13 @@ def _slot(e: dict) -> tuple:
     return e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or ""
 
 
-def _keep_names(before: dict, doc: dict, saved: str, named: set, automatic: bool) -> None:
+def _keep_names(before: dict, doc: dict, saved: str, named: set, asked: bool, automatic: bool) -> None:
     """Refuse the save of the memory ``saved``, done in ``doc`` but not
     written, for what it did to the keys, its own or those of a memory it
     brought back. None of the owner's words lose theirs (settlement archives
     what does) unless the save named that memory by ID (``named``). And a key
-    whose value was replaced is free only for a save of the owner's: the
-    learner has nothing to put there, nor has an agent where the owner's words
+    whose value was replaced is free only for a save the owner asked for
+    (``asked``): the learner has nothing to put there, nor has an agent where the owner's words
     did the replacing."""
     now = time.time()
     was = [e for e in _contending(before, now) if e.get("key")]
@@ -464,7 +464,7 @@ def _keep_names(before: dict, doc: dict, saved: str, named: set, automatic: bool
             raise ValueError(f"{ref}; this save would bring {older} back in its place. Forget {older} first")
         raise ValueError(f"{ref}; pass memory_id={lost['id']} expected_revision={lost.get('revision', 1)} "
                          "to update it, folding in what still holds")
-    if entry.get("protected"):
+    if asked:
         return
     gained = {_slot(e) for e in stand.values()} - {_slot(e) for e in was}
     known = before["entries"] + before["archived"]
@@ -1834,12 +1834,14 @@ class FactStore:
                 if _document is None:
                     # A value one pass brings back may take a key in the next,
                     # which would otherwise be the next opening of the store.
-                    for _ in range(8):
+                    for _ in range(len(all_entries) + 2):
                         if not self._maintain(doc, keep=saved):
                             break
+                    else:
+                        raise ValueError("Saved memories did not settle; nothing was saved")
                     # Putting an earlier version back is a choice of its own (see ``past``).
                     if past is None and not undo:
-                        _keep_names(before, doc, saved, {e["id"] for e in targets}, automatic)
+                        _keep_names(before, doc, saved, {e["id"] for e in targets}, protected, automatic)
                     self._write(doc)
 
             targets = []

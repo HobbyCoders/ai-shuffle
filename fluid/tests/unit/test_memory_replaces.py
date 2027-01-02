@@ -591,6 +591,36 @@ async def test_an_agent_brings_no_value_back_to_a_name_the_owner_cleared(tmp_pat
     store.save_memory("Here deploys go to beta.", protected=True, **move)
 
 
+def test_a_long_chain_is_settled_before_it_is_checked(tmp_path):
+    store = SkillStore(tmp_path)
+    last = store.save_memory("Original destination.", key="deploy.old", durable=True)
+    for i in range(12):
+        draft = store.save_memory(f"Draft destination {i}.", durable=True)
+        last = store.save_memory(f"Destination {i}.", memory_id=draft.id, expected_revision=1, key="deploy.target",
+                                 durable=True, replaces=[last.id])
+    other = store.save_memory("Project destination.", scope="project:one", key="deploy.target", durable=True)
+    before = store._facts.snapshot()
+    with pytest.raises(ValueError, match="was itself replaced by"):
+        store.save_memory("New global destination.", memory_id=other.id, expected_revision=1, scope="global", automatic=True)
+    assert store._facts.snapshot() == before
+
+
+async def test_an_agent_spreads_no_rule_the_owner_replaced_by_repeating_his_copy(tmp_path):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    text = "Prefer short replies."
+    for store in (a, b):
+        store.save_memory(text, key=rule_key("all", text), when="When deploying", protected=True)
+    a.place_memory("m1", "project:one", expected_revision=1)
+    b.save_memory("Long replies are fine.", protected=True, replaces=["m1"])
+    sync(a, b)
+    copy = next(m for m in a.memories() if m.text == text)
+    before = a._facts.snapshot()
+    call = {"memory_id": copy.id, "expected_revision": copy.revision, "scope": "global"}
+    out = await named(a, text, False, **call)
+    assert out.is_error and "was itself replaced by" in out.text and a._facts.snapshot() == before
+    assert not (await named(a, text, True, **call)).is_error
+
+
 def test_a_rule_can_be_edited_beside_its_copy_from_another_worker(tmp_path):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     for store, text in ((a, "Prefer short replies."), (b, "prefer short replies.")):
