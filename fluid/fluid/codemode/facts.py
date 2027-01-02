@@ -1556,7 +1556,7 @@ class FactStore:
         def places(e):
             family = [("family", named(global_id(e)))]
             # Two copies of a rule told in different places are no dispute.
-            return family + ([("key", counts_in(e), e["key"], e.get("worker") or "")]
+            return family + ([("key", e.get("scope", "global"), counts_in(e), e["key"], e.get("worker") or "")]
                              if e.get("key") else [])
 
         def wording(e):
@@ -1827,7 +1827,7 @@ class FactStore:
                 if candidates:
                     old = candidates[0]
                     memory_id = old["id"]
-            if old is not None and (scope is None or (scope == old.get("about") and not is_named(key))):
+            if old is not None and (scope is None or (scope == counts_in(old) and not is_named(key))):
                 scope = old.get("scope", "global")
             # Scope-sensitive canonical keys and tombstones must use the
             # resolved correction scope, not the new-fact global default.
@@ -1977,7 +1977,7 @@ class FactStore:
                     worker=new_worker, self_id=old["id"] if old else None, receipt=receipt)
             else:
                 targets = []
-            if stale and archived_old and not rekey:
+            if stale and (archived_old or is_superseded(old)) and not rekey:
                 # Before anything about it, or what it would replace, is written.
                 if expected_revision is not None and old.get("revision", 1) != expected_revision:
                     raise ValueError("Memory changed since it was read; recall it before retrying")

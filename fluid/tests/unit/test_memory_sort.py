@@ -543,3 +543,50 @@ async def test_a_replaced_memory_keeps_its_place_when_an_agent_says_it_replaces_
     out = await remember({"text": old.text, "when": "When deploying", "replaces": [other.id]}, ctx(store, SHOP))
     after = store._facts.snapshot()
     assert out.is_error and (after["entries"], after["archived"]) == (before["entries"], before["archived"])
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_a_memory_named_while_it_was_sorted_elsewhere_is_moved_where_a_correction_says(tmp_path, first):
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    here = save(a, "The website deploys to alpha.", asked=False)
+    sync(a, b)
+    there, = b.memories()
+    await sort(a, about(website="Website"))
+    save(b, "The website deploys to beta.", asked=False, memory_id=there.id, expected_revision=there.revision,
+         key="deploy.target")
+    for _ in range(2):
+        sync(*((a, b) if first == "a" else (b, a)))
+    only, = a.memories()
+    assert (only.id, only.key, only.counts_in) == (here.id, "deploy.target", "global")
+    out = await remember({"text": "The website deploys to gamma.", "memory_id": only.id, "scope": "project",
+                          "expected_revision": only.revision}, ctx(a, SITE))
+    assert not out.is_error and [(m.text, m.scope, m.counts_in) for m in a.memories()] == [
+        ("The website deploys to gamma.", SITE, SITE)]
+
+
+async def test_repeating_what_the_owner_replaced_in_his_own_words_changes_nothing(tmp_path):
+    store = SkillStore(tmp_path)
+    old = save(store, "The website deployment target is alpha.")
+    other = save(store, "Write short commit messages.", asked=False)
+    await sort(store, about(website="Website"))
+    save(store, "The website deployment target is beta, replacing alpha.")
+    before = store._facts.snapshot()
+    was = next(e for e in before["entries"] + before["archived"] if e["id"] == old.id)
+    assert facts.is_superseded(was) and facts.counts_in(was) == SITE
+    out = await remember({"text": old.text, "when": "When deploying", "replaces": [other.id]}, ctx(store, SHOP))
+    after = store._facts.snapshot()
+    assert out.is_error and (after["entries"], after["archived"]) == (before["entries"], before["archived"])
+
+
+async def test_sorting_a_rule_beside_an_edited_one_of_that_project_keeps_both(tmp_path):
+    store = SkillStore(tmp_path)
+    text = "When changing the website: check it on a phone."
+    fields = {"key": behavior.rule_key("all", text), "when": "When working with the owner", "source_session": "chat",
+              "provenance": "user"}
+    own = store.save_memory(text, scope=SITE, protected=True, **fields)
+    store.save_memory("When changing the website: check it on a tablet.", memory_id=own.id, protected=True,
+                      expected_revision=own.revision, provenance="user")
+    learned = store.save_memory(text, scope="global", durable=True, **fields)
+    await sort(store, about(website="Website"))
+    store.reap()
+    assert where(store, learned.id) == SITE and {m.id for m in store.memories()} == {own.id, learned.id}
