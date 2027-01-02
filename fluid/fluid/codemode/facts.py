@@ -840,6 +840,8 @@ def _keep_version(winner, loser, now):
     past = {"text": loser["text"], "at": now, "revision": loser.get("revision", 1)}
     if loser.get("when"):
         past["when"] = loser["when"]
+    if loser.get("scope"):
+        past["scope"] = loser["scope"]
     if _is_rule_key(loser.get("key")):
         past["key"] = loser["key"]
     held = [h for h in winner.get("history") or [] if h.get("text") != loser["text"]]
@@ -1622,8 +1624,11 @@ class FactStore:
              durable=None, key=None, expected_revision=None, source_session=None, restore=False,
              per_worker=False, correction_project=None, replaces=None, receipt=None,
              when=None, always=None, require_when=False, automatic=False, triggers=None,
-             summary=None, check=None, _document=None):
+             summary=None, check=None, saved_by=None, _document=None):
         """Save one fact in a tier.
+
+        ``saved_by`` overrides who is recorded as having saved it; an undo
+        passes it, so putting words back is not taken for learning them.
 
         ``automatic`` marks background learning (the learner, consolidation).
         Checked under the store lock, it may rewrite a fact only by
@@ -2044,7 +2049,11 @@ class FactStore:
             key = key if past is not None else key or entry.get("key")
             history = list(entry.get("history", []))
             if old and (old["text"] != text or rekey):
-                previous = {"text": old["text"], "at": now, "revision": old.get("revision", 1)}
+                # Where it counted and who saved it come back with the words.
+                previous = {"text": old["text"], "at": now, "revision": old.get("revision", 1),
+                            "scope": old.get("scope", "global")}
+                if old.get("saved_by"):
+                    previous["saved_by"] = old["saved_by"]
                 if old.get("when"):
                     previous["when"] = old["when"]
                 if _is_rule_key(old.get("key")):
@@ -2052,7 +2061,6 @@ class FactStore:
                     # family back and a deletion fences each text for the
                     # family it was held under.
                     previous["key"] = old["key"]
-                    previous["scope"] = old.get("scope", "global")
                 history.append(previous)
             clock = dict(entry.get("clock") or {entry["origin"]: entry["revision"]})
             # Wordings that lost to this one in a sync stay fenced ahead of
@@ -2102,6 +2110,8 @@ class FactStore:
                     entry["saved_by"] = "user"
                 else:
                     entry.pop("saved_by", None)
+            if saved_by:
+                entry["saved_by"] = saved_by
             if past is not None:
                 # It comes back as it is listed, stamps and all, plus what this
                 # save changes: not as the one it replaces had it.

@@ -37,6 +37,7 @@
 	const textChars = $derived(everyChat ? (model.limits.rule_chars ?? 300) : model.limits.text_chars);
 	const form = $derived(model.forms[id]);
 	const dirty = $derived(model.dirty(id));
+	const locked = $derived(model.locked === id);
 	const saving = $derived(model.saving === id);
 	const problems = $derived(model.problems(id));
 	const error = $derived(model.errors[id]);
@@ -185,7 +186,7 @@
 							<textarea
 								class="st-area mem-text"
 								aria-label="What to remember"
-								readonly={item?.permission}
+								readonly={item?.permission || locked}
 								placeholder="For example: when a test fails, read the whole log before retrying"
 								aria-invalid={problems.text ? 'true' : undefined}
 								aria-describedby="{uid}-text"
@@ -205,6 +206,7 @@
 							<TextField
 								bind:value={form.when}
 								label="When this applies"
+								disabled={locked}
 								placeholder="For example: when writing release notes"
 								width="full"
 								invalid={!!problems.when}
@@ -219,7 +221,7 @@
 					{/if}
 					{#if everyChat}
 						<SettingRow label="Models" hint="Every model, or one model family">
-							<SelectField label="Models" value={form.appliesTo} options={model.models} width={200} onchange={(v) => (form.appliesTo = v)} />
+							<SelectField label="Models" value={form.appliesTo} options={model.models} width={200} disabled={locked} onchange={(v) => (form.appliesTo = v)} />
 						</SettingRow>
 					{/if}
 					{#if item?.new && item.previous_text}
@@ -231,6 +233,7 @@
 								<TextField
 									bind:value={form.summary}
 									label="Rule before acting"
+									disabled={locked}
 									placeholder={item?.derived_summary || 'For example: not while CI is still running; wait for green first'}
 									width="full"
 									invalid={!!problems.summary}

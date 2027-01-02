@@ -78,6 +78,10 @@ await runJourney({
 			page.setDefaultTimeout(15_000);
 			await gotoApp(page, { urls: { ui } });
 			await settleServiceWorker(page, { urls: { ui } });
+			// A link from before the two pages became one.
+			await page.goto(new URL('/?settings=learning', ui).href);
+			await page.getByRole('button', { name: /^Learning\b/ }).filter({ visible: true }).waitFor();
+			await page.waitForFunction(() => new URLSearchParams(location.search).get('settings') === 'memory');
 			const { width, height } = page.viewportSize();
 			log(`Rendered owner session: ${width}×${height}; preview_access=false.`);
 		},
@@ -86,10 +90,6 @@ await runJourney({
 			const rule = `When you answer: start with copper lantern ${token}.`;
 			let created = null;
 			try {
-				await mark('open Settings > Memory');
-				await openPage(page);
-				await page.getByRole('button', { name: /^Learning\b/ }).filter({ visible: true }).waitFor();
-
 				await mark('add a rule');
 				await button(page, 'Add memory').first().click();
 				await page.getByRole('textbox', { name: 'What to remember', exact: true }).filter({ visible: true }).fill(rule);

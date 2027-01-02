@@ -284,6 +284,8 @@ def test_undo_works_on_a_learned_fact_that_is_no_rule(world):
     assert item["new"] and item["previous_text"] == "The site deploys from main."
     back = undo(client, item).json()["restored"]
     assert (back["text"], back["when"], back["tier"]) == ("The site deploys from main.", "When deploying the site", "learned")
+    # His Undo is not news: it offers nothing back, least of all the words he refused.
+    assert back["new"] is False and back["previous_text"] is None and undo(client, back).status_code == 409
     only = store.save_memory("The cache lives in tmp.", durable=True, automatic=True)
     assert undo(client, rule(client, only.id)).json() == {"deleted": only.id}
     with pytest.raises(ValueError):
@@ -340,3 +342,37 @@ def test_deleting_a_rule_stops_it_being_learned_again(world):
     assert client.get(MEMORIES).json()["items"] == []
     with pytest.raises(ValueError):
         learned(store)
+
+
+def test_undo_brings_a_fact_back_to_its_project_and_to_who_saved_it(world):
+    client, store = world
+    fact = store.save_memory("Deploys go out from main.", scope="project:pv2-web", durable=True)
+    store.save_memory("Every site deploys from release.", memory_id=fact.id, expected_revision=fact.revision,
+                      scope="global", durable=True, automatic=True)
+    item = rule(client, fact.id)
+    assert (item["tier"], item["scope_label"], item["previous_text"]) == (
+        "learned", "All projects", "Website: Deploys go out from main.")
+    back = undo(client, item).json()["restored"]
+    assert (back["text"], back["scope"], back["tier"], back["new"]) == (
+        "Deploys go out from main.", "project:pv2-web", "agent", False)
+
+
+def test_a_rule_put_back_is_not_new_until_it_is_learned_anew(world):
+    client, store = world
+    entry = learned(store, "When done: say so.")
+    key = entry.key
+    store.save_memory("When done: list everything.", memory_id=entry.id, expected_revision=entry.revision, provenance="user", durable=True, automatic=True, key=key)
+    back = undo(client, rule(client, entry.id)).json()["restored"]
+    assert (back["text"], back["tier"], back["new"]) == ("When done: say so.", "learned", False)
+    store.save_memory("When done: say so briefly.", memory_id=entry.id, expected_revision=back["revision"], provenance="user", durable=True, automatic=True, key=key)
+    assert rule(client, entry.id)["new"] is True
+
+
+def test_adding_what_another_memory_already_says_names_the_problem(world):
+    client, store = world
+    first = {"text": "The release train leaves on Friday.", "when": "When planning a release"}
+    assert client.post(MEMORIES, json=first).status_code == 201
+    assert client.post(MEMORIES, json=first).status_code == 201
+    again = client.post(MEMORIES, json={**first, "when": "When booking travel"})
+    assert again.status_code == 409 and "already says this" in again.json()["detail"]
+    assert [m["when"] for m in active(client)] == [first["when"]]

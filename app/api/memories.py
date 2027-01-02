@@ -35,6 +35,7 @@ _NOT_FOUND = "This memory could not be found on this worker."
 _CHANGED = "This memory changed since you opened it. Refresh it and try again."
 # What was learned counts as new, and can be undone, for this long.
 NEW_FOR_SECONDS = 3 * 86400
+_UNDONE = "undo"  # saved_by of words an Undo put back: learned once, but not news
 _RULE_WHEN = "When working with the owner (behaviour rule)"
 
 
@@ -137,7 +138,7 @@ def _project_names(entries):
 def _tier(entry):
     if entry.get("protected"):
         return "user"
-    learned = _is_rule(entry) or not entry.get("durable") or entry.get("saved_by") == "learner"
+    learned = _is_rule(entry) or not entry.get("durable") or entry.get("saved_by") in ("learner", _UNDONE)
     return "learned" if learned else "agent"
 
 
@@ -148,22 +149,22 @@ def _scope_label(scope, project_names):
 
 
 def _previous_text(entry, project_names):
-    """What Undo brings back, None when it deletes: a rule's earlier models or
-    reach are named when they changed."""
+    """What Undo brings back, None when it deletes: where it counted and a
+    rule's earlier models are named when they changed."""
     past = (entry.get("history") or [{}])[-1]
     text = past.get("text")
-    if not text or not _is_rule(entry):
-        return text or None
+    if not text:
+        return None
     if past.get("scope") not in (None, entry.get("scope", "global")):
         text = f"{_scope_label(past['scope'], project_names)}: {text}"
-    was = behavior.rule_family(past.get("key"))
+    was = behavior.rule_family(past.get("key")) if _is_rule(entry) else None
     if was and was != behavior.rule_family(entry["key"]):
         text = f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"
     return text
 
 
 def _is_new(entry):
-    return _tier(entry) == "learned" and time.time() - float(entry.get("updated_at") or 0) < NEW_FOR_SECONDS
+    return _tier(entry) == "learned" and entry.get("saved_by") != _UNDONE and time.time() - float(entry.get("updated_at") or 0) < NEW_FOR_SECONDS
 
 
 def _rule_fields(entry):
@@ -348,16 +349,17 @@ def _undo(memory_id, body):
             if not _forget_learned(store, memory_id, body.expected_revision):
                 raise HTTPException(404, _NOT_FOUND)
             return {"deleted": memory_id}
-        fields = {"when": past.get("when") or old.get("when")}
-        scope = None
+        # Where it counted comes back with it, and for a rule its models.
+        scope = past.get("scope")
+        fields = {"when": past.get("when") or old.get("when"),
+                  "saved_by": "agent" if past.get("saved_by") == "agent" else _UNDONE}
         if _is_rule(old):
-            # The models and the projects it counted for come back with it.
-            key, scope = past.get("key") or old["key"], past.get("scope")
+            key = past.get("key") or old["key"]
             _require_free_key(store, old, key, scope)
-            fields = {"key": key, "scope": scope, "when": old.get("when") or _RULE_WHEN}
-        store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision,
+            fields = {"key": key, "when": old.get("when") or _RULE_WHEN, "saved_by": _UNDONE}
+        store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision, scope=scope,
                           provenance=old.get("provenance"), durable=bool(old.get("durable")), automatic=True, **fields)
-        if scope and scope != old.get("scope", "global"):
+        if _is_rule(old) and scope and scope != old.get("scope", "global"):
             from fluid.codemode.continual import make_room_for_rules
 
             make_room_for_rules(store, scope, {memory_id})  # it is one more there
@@ -387,6 +389,8 @@ def _store_error(exc):
         return HTTPException(404, _NOT_FOUND)
     if message.startswith("Memory changed since it was read;"):
         return HTTPException(409, _CHANGED)
+    if message.startswith("Recall the existing fact and supply its revision") or " exists as [" in message:
+        return HTTPException(409, "Another memory already says this. Edit that one instead.")
     if message in (
         "This fact matches a deletion barrier; an explicit restore request is required",
         "This fact was forgotten; an explicit restore request is required",

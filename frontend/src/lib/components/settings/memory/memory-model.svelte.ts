@@ -247,6 +247,8 @@ export class MemoryModel {
 	errors = $state<Record<string, MemoryError>>({});
 	remote = $state<Record<string, RemoteChange>>({});
 	saving = $state<string | null>(null);
+	/** Adding or undoing: the form waits, as the answer replaces what is in it. */
+	locked = $state<string | null>(null);
 
 	#filter = $state<MemoryFilter>('active');
 	#scope = $state('');
@@ -385,6 +387,7 @@ export class MemoryModel {
 		delete this.remote[id];
 		const m = this.item(id);
 		if (m) this.forms[id] = formFromMemory(m);
+		else if (id === NEW_MEMORY) this.forms[id] = emptyForm();
 		else delete this.forms[id];
 	}
 
@@ -448,34 +451,26 @@ export class MemoryModel {
 	}
 
 	async #create(f: MemoryForm): Promise<string | null> {
-		const sent = { text: f.text, when: f.when, summary: f.summary, appliesTo: f.appliesTo };
 		delete this.errors[NEW_MEMORY];
-		this.saving = NEW_MEMORY;
+		this.saving = this.locked = NEW_MEMORY;
 		try {
 			const made = await api.post<MemoryItem>('/memories', {
-				text: compact(sent.text),
-				when: compact(sent.when) || null,
-				applies_to: sent.appliesTo
+				text: compact(f.text),
+				when: compact(f.when) || null,
+				applies_to: f.appliesTo
 			});
 			this.#requests += 1;
 			this.items = [made, ...this.items.filter((m) => m.id !== made.id)];
 			this.#keep = new Set([...this.#keep, made.id]);
-			// Typing that happened while it was added goes along, in the boxes it still has.
-			const form = formFromMemory(made);
-			const typed = this.#typedSince(NEW_MEMORY, sent);
-			if (typed) {
-				form.text = typed.text;
-				if (made.rule) form.appliesTo = typed.appliesTo;
-				else form.when = typed.when;
-			}
-			this.forms[made.id] = form;
 			delete this.forms[NEW_MEMORY];
+			// It may be one already listed, with a draft of its own: that stays.
+			this.#reconcile();
 			return made.id;
 		} catch (e) {
 			this.#fail(NEW_MEMORY, e, 'change', 'Could not add this memory.');
 			return null;
 		} finally {
-			this.saving = null;
+			this.saving = this.locked = null;
 		}
 	}
 
@@ -485,29 +480,30 @@ export class MemoryModel {
 		const m = this.item(id);
 		if (!m?.new || this.saving || this.dirty(id)) return null;
 		delete this.errors[id];
-		this.saving = id;
+		this.saving = this.locked = id;
 		try {
-			const out = await api.post<{ restored?: MemoryItem; deleted?: string }>(`${path(id)}/undo`, {
+			const { restored } = await api.post<{ restored?: MemoryItem; deleted?: string }>(`${path(id)}/undo`, {
 				expected_revision: m.revision,
 				expected_metadata_version: m.metadata_version
 			});
 			this.#requests += 1;
 			delete this.remote[id];
-			const { restored } = out;
-			if (!restored) {
+			if (restored) {
+				this.items = this.items.map((other) => (other.id === id ? restored : other));
+				this.#keep = new Set([...this.#keep, id]);
+				this.forms[id] = formFromMemory(restored);
+			} else {
 				this.items = this.items.filter((other) => other.id !== id);
 				delete this.forms[id];
-				return 'deleted';
 			}
-			this.items = this.items.map((other) => (other.id === id ? restored : other));
-			this.#keep = new Set([...this.#keep, id]);
-			this.forms[id] = formFromMemory(restored);
-			return 'restored';
+			// It can archive another, or bring one back.
+			void this.load();
+			return restored ? 'restored' : 'deleted';
 		} catch (e) {
 			this.#fail(id, e, 'change', 'Could not undo this.');
 			return null;
 		} finally {
-			this.saving = null;
+			this.saving = this.locked = null;
 		}
 	}
 
@@ -537,6 +533,8 @@ export class MemoryModel {
 		delete this.forms[id];
 		delete this.errors[id];
 		delete this.remote[id];
+		// One it had replaced can be active again.
+		void this.load();
 		return true;
 	}
 
@@ -550,7 +548,8 @@ export class MemoryModel {
 					: isForbidden(e)
 						? `You need owner access to ${verb} memories.`
 						: message(e, fallback),
-			conflict: status === 409
+			// Nothing saved to load for a memory that was never added.
+			conflict: status === 409 && id !== NEW_MEMORY
 		};
 	}
 

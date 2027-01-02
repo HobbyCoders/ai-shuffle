@@ -291,6 +291,7 @@ describe('Settings > Memory page', () => {
 	});
 
 	it('deletes only after confirming, with the version it was opened from', async () => {
+		http.delete.mockImplementationOnce(async () => serve(rows.slice(1)));
 		await show('m1');
 		await screen.findByRole('textbox', { name: 'What to remember' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
@@ -331,7 +332,10 @@ describe('what agents learned, on the same page', () => {
 
 	it('asks for nothing: no Keep, only Undo, which deletes what was just added', async () => {
 		serve([learnedRule(), ...rows]);
-		http.post.mockResolvedValueOnce({ deleted: 'r1' });
+		http.post.mockImplementationOnce(async () => {
+			serve(rows);
+			return { deleted: 'r1' };
+		});
 		await show('r1');
 		const undo = await screen.findByRole('button', { name: 'Undo' });
 		expect(screen.queryByRole('button', { name: /keep/i })).toBeNull();
@@ -352,15 +356,25 @@ describe('what agents learned, on the same page', () => {
 		expect(await model.undo('r1')).toBeNull();
 		expect(http.post).not.toHaveBeenCalled();
 		model.discard('r1');
-		http.post.mockResolvedValueOnce({ restored: learnedRule({ revision: 3, text: 'When a test fails: retry.', new: false }) });
+		const restored = learnedRule({ revision: 3, text: 'When a test fails: retry.', new: false });
+		const archived = memory({ id: 'm9', text: 'Made room for it', status: 'archived' });
+		model.items = [...model.items, { ...archived, status: 'active' }];
+		http.post.mockImplementationOnce(async () => {
+			serve([restored, archived]);
+			expect(model.locked).toBe('r1');
+			return { restored };
+		});
 		expect(await model.undo('r1')).toBe('restored');
+		// The one it pushed out reads as archived without opening the page again.
+		await waitFor(() => expect(model.item('m9')?.status).toBe('archived'));
 		expect(model.forms.r1.text).toBe('When a test fails: retry.');
 		expect(model.forms.r1.base.revision).toBe(3);
 	});
 
 	it('adds one every chat is told, with the models picked, in the draft’s place', async () => {
 		serve(rows);
-		http.post.mockResolvedValueOnce(learnedRule({ id: 'r9', tier: 'user', new: false }));
+		let answer = (_: MemoryItem) => {};
+		http.post.mockReturnValueOnce(new Promise<MemoryItem>((resolve) => (answer = resolve)));
 		await show(NEW_MEMORY);
 		const replace = vi.spyOn(settingsNav, 'replaceItem');
 		await fireEvent.input(await screen.findByRole('textbox', { name: 'What to remember' }), { target: { value: '  List   steps.  ' } });
@@ -368,6 +382,10 @@ describe('what agents learned, on the same page', () => {
 		await fireEvent.change(screen.getByRole('combobox', { name: 'Models' }), { target: { value: 'gpt' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 		await waitFor(() => expect(http.post).toHaveBeenCalledWith('/memories', { text: 'List steps.', when: null, applies_to: 'gpt' }));
+		// Nothing can be typed that the answer would drop.
+		expect((screen.getByRole('textbox', { name: 'When this applies' }) as HTMLInputElement).disabled).toBe(true);
+		expect(textBox().readOnly).toBe(true);
+		answer(learnedRule({ id: 'r9', tier: 'user', new: false }));
 		// The saved memory takes the draft's place: no extra Back step to an empty form.
 		await waitFor(() => expect(replace).toHaveBeenCalledWith('r9', 'memory'));
 		replace.mockRestore();
@@ -387,6 +405,33 @@ describe('what agents learned, on the same page', () => {
 		await model.load();
 		expect(model.remote[NEW_MEMORY]).toBeUndefined();
 		expect(model.forms[NEW_MEMORY].when).toBe('when releasing');
+	});
+
+	it('keeps the form after Discard, and offers no latest version of what was never added', async () => {
+		serve(rows);
+		http.post.mockRejectedValueOnce({ status: 409, detail: 'Another memory already says this. Edit that one instead.' });
+		await show(NEW_MEMORY);
+		await fireEvent.input(await screen.findByRole('textbox', { name: 'What to remember' }), { target: { value: 'Same as another' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+		expect(await screen.findByText(/already says this/)).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Load latest' })).toBeNull();
+		expect(textBox().value).toBe('Same as another');
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		await waitFor(() => expect(textBox().value).toBe(''));
+	});
+
+	it('leaves the draft of a memory that adding the same one resolves to', async () => {
+		serve(rows);
+		const model = new MemoryModel();
+		await model.load();
+		model.ensure('m1')!.text = 'A careful draft';
+		model.forms.m1.text = 'A careful draft';
+		model.ensure(NEW_MEMORY);
+		model.forms[NEW_MEMORY].text = rows[0].text;
+		http.post.mockResolvedValueOnce(memory());
+		expect(await model.save(NEW_MEMORY)).toBe('m1');
+		expect(model.forms.m1.text).toBe('A careful draft');
+		expect(model.items.filter((m) => m.id === 'm1')).toHaveLength(1);
 	});
 
 	it('restores an archived memory without an edit', async () => {

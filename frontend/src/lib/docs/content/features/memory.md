@@ -14,7 +14,7 @@ A pin marks a memory every chat is told from its first message, such as "lead wi
 
 ## Changing a memory
 
-Open a memory, edit it, and choose **Save**. **When this applies** tells agents when to load the memory, for example "when writing release notes". A pinned memory has no such line. It has **Models** instead: every model, or one model family (Claude, GPT, Gemini, Grok or other models).
+Open a memory, edit it, and choose **Save**. **When this applies** tells agents when to load the memory, for example "when writing release notes". A correction agents learned, or a memory you added without that line, has **Models** instead: every model, or one model family (Claude, GPT, Gemini, Grok or other models).
 
 **Add memory** saves one of your own. Leave **When this applies** empty and every chat is told it, so it has to be short (300 characters).
 
