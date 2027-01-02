@@ -123,21 +123,31 @@ def test_workers_that_each_withdrew_a_lesson_keep_agreeing(tmp_path, monkeypatch
         assert one.memories_by_id([here.id]) and two.memories_by_id([there.id])
 
 
-@pytest.mark.parametrize("placed", [False, True])
-def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path, placed):
-    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
-    for store in (one, two):
-        store.save_memory(lesson(0), provenance="user", durable=True, key=behavior.rule_key("all", lesson(0)))
-    before = two._facts.export()
-    one._facts.merge(before)
-    synth = Synthesizer(None, "model", one, project=HERE)
+def fold(store):
+    synth = Synthesizer(None, "model", store, project=HERE)
     for members in synth._rule_groups().values():
         for keeper, copies in continual._copy_sets(members):
             synth._merge_into(keeper, copies, [], {})
+
+
+@pytest.mark.parametrize("since", ["nothing", "placed", "widened", "reworded"])
+def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path, since):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    for store in (one, two):
+        store.save_memory(lesson(0), provenance="user", durable=True, key=behavior.rule_key("all", lesson(0)),
+                          scope=HERE if since == "widened" else "global")
+    before = two._facts.export()
+    one._facts.merge(before)
+    fold(one)
     [stays] = one.memories()
     assert len(one.archived_memories()) == 1
-    if placed:  # the sort found it is about one project
+    # What can happen to the one that stayed before the owner deletes it.
+    if since == "placed":
         assert one.place_memory(stays.id, HERE, expected_revision=stays.revision)
+    elif since != "nothing":
+        one.save_memory(lesson(0) if since == "widened" else lesson(1), memory_id=stays.id, scope="global",
+                        provenance="user", durable=True, key=stays.key, expected_revision=stays.revision)
+    [stays] = one.memories()
     assert one.delete_memory(stays.id, explicit=True, purge_evidence=False)
     one._facts.merge(before)
     assert not one.memories() and not one.archived_memories()
@@ -145,13 +155,40 @@ def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path, pla
     assert not two.memories() and not two.archived_memories()
 
 
-@pytest.mark.parametrize("first, second", [(("claude", HERE), ("gpt", HERE)), (("all", HERE), ("all", "global"))])
+def test_a_copy_folded_on_one_worker_is_deleted_with_the_lesson_on_another(tmp_path):
+    one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
+    teach(one, lesson(0))
+    teach(two, lesson(0))
+    one._facts.merge(two._facts.export())
+    fold(one)
+    two._facts.merge(one._facts.export())
+    [stays] = two.memories()
+    assert two.delete_memory(stays.id, explicit=True, purge_evidence=False)
+    one._facts.merge(two._facts.export())
+    for store in (one, two):
+        assert not store.memories() and not store.archived_memories()
+
+
+@pytest.mark.parametrize("first, second", [(("claude", HERE), ("gpt", HERE)), (("all", HERE), ("all", "global")),
+                                           (("all", "placed"), ("all", "global"))])
 def test_deleting_a_lesson_leaves_the_same_words_taught_for_other_models_or_another_place(tmp_path, first, second):
-    store = SkillStore(tmp_path)
+    store, other = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
     words = "When deploying the dashboard: pnpm replaces npm."
-    stays, goes = (store.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=scope)
-                   for family, scope in (first, second))
-    assert [m.id for m in store.memories()] == [goes.id]  # "replaces" reads as a replacement
+
+    def told(to, family, scope):
+        return to.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=scope)
+    if first[1] == "placed":  # sorted into a project here, while another worker learned it for every one
+        stays = told(store, first[0], "global")
+        assert store.place_memory(stays.id, HERE, expected_revision=stays.revision)
+        time.sleep(0.002)
+        told(other, *second)
+        store._facts.merge(other._facts.export())
+        store.curate(force=True)
+    else:
+        stays = told(store, *first)
+        told(store, *second)
+    [goes] = store.memories()
+    assert goes.id != stays.id  # "replaces" reads as a replacement
     store.delete_memory(goes.id, explicit=True, purge_evidence=False)
     assert [m.id for m in store.memories()] == [stays.id]
 

@@ -1003,16 +1003,6 @@ def lasting(entry):
         _is_rule_key(entry.get("key")) and not volatile(entry.get("text")))
 
 
-def _one_list(a, b):
-    """Whether two learned rules are for the same models in the same scope:
-    only then does the learner archive one into the other. Not ``counts_in``:
-    the one that stayed may have been placed in a project since."""
-    from fluid.codemode.behavior import rule_family
-    family = rule_family(a.get("key"))
-    return (family is not None and family == rule_family(b.get("key")) and a.get("worker") == b.get("worker")
-            and a.get("scope", "global") == b.get("scope", "global"))
-
-
 def expired(entry, now, kept_for=0):
     return not lasting(entry) and entry.get("expires_at", now + 1) + kept_for <= now
 
@@ -2735,6 +2725,7 @@ class FactStore:
         instead of asking the wording for replacement evidence. Neither rule
         may be user-kept; the archived rule points at the one it was merged
         into."""
+        from fluid.codemode.behavior import rule_family, same_rule
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         with file_transaction(self.lock):
@@ -2748,8 +2739,12 @@ class FactStore:
             if old.get("protected") and not (protected_conflict and new.get("protected")):
                 return False
             if merged_rule:
-                evidence = (_one_list(old, new) and old_id != new_id
-                            and not old.get("protected") and not new.get("protected"))
+                family = rule_family(old.get("key"))
+                evidence = (family is not None and family == rule_family(new.get("key"))
+                            and not old.get("protected") and not new.get("protected")
+                            and old_id != new_id
+                            and old.get("scope", "global") == new.get("scope", "global")
+                            and old.get("worker") == new.get("worker"))
             else:
                 evidence = replacement_evidence(old, new, proposed=True)
             if (new.get("superseded_by")
@@ -2758,6 +2753,8 @@ class FactStore:
             _stand_in(new, old, doc["store_id"])
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
+            if merged_rule and same_rule(old["text"], new["text"]):
+                old["copy_of"] = global_id(new)  # the same lesson twice: forget() takes both
             if old.get("protected"):
                 self._bump_metadata(doc, old)
             else:
@@ -2829,19 +2826,16 @@ class FactStore:
             # written and did not stand.
             gone = [old] + [e for e in versions if e is not old and (explicit or not e.get("protected")) and (
                 standing or (e.get("retired_reason") == NOT_STANDING and e["text"] == old["text"]))]
-            if explicit and _is_rule_key(old.get("key")):
+            if explicit:
                 # Two workers can learn one lesson in the same words, and the
-                # learner archives one copy into the other. Left behind, it
-                # would come back in its place. Different words that this one
-                # replaced do come back, and so do the same ones taught for
-                # other models or another place.
-                from fluid.codemode.behavior import same_rule
-                folded = {global_id(old)}
+                # learner archives one copy into the other (``copy_of``). Left
+                # behind, it would come back in its place, as a lesson in other
+                # words, or for another place or other models, should.
+                taken = {global_id(old)}
                 while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
-                               and e.get("superseded_by") in folded and same_rule(e["text"], old["text"])
-                               and _one_list(e, old)]:
+                               and e.get("superseded_by") in taken and e.get("copy_of") == e["superseded_by"]]:
                     gone += more
-                    folded |= {global_id(e) for e in more}
+                    taken |= {global_id(e) for e in more}
             # The wording that still stands is not what was forgotten.
             spared = {_fence_fingerprint(stands["text"], stands.get("key"))} if stands else set()
             kept = {e["id"] for e in records if e not in gone}

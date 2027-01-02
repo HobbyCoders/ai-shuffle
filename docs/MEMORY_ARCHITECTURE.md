@@ -768,8 +768,13 @@ and harvests never rewrite it; an agent confirming a harvest keeps it on its
 worker.
 
 A deletion is monotonic for the deleted ID. Each Forget writes a tombstone row,
-kept and replicated for 365 days with no count limit (phase 3b replaced the
-fixed-size Bloom filter). A store imported from an older version keeps its
+kept and replicated for 365 days (for good when the fact was one that never
+expires) with no count limit (phase 3b replaced the
+fixed-size Bloom filter). A learned rule takes its word-for-word copies with it:
+the learner marks each one it archives into another (`copy_of`), so what happens
+to the one that stayed since (reworded, widened, placed in a project) doesn't
+matter. A rule in other words that it replaced comes back instead, as do the same
+words taught for other models or another place. A store imported from an older version keeps its
 filter read-only, so what it fenced stays fenced; it is never grown. On the
 wire nothing changed: the barrier record still carries tombstones and a
 `forgotten` filter. While an older worker (which keeps only its newest 256
