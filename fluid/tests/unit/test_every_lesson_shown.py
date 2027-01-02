@@ -140,6 +140,16 @@ def test_deleting_a_lesson_two_workers_learned_deletes_both_copies(tmp_path):
     assert not two.memories() and not two.archived_memories()
 
 
+def test_deleting_a_lesson_for_some_models_leaves_the_one_for_others(tmp_path):
+    store = SkillStore(tmp_path)
+    words = "When deploying the dashboard: pnpm replaces npm."
+    claude, gpt = (store.save_memory(words, provenance="user", durable=True, key=behavior.rule_key(family, words), scope=HERE)
+                   for family in ("claude", "gpt"))
+    assert [m.id for m in store.memories()] == [gpt.id]  # "replaces" reads as a replacement
+    store.delete_memory(gpt.id, explicit=True, purge_evidence=False)
+    assert [m.id for m in store.memories()] == [claude.id]
+
+
 def test_a_deleted_lesson_stays_deleted_when_an_old_copy_arrives_years_later(tmp_path, monkeypatch):
     one, two = SkillStore(tmp_path / "1"), SkillStore(tmp_path / "2")
     gone = teach(one, lesson(0))

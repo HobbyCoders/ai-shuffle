@@ -2828,11 +2828,12 @@ class FactStore:
                 # Two workers can learn one lesson in the same words, and the
                 # learner archives one copy into the other. Left behind, it
                 # would come back in its place. Different words that this one
-                # replaced do come back.
-                from fluid.codemode.behavior import same_rule
+                # replaced do come back, and so does a rule for other models.
+                from fluid.codemode.behavior import rule_family, same_rule
                 folded = {global_id(old)}
                 while more := [e for e in records if e not in gone and e.get("retired_reason") == "superseded"
-                               and e.get("superseded_by") in folded and same_rule(e["text"], old["text"])]:
+                               and e.get("superseded_by") in folded and same_rule(e["text"], old["text"])
+                               and rule_family(e.get("key")) == rule_family(old["key"])]:
                     gone += more
                     folded |= {global_id(e) for e in more}
             # The wording that still stands is not what was forgotten.
