@@ -165,6 +165,12 @@ def test_pasted_code_past_the_cut_is_no_repeat(tmp_path, end):
     assert echoes.find(store, "ses_2", [line]) == []
 
 
+def test_a_fence_closes_only_on_a_line_of_its_own():
+    for fence in ("~~~", "```"):
+        pasted = f"{fence}text\n    return rows[0]\n           ~~~~^^^\nIndexError: see ``` in the list\n{fence}\n"
+        assert echoes.words_of(f"{pasted}{SAID}\n{pasted}") == echoes.words_of(SAID)
+
+
 def test_what_is_past_90_days_does_not_count_before_the_next_cleanup(tmp_path, monkeypatch):
     store = SkillStore(tmp_path)
     echoes.note(store, "ses_1", [owner(SAID)])

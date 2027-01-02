@@ -42,8 +42,10 @@ more my need no not now of off ok okay on one only or our out over please really
 that thats the their them then there these they thing think this those to too up us very want was we were what when
 where which why will with would yes you your youre
 """.split())
-#: Fenced with backticks or tildes, to the end when never closed, and inline.
-_CODE = re.compile(r"(`{3,}|~{3,}).*?(?:\1[`~]*|\Z)|(``?)(?!`).*?\2", re.DOTALL)
+#: Fenced with backticks or tildes, on one line or to a line with nothing but
+#: the closing fence (a traceback underlines with ~~~~), else to the end; and inline.
+_CODE = re.compile(r"(`{3,}|~{3,})(?:[^\n]*?\1[`~]*|.*?(?:\n[ \t>]*\1[`~]*[ \t\r]*(?=\n|\Z)|\Z))"
+                   r"|(``?)(?!`).*?\2", re.DOTALL)
 #: A message that names one of these keeps no words: what was typed next to it
 #: may be the thing itself, in any phrasing. It may end a longer name
 #: (signingKey), so "monkey" counts too.
