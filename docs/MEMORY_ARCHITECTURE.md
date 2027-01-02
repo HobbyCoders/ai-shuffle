@@ -341,7 +341,7 @@ synthesis-log row records the model, billing and prompt limit used.
 - `<fact kind="owner_preference" quote="…">` whose quote is found in the
   user's turns becomes a behaviour rule ("When <its when-line>: <text>")
   through the same `_apply_rules` checks (quote, permission, injection), so
-  it shows under Learned behaviour and is revertible there. It counts where
+  it shows on Settings > Memory and can be undone there. It counts where
   a rule would, whatever its `scope` says. One those checks refuse is saved as
   a fact in that same scope instead.
 - Any other `<fact kind="owner_preference|owner_fact|project">` is saved as

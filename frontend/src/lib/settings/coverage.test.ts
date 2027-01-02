@@ -57,7 +57,7 @@ const CONDITIONAL_ROWS: Partial<Record<CategoryId, Record<string, string>>> = {
  */
 const COVERED_WITH_DATA: Partial<Record<CategoryId, string>> = {
 	providers: 'components/settings/providers/ProvidersCollection.test.ts',
-	learning: 'components/settings/learning/LearningCollection.test.ts'
+	memory: 'components/settings/memory/MemoryCollection.test.ts'
 };
 
 describe('every category page matches the registry', () => {

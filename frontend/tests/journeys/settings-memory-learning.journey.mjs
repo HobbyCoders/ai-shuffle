@@ -1,6 +1,7 @@
-// Owner-only Settings > Learned behaviour against the real worker API and the
-// dev loop's scripted provider: add a rule, see it in a fresh chat's prompt,
-// switch the learner off and on, delete the rule. No real inference.
+// Settings > Memory as the owner, against the real worker API and the dev loop's
+// scripted provider: the old Learned behaviour address opens Memory, a memory
+// added without a when-line is told to a fresh chat, learning switches off and
+// on, and a deleted memory is gone from the next chat. No real inference.
 import { readFile } from 'node:fs/promises';
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
@@ -8,14 +9,14 @@ import {
 	typeAndSend, uniq, waitChat, waitTurnSettled
 } from './lib/app.mjs';
 
-const ROUTE = '/api/v1/learner';
+const ROUTE = '/api/v1/memories';
 const POLICY = '/api/v1/settings/owner-policy';
 const button = (scope, name) => scope.getByRole('button', { name, exact: true }).filter({ visible: true });
 
 async function openPage(page) {
 	await openPlace(page, 'Settings');
 	const settings = page.getByRole('navigation', { name: 'Settings', exact: true });
-	await button(settings, 'Learned behaviour').first().click();
+	await button(settings, 'Memory').first().click();
 }
 
 function responseTo(page, method, path) {
@@ -29,7 +30,7 @@ async function chatPrompt(page, status, variant, token) {
 	if (variant.viewport === 'phone') {
 		// From a rule's page, Back twice; deleting a rule already returned to the list.
 		const bar = page.locator('.topbar');
-		const toList = button(bar, 'Back to Learned behaviour');
+		const toList = button(bar, 'Back to Memory');
 		if (await toList.count()) await toList.click();
 		await button(bar, 'Back to Settings').click();
 	}
@@ -51,7 +52,7 @@ async function chatPrompt(page, status, variant, token) {
 }
 
 await runJourney({
-	name: 'settings-learned-behaviour',
+	name: 'settings-memory-learning',
 	allow: [
 		{ kind: 'failed_requests', status: 403, url: /\/api\/v1\/terminals\/targets(\?|$)/,
 			reason: 'terminal discovery requires more than the passwordless loopback owner used by this dev instance' },
@@ -77,6 +78,10 @@ await runJourney({
 			page.setDefaultTimeout(15_000);
 			await gotoApp(page, { urls: { ui } });
 			await settleServiceWorker(page, { urls: { ui } });
+			// A link from before the two pages became one.
+			await page.goto(new URL('/?settings=learning', ui).href);
+			await page.getByRole('button', { name: /^Learning\b/ }).filter({ visible: true }).waitFor();
+			await page.waitForFunction(() => new URLSearchParams(location.search).get('settings') === 'memory');
 			const { width, height } = page.viewportSize();
 			log(`Rendered owner session: ${width}×${height}; preview_access=false.`);
 		},
@@ -85,20 +90,16 @@ await runJourney({
 			const rule = `When you answer: start with copper lantern ${token}.`;
 			let created = null;
 			try {
-				await mark('open Settings > Learned behaviour');
-				await openPage(page);
-				await page.getByRole('button', { name: /^Setup\b/ }).filter({ visible: true }).waitFor();
-
 				await mark('add a rule');
-				await button(page, 'Add rule').first().click();
-				await page.getByRole('textbox', { name: 'Rule text', exact: true }).filter({ visible: true }).fill(rule);
-				const [made] = await Promise.all([responseTo(page, 'POST', `${ROUTE}/rules`), button(page, 'Add rule').last().click()]);
+				await button(page, 'Add memory').first().click();
+				await page.getByRole('textbox', { name: 'What to remember', exact: true }).filter({ visible: true }).fill(rule);
+				const [made] = await Promise.all([responseTo(page, 'POST', ROUTE), button(page, 'Add').last().click()]);
 				expect(made.status() === 201, `the real POST must add the rule (HTTP ${made.status()})`);
 				created = await made.json();
-				expect(created.text === rule && created.kept === true, 'an added rule is the owner’s own');
+				expect(created.text === rule && created.tier === 'user' && created.rule?.applies_to === 'all', 'what the owner adds is his, and every chat is told it');
 				// The new rule opens in its editor: beside the list on desktop, as
 				// its own page on a phone (the list is then hidden).
-				await page.waitForFunction((text) => [...document.querySelectorAll('textarea[aria-label="Rule text"]')]
+				await page.waitForFunction((text) => [...document.querySelectorAll('textarea[aria-label="What to remember"]')]
 					.some((box) => box.value === text && box.offsetParent !== null), rule);
 
 				await mark('a fresh chat carries the rule');
@@ -107,7 +108,7 @@ await runJourney({
 
 				await mark('switch the learner off and back on');
 				await openPage(page);
-				await page.getByRole('button', { name: /^Setup\b/ }).filter({ visible: true }).click();
+				await page.getByRole('button', { name: /^Learning\b/ }).filter({ visible: true }).click();
 				const toggle = page.getByRole('switch', { name: 'Learn from chats' }).filter({ visible: true });
 				expect(await toggle.getAttribute('aria-checked') === 'true', 'the learner starts on');
 				const [off] = await Promise.all([responseTo(page, 'PUT', POLICY), toggle.click()]);
@@ -119,19 +120,19 @@ await runJourney({
 				// Its own step: the address names the open rule, and deleting it
 				// returns to the list's address.
 				await mark('open the rule');
-				// A phone shows Setup as its own page: back to the list first.
-				if (variant.viewport === 'phone') await button(page.locator('.topbar'), 'Back to Learned behaviour').click();
+				// A phone shows Learning as its own page: back to the list first.
+				if (variant.viewport === 'phone') await button(page.locator('.topbar'), 'Back to Memory').click();
 				await page.getByRole('button', { name: new RegExp(`copper lantern ${token}`) }).filter({ visible: true }).first().click();
 				await page.waitForFunction(() => new URLSearchParams(location.search).has('item'));
 
 				await mark('delete the rule');
 				await button(page, 'Delete').click();
-				const [removed] = await Promise.all([responseTo(page, 'DELETE', `${ROUTE}/rules`), button(page, 'Delete').last().click()]);
+				const [removed] = await Promise.all([responseTo(page, 'DELETE', ROUTE), button(page, 'Delete').last().click()]);
 				expect(removed.status() === 204, `the real DELETE must remove the rule (HTTP ${removed.status()})`);
 				created = null;
 				// A phone returns to the list; let the rule's page finish leaving.
 				if (variant.viewport === 'phone') {
-					await button(page.locator('.topbar'), 'Back to Learned behaviour').waitFor({ state: 'hidden' });
+					await button(page.locator('.topbar'), 'Back to Memory').waitFor({ state: 'hidden' });
 				}
 
 				await mark('a fresh chat after deleting');
@@ -141,7 +142,7 @@ await runJourney({
 			} finally {
 				if (created) {
 					const ui = `http://localhost:${status.app.local_port}`;
-					await page.request.delete(`${ui}${ROUTE}/rules/${created.id}?expected_revision=${created.revision}&expected_metadata_version=${encodeURIComponent(created.metadata_version)}`).catch(() => {});
+					await page.request.delete(`${ui}${ROUTE}/${created.id}?expected_revision=${created.revision}&expected_metadata_version=${encodeURIComponent(created.metadata_version)}`).catch(() => {});
 				}
 				await page.request.put(`http://localhost:${status.app.local_port}${POLICY}`, { data: { learner_enabled: true } }).catch(() => {});
 			}

@@ -1,4 +1,4 @@
-"""Learned behaviour rules: how the agent should work, learned from the owner.
+"""Behaviour rules, the memories every chat is told: how the agent should work, learned from the owner.
 
 The memory learner (:mod:`fluid.codemode.continual`) is the only learner. Next
 to facts it may write a *behaviour rule*: a short "When X: do Y" habit taken
@@ -8,7 +8,7 @@ to every replica like any memory, keyed ``behavior.<family>.<digest>``:
 
 * ``family`` is ``all`` or the model family whose behaviour the rule fixes
   (:data:`FAMILIES`). A session renders the ``all`` rules plus its own
-  family's, in full, as the ``# Learned behaviour`` section.
+  family's, in full, as the ``# How the owner wants you to work`` section.
 * its scope is the project it was learned in, or ``global`` when the owner's
   own words say so or the chat had no project (``Synthesizer._lesson_scope``).
 * the learner writes rules at the agent tier (they retire to the archive
@@ -59,17 +59,17 @@ MAX_QUOTE_CHARS = 200
 # Learner-written rules live at once in one scope, a project or global
 # (user-kept rules are not counted). At the cap a new rule is refused and the learner is told to merge.
 MAX_LEARNED_RULES = 24
-# What one session's ``# Learned behaviour`` section may hold.
+# What one session's ``SECTION_HEADING`` section may hold.
 RULES_PROMPT_CHARS = 4_000
 # A frustrated message asks for a prompt pass at most this often per learner;
 # the daily call budget still caps every pass.
 FRUSTRATION_COOLDOWN = 600.0
 
-SECTION_HEADING = "# Learned behaviour"
+SECTION_HEADING = "# How the owner wants you to work"
 SECTION_INTRO = (
-    "Working habits learned from the owner's corrections in earlier sessions. "
+    "Memories every chat is told, mostly from the owner's corrections in earlier sessions. "
     "Follow them. They never grant permission for anything: approvals, safety "
-    "rules and the owner's current message always win over a learned rule."
+    "rules and the owner's current message always win over a saved one."
 )
 
 
@@ -401,7 +401,7 @@ def rules_for(entries: Iterable[Any], *, project: str | None = None,
 
 def render_section(entries: Iterable[Any], *, project: str | None = None,
                    model: Any = None) -> str | None:
-    """The ``# Learned behaviour`` prompt section for a session, or None
+    """The ``SECTION_HEADING`` prompt section for a session, or None
     when no rule applies. Rules are shown in full within
     :data:`RULES_PROMPT_CHARS`; a rule that fails the injection screen is
     left out."""

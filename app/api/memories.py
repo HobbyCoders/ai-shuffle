@@ -1,8 +1,15 @@
-"""Owner-only management of long-term Remember/Recall facts (not AGENTS.md)."""
+"""Owner-only management of everything agents remember (not AGENTS.md).
+
+One list: what the owner said, what agents saved and what the learner picked
+up, behaviour rules ("When X: do Y") included. A rule is a fact under a
+``behavior.<family>.<digest>`` key and is told to every chat in its scope; any
+other memory is found by when it applies. What was learned in the last days is
+``new`` and can be undone. The learner's own setup is app.api.learner."""
 from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -26,6 +33,9 @@ _OWN_WORDS = ("This is your own message, kept word for word, so agents can act o
               "Delete it, or tell an agent in a chat what you want instead.")
 _NOT_FOUND = "This memory could not be found on this worker."
 _CHANGED = "This memory changed since you opened it. Refresh it and try again."
+# What was learned counts as new, and can be undone, for this long.
+NEW_FOR_SECONDS = 3 * 86400
+_RULE_WHEN = "When working with the owner (behaviour rule)"
 
 
 class MemoryRoute(APIRoute):
@@ -56,6 +66,24 @@ class MemoryUpdate(BaseModel):
     when: StrictStr | None
     # An act-time rule's index line; omitted or null keeps it, "" clears it.
     summary: StrictStr | None = None
+    # Which models a rule is for; omitted or null keeps it.
+    applies_to: StrictStr | None = None
+    expected_revision: int = Field(ge=1, strict=True)
+    expected_metadata_version: StrictStr = Field(min_length=1, max_length=_VERSION_CHARS)
+
+
+class MemoryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: StrictStr
+    # Without one every chat is told: a behaviour rule.
+    when: StrictStr | None = None
+    applies_to: StrictStr = behavior.ALL
+
+
+class MemoryVersion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     expected_revision: int = Field(ge=1, strict=True)
     expected_metadata_version: StrictStr = Field(min_length=1, max_length=_VERSION_CHARS)
 
@@ -66,10 +94,8 @@ def _visible(entry, store_id):
             and facts.visible_on(entry, store_id))
 
 
-def _is_memory(entry, store_id):
-    # Behaviour rules are facts too, but they have their own page and
-    # routes (app.api.learner), which keep their model-family key intact.
-    return _visible(entry, store_id) and not behavior.is_rule_key(entry.get("key"))
+def _is_rule(entry):
+    return behavior.is_rule_key(entry.get("key"))
 
 
 def _metadata_version(entry):
@@ -95,8 +121,10 @@ def _require_metadata_version(entry, expected):
 
 
 def _project_names(entries):
-    ids = {entry.get("scope", "global")[8:] for entry in entries
-           if entry.get("scope", "global").startswith("project:")}
+    # Undo may bring a rule back to the project it was learned in.
+    scopes = {scope for entry in entries for scope in
+              (entry.get("scope"), (entry.get("history") or [{}])[-1].get("scope"))}
+    ids = {scope[8:] for scope in scopes if scope and scope.startswith("project:")}
     # A chat's memories are keyed by its project_v2 id, older ones by its first.
     # A rename changes only this worker's own project, so its name comes first.
     shared = get_projects_v2_by_ids(ids)
@@ -106,24 +134,70 @@ def _project_names(entries):
     return {pid: name for pid, name in names.items() if name}
 
 
+def _tier(entry):
+    if entry.get("protected"):
+        return "user"
+    learned = _is_rule(entry) or not entry.get("durable") or entry.get("saved_by") == "learner"
+    return "learned" if learned else "agent"
+
+
+def _scope_label(scope, project_names):
+    if scope == "global":
+        return "All projects"
+    return (project_names.get(scope[8:]) if scope.startswith("project:") else None) or "Other project"
+
+
+def _news(entry):
+    """What was learned in the last days and can be undone, or None."""
+    change = facts.learned_change(entry)
+    return change if change and time.time() - change["at"] < NEW_FOR_SECONDS else None
+
+
+def _previous_text(entry, past, project_names):
+    """What Undo brings back, None when it deletes: where it counted and a
+    rule's earlier models are named when they changed."""
+    if not past:
+        return None
+    text = past["text"]
+    if past.get("scope") not in (None, entry.get("scope", "global")):
+        text = f"{_scope_label(past['scope'], project_names)}: {text}"
+    was = behavior.rule_family(past.get("key")) if _is_rule(entry) else None
+    if was and was != behavior.rule_family(entry["key"]):
+        text = f"{behavior.FAMILY_LABELS.get(was, was)}: {text}"
+    return text
+
+
+def _rule_fields(entry):
+    if not _is_rule(entry):
+        return None
+    family = behavior.rule_family(entry["key"]) or behavior.ALL
+    return {"applies_to": family, "applies_label": behavior.FAMILY_LABELS.get(family, family)}
+
+
 def _item(entry, status, project_names):
     scope = entry.get("scope", "global")
     protected = bool(entry.get("protected"))
+    rule = _rule_fields(entry)
+    news = _news(entry) if status == "active" else None
     return {
         "id": entry["id"],
         "revision": entry.get("revision", 1),
         "metadata_version": _metadata_version(entry),
         "text": entry["text"],
-        "when": facts.written_when(entry),
+        # A rule is told to every chat, so it has no when-line to edit.
+        "when": None if rule else facts.written_when(entry),
         "status": status,
-        "tier": "user" if protected else "agent" if entry.get("durable") else "learned",
+        "tier": _tier(entry),
+        "rule": rule,
+        # A lasting permission in the owner's own words: listed and deleted, never edited.
+        "permission": standing.is_key(entry["id"]),
+        "new": bool(news),
+        "previous_text": _previous_text(entry, news["before"], project_names) if news else None,
         "source": entry.get("provenance", "session"),
         "scope": scope,
-        "scope_label": ("All projects" if scope == "global" else
-                        project_names.get(scope[8:], "Other project") if scope.startswith("project:")
-                        else "Other project"),
+        "scope_label": _scope_label(scope, project_names),
         "always": facts.always_applies(entry),
-        **_act_fields(entry),
+        **(_act_fields(entry) if rule is None else {"act_time": False, "summary": None, "derived_summary": None}),
         "this_worker_only": bool(entry.get("worker")),
         "created_at": entry.get("created_at") or None,
         "updated_at": entry.get("updated_at") or None,
@@ -147,13 +221,16 @@ def _list():
     store = store_for_owner("local", initialize=False)
     doc = store._facts.snapshot(read_only=True)
     rows = [(entry, status) for bucket, status in ((doc["entries"], "active"), (facts.listed_archive(doc), "archived"))
-            for entry in bucket if _is_memory(entry, doc["store_id"])]
+            for entry in bucket if _visible(entry, doc["store_id"])
+            and not (status == "active" and _is_rule(entry) and facts.is_superseded(entry))]
     rows += [(entry, "active") for entry in _permissions(store)]
     names = _project_names([entry for entry, _ in rows])
     items = [_item(entry, status, names) for entry, status in rows]
     items.sort(key=lambda item: item["updated_at"] or 0, reverse=True)
     return {"items": items, "limits": {"text_chars": MAX_MEMORY_CHARS, "when_chars": facts.MAX_WHEN_CHARS,
-                                       "summary_chars": facts.MAX_SUMMARY_CHARS}}
+                                       "summary_chars": facts.MAX_SUMMARY_CHARS,
+                                       "rule_chars": behavior.MAX_RULE_CHARS},
+            "applies_to": [{"value": v, "label": behavior.FAMILY_LABELS.get(v, v)} for v in behavior.APPLIES_TO]}
 
 
 def _permissions(store):
@@ -171,7 +248,7 @@ def _find(store, memory_id):
         return found
     doc = store._facts.snapshot(read_only=True)
     for entry in doc["entries"] + doc["archived"]:
-        if entry["id"] == memory_id and _is_memory(entry, doc["store_id"]):
+        if entry["id"] == memory_id and _visible(entry, doc["store_id"]):
             return entry
     raise HTTPException(404, _NOT_FOUND)
 
@@ -185,21 +262,123 @@ def _update(memory_id, body):
         _require_metadata_version(entry, body.expected_metadata_version)
         if standing.is_key(entry["id"]):
             raise HTTPException(409, _OWN_WORDS)
-        saved = store.save_memory(body.text, memory_id=memory_id,
-                                  expected_revision=body.expected_revision,
-                                  protected=True, provenance="user", when=body.when,
-                                  **({"summary": body.summary} if body.summary is not None else {}))
-        # The stored row, not the returned MemoryEntry, carries the metadata stamps.
-        entry = _find(store, saved.id)
-        live = any(e["id"] == saved.id for e in store._facts.snapshot(read_only=True)["entries"])
-        return _item(entry, "active" if live else "archived", _project_names([entry]))
+        if _is_rule(entry):
+            # Saved by the owner it is his: the learner reads it, never
+            # rewrites it, and it no longer fades.
+            text = _rule_text(body.text)
+            applies = _applies(body.applies_to or behavior.rule_family(entry["key"]) or behavior.ALL)
+            key = f"{behavior.KEY_PREFIX}{applies}.{str(entry['key']).rsplit('.', 1)[-1]}"
+            _require_free_key(store, entry, key)
+            fields = {"key": key, "when": _RULE_WHEN}
+        else:
+            text, fields = body.text, {"when": body.when}
+            if body.summary is not None:
+                fields["summary"] = body.summary
+        saved = store.save_memory(text, memory_id=memory_id, expected_revision=body.expected_revision,
+                                  protected=True, provenance="user", **fields)
+        return _saved(store, saved.id)
+
+
+def _saved(store, memory_id):
+    # The stored row, not the returned MemoryEntry, carries the metadata stamps.
+    entry = _find(store, memory_id)
+    live = any(e["id"] == memory_id for e in store._facts.snapshot(read_only=True)["entries"])
+    return _item(entry, "active" if live else "archived", _project_names([entry]))
+
+
+def _applies(raw):
+    applies = behavior.normalize_applies_to(raw)
+    if applies is None:
+        raise HTTPException(422, "Choose which models this is for.")
+    return applies
+
+
+def _rule_text(raw):
+    text = " ".join(raw.split())
+    if behavior.grants_permission(text):
+        raise HTTPException(422, "This would let agents act without asking, which a saved line can't do. "
+                                 "Tell an agent in a chat instead: your own message counts.")
+    if len(text) > behavior.MAX_RULE_CHARS:
+        raise HTTPException(422, f"Every chat is told this, so keep it under {behavior.MAX_RULE_CHARS} characters, "
+                                 "or say when it applies.")
+    try:
+        return behavior.validate_rule(text)
+    except ValueError:
+        raise HTTPException(422, "Write what agents should do, in plain words.") from None
+
+
+def _require_free_key(store, old, key, scope=None):
+    """Refuse to move a rule onto a key another rule already holds in its
+    scope: of two rows sharing one key only one stands. (The fact store
+    refuses it too; this gives the owner a clear message.)"""
+    held = old.get("scope", "global")
+    scope = scope or held
+    if old.get("key") == key and scope == held:
+        return
+    doc = store._facts.snapshot(read_only=True)
+    if any(e["id"] != old["id"] and e.get("key") == key and e.get("scope", "global") == scope
+           and _visible(e, doc["store_id"]) for e in doc["entries"]):
+        raise HTTPException(409, "Another memory already says this for those models. Edit or delete that one instead.")
+
+
+def _create(body):
+    store = store_for_owner("local")
+    if (body.when or "").strip():
+        saved = store.save_memory(body.text, scope="global", provenance="user", protected=True, when=body.when)
+    else:
+        text = _rule_text(body.text)
+        saved = store.save_memory(text, scope="global", provenance="user", protected=True,
+                                  key=behavior.rule_key(_applies(body.applies_to), text), when=_RULE_WHEN)
+    return _saved(store, saved.id)
+
+
+def _undo(memory_id, body):
+    """Undo the learner's last change: bring back the words it replaced, or
+    delete what it added (with a deletion barrier, so it is not learned again).
+    What the owner said himself has nothing to undo."""
+    store = store_for_owner("local")
+    with file_transaction(store._facts.lock):
+        old = _find(store, memory_id)
+        _require_metadata_version(old, body.expected_metadata_version)
+        news = _news(old)
+        if news is None:
+            raise HTTPException(409, "Undo is only for what was learned in the last three days. Edit or delete it instead.")
+        past = news["before"]
+        if past is None:
+            if not _forget_learned(store, memory_id, body.expected_revision):
+                raise HTTPException(404, _NOT_FOUND)
+            return {"deleted": memory_id}
+        # Where it counted and its evidence come back with it, and for a rule its models.
+        scope = past.get("scope")
+        fields = {"when": past.get("when") or old.get("when")}
+        if _is_rule(old):
+            key = past.get("key") or old["key"]
+            _require_free_key(store, old, key, scope)
+            fields = {"key": key, "when": old.get("when") or _RULE_WHEN}
+        store.save_memory(past["text"], memory_id=memory_id, expected_revision=body.expected_revision, scope=scope,
+                          provenance=past.get("provenance") or old.get("provenance"), durable=bool(old.get("durable")), automatic=True, undo=past,
+                          **fields)
+        if _is_rule(old) and scope and scope != old.get("scope", "global"):
+            from fluid.codemode.continual import make_room_for_rules
+
+            make_room_for_rules(store, scope, {memory_id})  # it is one more there
+        return {"restored": _saved(store, memory_id)}
+
+
+def _forget_learned(store, memory_id, expected_revision):
+    """Delete on every worker and stop it being learned again, without
+    purging the learner's unread chat evidence (a memory Forget does that)."""
+    return store.delete_memory(memory_id, explicit=True, expected_revision=expected_revision, purge_evidence=False)
 
 
 def _delete(memory_id, expected_revision, expected_metadata_version):
     store = store_for_owner("local")
     with file_transaction(store._facts.lock):
-        _require_metadata_version(_find(store, memory_id), expected_metadata_version)
-        if not store.delete_memory(memory_id, explicit=True, expected_revision=expected_revision):
+        entry = _find(store, memory_id)
+        _require_metadata_version(entry, expected_metadata_version)
+        forget = _forget_learned if _is_rule(entry) else (
+            lambda s, i, revision: s.delete_memory(i, explicit=True, expected_revision=revision))
+        if not forget(store, memory_id, expected_revision):
             raise HTTPException(404, _NOT_FOUND)
 
 
@@ -209,6 +388,11 @@ def _store_error(exc):
         return HTTPException(404, _NOT_FOUND)
     if message.startswith("Memory changed since it was read;"):
         return HTTPException(409, _CHANGED)
+    if "says this, an older version of" in message:
+        return HTTPException(409, "This is an older wording of a memory that has changed since. Edit that memory instead.")
+    if (message.startswith(("Recall the existing fact and supply its revision", "another rule already holds"))
+            or " exists as [" in message):
+        return HTTPException(409, "Another memory already says this. Edit that one instead.")
     if message in (
         "This fact matches a deletion barrier; an explicit restore request is required",
         "This fact was forgotten; an explicit restore request is required",
@@ -249,6 +433,16 @@ async def _run(operation, *args):
 @router.get("")
 async def list_memories():
     return await _run(_list)
+
+
+@router.post("", status_code=201)
+async def create_memory(body: MemoryCreate):
+    return await _run(_create, body)
+
+
+@router.post("/{memory_id}/undo")
+async def undo_memory(memory_id: str, body: MemoryVersion):
+    return await _run(_undo, memory_id, body)
 
 
 @router.put("/{memory_id}")

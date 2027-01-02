@@ -15,8 +15,8 @@ const seed = () => [
  memory('c', 'The old toolchain was retired in the spring.', { status: 'archived' }),
  memory('d', 'Two facts disagree about the staging address.'),
 ];
-// Memory health opens its own pane; it is not a saved memory.
-const MEMORY_ROW = '.mem-list [data-settings-item]:not([data-settings-item="health"])';
+// Learning, Built-in guidance and Memory health open their own panes; they are not memories.
+const MEMORY_ROW = '.mem-list [data-settings-item]:not([data-settings-item="health"], [data-settings-item="learning"], [data-settings-item="guidance"])';
 const rows = page => page.locator(MEMORY_ROW).filter({ visible: true });
 const text = page => page.getByRole('textbox', { name: 'What to remember', exact: true }).filter({ visible: true });
 const button = (page, name) => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();

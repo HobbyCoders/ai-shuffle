@@ -104,6 +104,7 @@ def test_list_shape_tiers_archive_worker_visibility_and_read_only(world):
         "created_at": user.created_at, "updated_at": 9_999_999_999,
         "last_recalled_at": None, "expires_at": None, "uses": 0,
         "summary": None, "derived_summary": None, "act_time": False,
+        "rule": None, "permission": False, "new": False, "previous_text": None,
     }
     assert by_id[agent.id]["tier"] == "agent"
     assert by_id[agent.id]["scope_label"] == "Garden"

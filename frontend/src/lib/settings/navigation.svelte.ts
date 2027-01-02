@@ -79,6 +79,10 @@ export const MOVED_ANCHORS: Readonly<Record<string, SettingsTarget>> = {
 	// health left System for Memory, in the Settings reorganization.
 	'security.secInstr': { category: 'agents', anchor: 'agents.instructions' },
 	'system.memoryHealth': { category: 'memory', item: 'health', anchor: 'memory.health' },
+	// Learned behaviour was a page of its own until it joined Memory.
+	'learning.list': { category: 'memory', anchor: 'memory.list' },
+	'learning.enabled': { category: 'memory', item: 'learning', anchor: 'memory.learning' },
+	'learning.dailyCalls': { category: 'memory', item: 'learning', anchor: 'memory.learningCalls' },
 	// Default models media options became remembered generation choices (#379).
 	'models.imageAspect': { category: 'models', item: 'gen-image' },
 	'models.imageResolution': { category: 'models', item: 'gen-image' },
@@ -103,13 +107,25 @@ export const MOVED_MODEL_ITEMS: Readonly<Record<string, string>> = {
 	stt: 'catalog'
 };
 
+/** Pages that joined another one. Their items' ids still open there. */
+const MERGED_PAGES: Readonly<Record<string, CategoryId>> = { learning: 'memory' };
+
+/** Fixed items of the former Learned behaviour page, on Memory now. */
+const MOVED_MEMORY_ITEMS: Readonly<Record<string, string>> = { setup: 'learning', activity: 'learning', 'new-rule': 'new-memory' };
+
+/** A page id, old or new, as the page it is now; null when there is none. */
+function pageNow(id: unknown): CategoryId | null {
+	return isCategoryId(id) ? id : typeof id === 'string' && Object.hasOwn(MERGED_PAGES, id) ? MERGED_PAGES[id] : null;
+}
+
 /** A target whose anchor moved, rewritten to where that row lives now. */
 export function redirectTarget(target: SettingsTarget): SettingsTarget {
 	const item = target.category === 'models' && target.item ? MOVED_MODEL_ITEMS[target.item] : undefined;
 	// Transform tools are pinned from the catalog's fal.ai tab.
 	if (item) return { category: 'models', item, ...(item === 'catalog' ? { tab: 'fal' } : {}) };
 	const moved = target.anchor ? MOVED_ANCHORS[target.anchor] : undefined;
-	if (!moved) return target;
+	const memory = target.category === 'memory' && target.item ? MOVED_MEMORY_ITEMS[target.item] : undefined;
+	if (!moved) return memory ? { ...target, item: memory } : target;
 	const open = target.open && MOVED_ANCHORS[target.open]?.anchor;
 	return { ...moved, ...(open ? { open } : {}) };
 }
@@ -131,13 +147,14 @@ export function decodeTarget(raw: string | null | undefined): SettingsTarget | n
 	if (!raw) return null;
 	const text = raw.trim();
 	if (!text.includes('=')) {
-		if (isCategoryId(text)) return { category: text };
+		const page = pageNow(text);
+		if (page) return { category: page };
 		const legacy = LEGACY_TAB_MAP[text];
 		return legacy ? { ...legacy } : null;
 	}
 	const params = new URLSearchParams(text);
-	const category = params.get('category');
-	if (!isCategoryId(category)) return null;
+	const category = pageNow(params.get('category'));
+	if (!category) return null;
 	const target: SettingsTarget = { category };
 	for (const key of ['item', 'tab', 'anchor', 'open'] as const) {
 		const value = params.get(key);
@@ -756,14 +773,17 @@ export class SettingsNavigation {
 			const raw = sessionStorage.getItem(STORAGE_KEY);
 			if (!raw) return;
 			const data = JSON.parse(raw) as Persisted;
-			if (isCategoryId(data.category)) this.category = data.category;
+			const page = pageNow(data.category);
+			if (page) this.category = page;
 			if (data.view === 'page' || data.view === 'detail') {
 				this.view = data.view;
-				this.hasPlace = isCategoryId(data.category);
+				this.hasPlace = !!page;
 			}
 			const selected: Partial<Record<CategoryId, string>> = {};
 			for (const [k, v] of Object.entries(data.selected ?? {})) {
-				if (isCategoryId(k) && typeof v === 'string') selected[k] = v;
+				const at = pageNow(k);
+				// An old page's item never takes the place of the page's own.
+				if (at && typeof v === 'string' && (at === k || !selected[at])) selected[at] = redirectTarget({ category: at, item: v }).item;
 			}
 			this.selected = selected;
 			const tabs: Record<string, string> = {};

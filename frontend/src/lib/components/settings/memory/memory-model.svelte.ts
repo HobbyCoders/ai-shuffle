@@ -1,8 +1,11 @@
 /**
  * Memory: the data and form state behind Settings > Memory.
  *
- * - The list is everything the worker has saved for the owner, active and
- *   archived. Memory changes publish no resource event, so it loads when the
+ * - The list is everything agents remember, active and archived: what the
+ *   owner said, what an agent saved and what was learned from his chats. A
+ *   memory with `rule` is told to every chat; any other is found by its
+ *   when-line. What was learned lately is `new` and can be undone.
+ *   Memory changes publish no resource event, so it loads when the
  *   page opens, and each write updates its own row from the worker's answer.
  * - Each opened memory keeps its own form; saving is explicit. A form remembers
  *   the version it was opened from, so a save or delete can never overwrite a
@@ -19,7 +22,13 @@ import { message, type RemoteChange } from '../shell/editable-collection.svelte'
 
 export type MemoryStatus = 'active' | 'archived';
 export type MemoryTier = 'user' | 'agent' | 'learned';
-export type MemoryFilter = 'active' | 'archived' | 'all';
+export type MemoryFilter = 'active' | 'new' | 'archived' | 'all';
+
+export interface RuleModels {
+	/** A model family, or `all`. */
+	applies_to: string;
+	applies_label: string;
+}
 
 export interface MemoryItem {
 	id: string;
@@ -40,6 +49,14 @@ export interface MemoryItem {
 	summary?: string | null;
 	/** The line listed when no summary was written (its first sentence). */
 	derived_summary?: string | null;
+	/** Set when every chat is told this; names the models it is for. */
+	rule?: RuleModels | null;
+	/** A lasting permission in the owner's own words: shown and deleted, never edited. */
+	permission?: boolean;
+	/** Learned in the last days: it can still be undone. */
+	new?: boolean;
+	/** What undoing brings back; null when undoing deletes it. */
+	previous_text?: string | null;
 	this_worker_only: boolean;
 	created_at: number | null;
 	updated_at: number | null;
@@ -52,19 +69,29 @@ export interface MemoryLimits {
 	text_chars: number;
 	when_chars: number;
 	summary_chars?: number;
+	/** Every chat reads these, so they are kept shorter. */
+	rule_chars?: number;
+}
+
+export interface ModelOption {
+	value: string;
+	label: string;
 }
 
 interface MemoryList {
 	items: MemoryItem[];
 	limits: MemoryLimits;
+	applies_to?: ModelOption[];
 }
 
 export interface MemoryForm {
 	text: string;
 	when: string;
 	summary: string;
+	/** Which models it is for; only what every chat is told has a choice. */
+	appliesTo: string;
 	/** What the form was opened from; a later list refresh does not move it. */
-	base: { text: string; when: string; summary: string; revision: number; metadataVersion: string };
+	base: { text: string; when: string; summary: string; appliesTo: string; revision: number; metadataVersion: string };
 }
 
 export interface MemoryProblems {
@@ -79,11 +106,16 @@ export interface MemoryError {
 	conflict: boolean;
 }
 
+/** The item id of the form for a memory the owner is adding. */
+export const NEW_MEMORY = 'new-memory';
+const ALL_MODELS: ModelOption = { value: 'all', label: 'All models' };
+
 /** Rows drawn at once; "Show more" adds this many. Stores hold 500 or more. */
 export const PAGE_SIZE = 100;
 
 export const FILTER_OPTIONS: { value: MemoryFilter; label: string }[] = [
 	{ value: 'active', label: 'Active' },
+	{ value: 'new', label: 'New' },
 	{ value: 'archived', label: 'Archived' },
 	{ value: 'all', label: 'All' }
 ];
@@ -91,13 +123,13 @@ export const FILTER_OPTIONS: { value: MemoryFilter; label: string }[] = [
 const SAVED_BY: Record<MemoryTier, string> = {
 	user: 'You',
 	agent: 'An agent',
-	learned: 'Learned automatically'
+	learned: 'Learned from your chats'
 };
 
 const SAVED_LINE: Record<MemoryTier, string> = {
 	user: 'You saved',
 	agent: 'An agent saved',
-	learned: 'Learned automatically'
+	learned: 'Learned'
 };
 
 export const compact = (value: string): string => value.split(/\s+/).filter(Boolean).join(' ');
@@ -114,6 +146,7 @@ export function memoryMeta(m: MemoryItem): string {
 		m.status === 'archived' ? 'Archived' : '',
 		SAVED_LINE[m.tier],
 		m.scope_label,
+		m.rule && m.rule.applies_to !== 'all' ? m.rule.applies_label : '',
 		agoText(m.updated_at ?? m.created_at)
 	]
 		.filter(Boolean)
@@ -122,6 +155,7 @@ export function memoryMeta(m: MemoryItem): string {
 
 export function matchesFilter(m: MemoryItem, filter: MemoryFilter): boolean {
 	if (filter === 'all') return true;
+	if (filter === 'new') return !!m.new;
 	return m.status === filter;
 }
 
@@ -131,7 +165,7 @@ const searchable = new WeakMap<MemoryItem, string>();
 function haystack(m: MemoryItem): string {
 	let text = searchable.get(m);
 	if (text === undefined) {
-		text = `${m.text}\n${m.when ?? ''}\n${m.summary ?? ''}`.toLowerCase();
+		text = `${m.text}\n${m.when ?? ''}\n${m.summary ?? ''}\n${m.rule?.applies_label ?? ''}`.toLowerCase();
 		searchable.set(m, text);
 	}
 	return text;
@@ -153,19 +187,33 @@ export function filterMemories(
 export function formFromMemory(m: MemoryItem): MemoryForm {
 	const when = m.when ?? '';
 	const summary = m.summary ?? '';
+	const appliesTo = m.rule?.applies_to ?? 'all';
 	return {
 		text: m.text,
 		when,
 		summary,
-		base: { text: m.text, when, summary, revision: m.revision, metadataVersion: m.metadata_version }
+		appliesTo,
+		base: { text: m.text, when, summary, appliesTo, revision: m.revision, metadataVersion: m.metadata_version }
 	};
 }
 
-export function validateMemoryForm(f: MemoryForm, limits: MemoryLimits): MemoryProblems {
+const emptyForm = (): MemoryForm => ({
+	text: '',
+	when: '',
+	summary: '',
+	appliesTo: 'all',
+	base: { text: '', when: '', summary: '', appliesTo: 'all', revision: 0, metadataVersion: '' }
+});
+
+/** `everyChat`: every chat is told it, so it must be short. */
+export function validateMemoryForm(f: MemoryForm, limits: MemoryLimits, everyChat = false): MemoryProblems {
 	const problems: MemoryProblems = {};
 	const text = compact(f.text);
 	const when = compact(f.when);
+	const ruleChars = limits.rule_chars ?? 300;
 	if (!text) problems.text = 'A memory needs some text.';
+	else if (everyChat && text.length > ruleChars)
+		problems.text = `Every chat reads this, so keep it under ${ruleChars.toLocaleString()} characters.`;
 	else if (text.length > limits.text_chars) problems.text = `Keep this under ${limits.text_chars.toLocaleString()} characters.`;
 	if (when.length > limits.when_chars) problems.when = `Keep this under ${limits.when_chars.toLocaleString()} characters.`;
 	// The worker keeps an existing line when none is sent, so blank cannot remove one.
@@ -189,7 +237,8 @@ const UNREACHABLE = {
 export class MemoryModel {
 	/** Replaced, never mutated: rows are read many times and edited rarely. */
 	items = $state.raw<MemoryItem[]>([]);
-	limits = $state<MemoryLimits>({ text_chars: 2000, when_chars: 140, summary_chars: 140 });
+	limits = $state<MemoryLimits>({ text_chars: 2000, when_chars: 140, summary_chars: 140, rule_chars: 300 });
+	models = $state.raw<ModelOption[]>([ALL_MODELS]);
 	loading = $state(false);
 	loaded = $state(false);
 	forbidden = $state(false);
@@ -198,6 +247,8 @@ export class MemoryModel {
 	errors = $state<Record<string, MemoryError>>({});
 	remote = $state<Record<string, RemoteChange>>({});
 	saving = $state<string | null>(null);
+	/** Adding or undoing: the form waits, as the answer replaces what is in it. */
+	locked = $state<string | null>(null);
 
 	#filter = $state<MemoryFilter>('active');
 	#scope = $state('');
@@ -214,6 +265,7 @@ export class MemoryModel {
 	readonly shown = $derived(this.visible.slice(0, this.#limit));
 	readonly hiddenCount = $derived(Math.max(0, this.visible.length - this.#limit));
 	readonly scopes = $derived([...new Set(this.items.map((m) => m.scope_label))].sort((a, b) => a.localeCompare(b)));
+	readonly newCount = $derived(this.items.filter((m) => m.new).length);
 	readonly anyDirty = $derived(Object.keys(this.forms).some((id) => this.dirty(id)));
 
 	get filter(): MemoryFilter {
@@ -272,6 +324,7 @@ export class MemoryModel {
 			if (request !== this.#requests) return false;
 			this.items = data.items ?? [];
 			if (data.limits) this.limits = data.limits;
+			if (data.applies_to?.length) this.models = data.applies_to;
 			this.forbidden = false;
 			this.loadError = '';
 			this.loaded = true;
@@ -292,10 +345,16 @@ export class MemoryModel {
 	/** The form for a memory. Call outside rendering (component init). */
 	ensure(id: string): MemoryForm | undefined {
 		if (this.forms[id]) return this.forms[id];
+		if (id === NEW_MEMORY) return (this.forms[id] = emptyForm());
 		const m = this.item(id);
 		if (!m) return undefined;
 		this.forms[id] = formFromMemory(m);
 		return this.forms[id];
+	}
+
+	/** Every chat is told it: a saved one says so, a new one until it has a when-line. */
+	everyChat(id: string): boolean {
+		return id === NEW_MEMORY ? !compact(this.forms[id]?.when ?? '') : !!this.item(id)?.rule;
 	}
 
 	dirty(id: string): boolean {
@@ -304,19 +363,22 @@ export class MemoryModel {
 			!!f &&
 			(compact(f.text) !== compact(f.base.text) ||
 				compact(f.when) !== compact(f.base.when) ||
-				compact(f.summary) !== compact(f.base.summary))
+				compact(f.summary) !== compact(f.base.summary) ||
+				f.appliesTo !== f.base.appliesTo)
 		);
 	}
 
 	problems(id: string): MemoryProblems {
 		const f = this.forms[id];
-		return f ? validateMemoryForm(f, this.limits) : {};
+		return f ? validateMemoryForm(f, this.limits, this.everyChat(id)) : {};
 	}
 
 	canSave(id: string): boolean {
 		const problems = this.problems(id);
+		// An archived memory needs no edit: saving it as it is brings it back.
 		return (
-			this.dirty(id) && !problems.text && !problems.when && !problems.summary && !this.saving && this.remote[id] !== 'deleted'
+			!this.item(id)?.permission &&
+			(this.dirty(id) || this.item(id)?.status === 'archived') && !problems.text && !problems.when && !problems.summary && !this.saving && this.remote[id] !== 'deleted'
 		);
 	}
 
@@ -325,6 +387,7 @@ export class MemoryModel {
 		delete this.remote[id];
 		const m = this.item(id);
 		if (m) this.forms[id] = formFromMemory(m);
+		else if (id === NEW_MEMORY) this.forms[id] = emptyForm();
 		else delete this.forms[id];
 	}
 
@@ -342,7 +405,9 @@ export class MemoryModel {
 	async save(id: string): Promise<string | null> {
 		const f = this.forms[id];
 		if (!f || !this.canSave(id)) return null;
-		const sent = { text: f.text, when: f.when, summary: f.summary };
+		if (id === NEW_MEMORY) return this.#create(f);
+		const sent = { text: f.text, when: f.when, summary: f.summary, appliesTo: f.appliesTo };
+		const models = this.everyChat(id) ? { applies_to: sent.appliesTo } : {};
 		// Sent only when edited: omitted keeps the saved one, '' clears it (the derived line applies).
 		const summary = compact(sent.summary) !== compact(f.base.summary) ? { summary: compact(sent.summary) } : {};
 		delete this.errors[id];
@@ -352,6 +417,7 @@ export class MemoryModel {
 				text: compact(sent.text),
 				when: compact(sent.when) || null,
 				...summary,
+				...models,
 				expected_revision: f.base.revision,
 				expected_metadata_version: f.base.metadataVersion
 			});
@@ -375,6 +441,8 @@ export class MemoryModel {
 			// Typing that happened while the save ran is still the owner's draft.
 			this.forms[id] = { ...formFromMemory(saved), ...typed };
 			delete this.remote[id];
+			// What it says can archive another.
+			void this.load();
 			return id;
 		} catch (e) {
 			this.#fail(id, e, 'change', 'Could not save this memory.');
@@ -384,10 +452,68 @@ export class MemoryModel {
 		}
 	}
 
-	#typedSince(id: string, sent: { text: string; when: string; summary: string }): typeof sent | undefined {
+	async #create(f: MemoryForm): Promise<string | null> {
+		delete this.errors[NEW_MEMORY];
+		this.saving = this.locked = NEW_MEMORY;
+		try {
+			const made = await api.post<MemoryItem>('/memories', {
+				text: compact(f.text),
+				when: compact(f.when) || null,
+				applies_to: f.appliesTo
+			});
+			this.#requests += 1;
+			this.items = [made, ...this.items.filter((m) => m.id !== made.id)];
+			this.#keep = new Set([...this.#keep, made.id]);
+			delete this.forms[NEW_MEMORY];
+			// It may be one already listed, with a draft of its own: that stays.
+			this.#reconcile();
+			void this.load();
+			return made.id;
+		} catch (e) {
+			this.#fail(NEW_MEMORY, e, 'change', 'Could not add this memory.');
+			return null;
+		} finally {
+			this.saving = this.locked = null;
+		}
+	}
+
+	/** Undo what was just learned: its earlier words come back, or it is deleted
+	 * and not learned again. Null when nothing changed. */
+	async undo(id: string): Promise<'restored' | 'deleted' | null> {
+		const m = this.item(id);
+		if (!m?.new || this.saving || this.dirty(id)) return null;
+		delete this.errors[id];
+		this.saving = this.locked = id;
+		try {
+			const { restored } = await api.post<{ restored?: MemoryItem; deleted?: string }>(`${path(id)}/undo`, {
+				expected_revision: m.revision,
+				expected_metadata_version: m.metadata_version
+			});
+			this.#requests += 1;
+			delete this.remote[id];
+			if (restored) {
+				this.items = this.items.map((other) => (other.id === id ? restored : other));
+				this.#keep = new Set([...this.#keep, id]);
+				this.forms[id] = formFromMemory(restored);
+			} else {
+				this.items = this.items.filter((other) => other.id !== id);
+				delete this.forms[id];
+			}
+			// It can archive another, or bring one back.
+			void this.load();
+			return restored ? 'restored' : 'deleted';
+		} catch (e) {
+			this.#fail(id, e, 'change', 'Could not undo this.');
+			return null;
+		} finally {
+			this.saving = this.locked = null;
+		}
+	}
+
+	#typedSince(id: string, sent: Pick<MemoryForm, 'text' | 'when' | 'summary' | 'appliesTo'>): typeof sent | undefined {
 		const f = this.forms[id];
-		if (!f || (f.text === sent.text && f.when === sent.when && f.summary === sent.summary)) return undefined;
-		return { text: f.text, when: f.when, summary: f.summary };
+		if (!f || (f.text === sent.text && f.when === sent.when && f.summary === sent.summary && f.appliesTo === sent.appliesTo)) return undefined;
+		return { text: f.text, when: f.when, summary: f.summary, appliesTo: f.appliesTo };
 	}
 
 	async remove(id: string): Promise<boolean> {
@@ -410,6 +536,8 @@ export class MemoryModel {
 		delete this.forms[id];
 		delete this.errors[id];
 		delete this.remote[id];
+		// One it had replaced can be active again.
+		void this.load();
 		return true;
 	}
 
@@ -423,12 +551,14 @@ export class MemoryModel {
 					: isForbidden(e)
 						? `You need owner access to ${verb} memories.`
 						: message(e, fallback),
-			conflict: status === 409
+			// Nothing saved to load for a memory that was never added.
+			conflict: status === 409 && id !== NEW_MEMORY
 		};
 	}
 
 	#reconcile(): void {
 		for (const id of Object.keys(this.forms)) {
+			if (id === NEW_MEMORY) continue;
 			const m = this.item(id);
 			if (!this.dirty(id)) {
 				if (m) this.forms[id] = formFromMemory(m);
@@ -438,7 +568,7 @@ export class MemoryModel {
 				this.remote[id] = 'deleted';
 			} else {
 				const base = this.forms[id].base;
-				if (m.revision !== base.revision || m.metadata_version !== base.metadataVersion || m.text !== base.text || (m.when ?? '') !== base.when || (m.summary ?? '') !== base.summary)
+				if (m.revision !== base.revision || m.metadata_version !== base.metadataVersion || m.text !== base.text || (m.when ?? '') !== base.when || (m.summary ?? '') !== base.summary || (m.rule?.applies_to ?? 'all') !== base.appliesTo)
 					this.remote[id] = 'changed';
 				else delete this.remote[id];
 			}
